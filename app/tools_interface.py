@@ -44,6 +44,8 @@ class ToolsInterface(ScrollArea):
         self.toolsLabel = TitleLabel(self.scrollWidget)
         self.subtitleLabel = secondary(BodyLabel(self.scrollWidget))
         self.automaticPlotCard = AutoPlotCard(FIF.CHAT, self.scrollWidget)
+        self.storyRouteCard = ToolCard(UiIcon.PEOPLE_CHAT, self.scrollWidget)
+        self.chestRouteCard = ToolCard(UiIcon.MAP, self.scrollWidget)
         self.unlockfpsCard = ToolCard(FIF.SPEED_HIGH, self.scrollWidget)
         self.cloudTouchCard = ToolCard(UiIcon.TAP, self.scrollWidget)
         self.thirdPartyPill = Pill(self.cloudTouchCard)
@@ -60,7 +62,8 @@ class ToolsInterface(ScrollArea):
 
         self.grid = ToolGrid(self.scrollWidget)
         self.groupLabels = (
-            self.grid.addGroup(self.automaticPlotCard, self.unlockfpsCard, self.cloudTouchCard),
+            self.grid.addGroup(self.automaticPlotCard, self.storyRouteCard, self.chestRouteCard,
+                               self.unlockfpsCard, self.cloudTouchCard),
             self.grid.addGroup(self.gameScreenshotCard, self.screenTestCard),
             self.grid.addGroup(self.redemptionCodeCard, self.characterExportCard),
             self.grid.addGroup(self.desktopTwinCard, beside=True),
@@ -116,6 +119,10 @@ class ToolsInterface(ScrollArea):
             label.setText(text)
         self.automaticPlotCard.setTexts(
             tr('自动对话'), tr('进入剧情页面后自动开始运行，支持大于等于 1920*1080 的 16:9 分辨率，不支持云·星穹铁道'), tr('选项'))
+        self.storyRouteCard.setTexts(
+            tr('主线观影'), tr('按已录制路线推进主线，保留剧情演出。'), tr('启动'))
+        self.chestRouteCard.setTexts(
+            tr('跑图寻宝'), tr('按已录制路线寻找宝箱，并核对开箱结果。'), tr('启动'))
         self.unlockfpsCard.setTexts(
             tr('解锁帧率'), tr('通过修改注册表解锁120帧率，如已解锁，再次点击将恢复60帧率（支持国服和国际服）'), tr('解锁'))
         self.cloudTouchCard.setTexts(
@@ -325,6 +332,8 @@ class ToolsInterface(ScrollArea):
         self.gameScreenshotCard.fileClicked.connect(self.__openScreenshotFile)
         self.automaticPlotCard.switchChanged.connect(self.__onAutoPlotSwitchChanged)
         self.automaticPlotCard.optionsChanged.connect(self.__onAutoPlotOptionsChanged)
+        self.storyRouteCard.clicked.connect(lambda: self._startFieldRoute('story-route'))
+        self.chestRouteCard.clicked.connect(lambda: self._startFieldRoute('chest-route'))
         self.unlockfpsCard.clicked.connect(self.__onUnlockfpsCardClicked)
         self.cloudTouchCard.clicked.connect(self.__onCloudTouchCardClicked)
         self.screenTestCard.clicked.connect(self.__onScreenTestCardClicked)
@@ -371,6 +380,8 @@ class ToolsInterface(ScrollArea):
             card.setDisabled(active or sys.platform != "win32")
         for card in (self.gameScreenshotCard, self.redemptionCodeCard, self.screenTestCard, self.characterExportCard):
             card.setDisabled(active)
+        for card in (self.storyRouteCard, self.chestRouteCard):
+            card.setDisabled(active)
         if active:
             tool.stop_plot()
         elif self.automaticPlotCard.isEnabled() and not self.automaticPlotCard.isHidden() and self.automaticPlotCard.getSwitchState():
@@ -393,7 +404,18 @@ class ToolsInterface(ScrollArea):
         self.redemptionCodeCard.setVisible(task_is_supported("redemption", connection))
         self.screenTestCard.setVisible(task_is_supported("screen_test", connection))
         self.characterExportCard.setVisible(task_is_supported("character_export", connection))
+        self.storyRouteCard.setVisible(connection.error is None and task_is_supported("story-route", connection))
+        self.chestRouteCard.setVisible(connection.error is None and task_is_supported("chest-route", connection))
         self.grid.arrange()
+
+    def _startFieldRoute(self, task):
+        if self.automaticPlotCard.getSwitchState():
+            InfoBar.warning(
+                title=tr('请先关闭工具箱里的自动对话。'), content='',
+                position=InfoBarPosition.TOP, duration=4500, parent=self,
+            )
+            return
+        start_task(task)
 
     def __onScreenTestCardClicked(self):
         start_task("screen_test")

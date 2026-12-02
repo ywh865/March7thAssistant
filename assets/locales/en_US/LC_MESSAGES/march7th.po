@@ -14020,3 +14020,18 @@ msgstr "Full Run order changed in another window. Reopen the dialog."
 #: module/overview/plan.py:19
 msgid "货币战争积分奖励"
 msgstr "Currency Wars point rewards"
+
+msgid "主线观影"
+msgstr "Story Playback"
+
+msgid "跑图寻宝"
+msgstr "Treasure Routes"
+
+msgid "按已录制路线推进主线，保留剧情演出。"
+msgstr "Follow a recorded story route with cutscenes intact."
+
+msgid "按已录制路线寻找宝箱，并核对开箱结果。"
+msgstr "Follow a recorded treasure route and verify that each chest opens."
+
+msgid "请先关闭工具箱里的自动对话。"
+msgstr "Turn off Auto Dialogue in the Toolbox first."

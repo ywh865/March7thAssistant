@@ -13138,3 +13138,18 @@ msgstr ""
 #: module/overview/plan.py:19
 msgid "货币战争积分奖励"
 msgstr ""
+
+msgid "主线观影"
+msgstr ""
+
+msgid "跑图寻宝"
+msgstr ""
+
+msgid "按已录制路线推进主线，保留剧情演出。"
+msgstr ""
+
+msgid "按已录制路线寻找宝箱，并核对开箱结果。"
+msgstr ""
+
+msgid "请先关闭工具箱里的自动对话。"
+msgstr ""

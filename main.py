@@ -811,6 +811,13 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
         task_power_request.acquire(log)
         return adb_check.run(game.get_game_controller("adb"))
 
+    if action in ("story-route", "chest-route"):
+        from tasks.field_route_game import run as run_field_route
+
+        publish_progress(phase="execute")
+        task_power_request.acquire(log)
+        return run_field_route(action.split("-", 1)[0], run_session)
+
     if action == "kitchen":
         from pathlib import Path
 

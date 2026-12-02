@@ -44,6 +44,8 @@ AVAILABLE_TASKS = {
     "screen_test": "界面可切换性测试",
     "character_export": "角色面板导出",
     "kitchen": "欢闹厨房",
+    "story-route": "主线观影",
+    "chest-route": "跑图寻宝",
 }
 
 CLI_ONLY_TASKS = {
@@ -67,6 +69,9 @@ def task_is_supported(task_id, config=None):
                 and (backend == "cloud" or sys.platform == "win32" and backend == "local"))
     if task_id == "kitchen":
         return backend in {"local", "cloud"} and get_ui_profile(config).name != "touch_720"
+    if task_id in ("story-route", "chest-route"):
+        import sys
+        return sys.platform == "win32" and backend == "local" and get_ui_profile(config).name == "pc_1080"
     if task_id == "app_update":
         from utils.desktop_twin import in_desktop_twin
 
@@ -129,6 +134,8 @@ PAUSABLE_TASKS = frozenset({
     "screen_test",
     "character_export",
     "kitchen",
+    "story-route",
+    "chest-route",
 })
 
 

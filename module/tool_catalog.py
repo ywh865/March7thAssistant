@@ -12,6 +12,8 @@ class Tool:
 
 TOOLS = (
     Tool("autoplot", "自动对话", "进入剧情页面后自动开始运行，支持大于等于 1920*1080 的 16:9 分辨率，不支持云·星穹铁道", "automaticPlotCard", "FIF.CHAT"),
+    Tool("story-route", "主线观影", "按已录制路线推进主线，保留剧情演出。", "storyRouteCard", "UiIcon.PEOPLE_CHAT"),
+    Tool("chest-route", "跑图寻宝", "按已录制路线寻找宝箱，并核对开箱结果。", "chestRouteCard", "UiIcon.MAP"),
     Tool("screenshot", "游戏截图", "检查程序获取的图像是否正确，支持OCR识别文字（可用于自行排查异常）", "gameScreenshotCard", "FIF.CAMERA"),
     Tool("unlock_fps", "解锁帧率", "通过修改注册表解锁120帧率，如已解锁，再次点击将恢复60帧率（支持国服和国际服）", "unlockfpsCard", "FIF.SPEED_HIGH"),
     Tool("redemption", "兑换码", "批量使用兑换码，每行一个，自动过滤空格等无效字符", "redemptionCodeCard", "UiIcon.TICKET"),
