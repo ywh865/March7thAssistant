@@ -12957,6 +12957,10 @@ msgstr "Open these tools separately from Full Run"
 msgid "游戏辅助"
 msgstr "Game tools"
 
+#: app/tools_interface.py:118
+msgid "主线与寻宝"
+msgstr "Story & Treasure"
+
 #: app/tools_interface.py:115
 msgid "排查"
 msgstr "Diagnostics"

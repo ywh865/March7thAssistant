@@ -12438,6 +12438,10 @@ msgstr "需要時單獨開啟，不包含在完整運行中"
 msgid "游戏辅助"
 msgstr "遊戲輔助"
 
+#: app/tools_interface.py:118
+msgid "主线与寻宝"
+msgstr "主線與尋寶"
+
 #: app/tools_interface.py:115
 msgid "排查"
 msgstr "疑難排解"

@@ -73,6 +73,8 @@ class Visibility:
             return not self.twin
         if key == "autoplot":
             return self.backend != "adb" and not self.invalid
+        if key in ("story-route", "chest-route"):
+            return self.windows and self.backend == "local" and not self.touch and not self.invalid
         if key in ("unlock_fps", "cloud_touch"):
             return self.backend != "adb"
         if key == "redemption":

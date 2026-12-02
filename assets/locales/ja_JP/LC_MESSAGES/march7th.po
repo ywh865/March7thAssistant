@@ -12527,6 +12527,10 @@ msgstr "完全実行には含まれません。必要なときに開いてくだ
 msgid "游戏辅助"
 msgstr "ゲーム補助"
 
+#: app/tools_interface.py:118
+msgid "主线与寻宝"
+msgstr "ストーリーと宝探し"
+
 #: app/tools_interface.py:115
 msgid "排查"
 msgstr "トラブルシューティング"

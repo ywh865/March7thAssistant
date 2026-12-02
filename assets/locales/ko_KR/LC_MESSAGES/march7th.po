@@ -12530,6 +12530,10 @@ msgstr "전체 실행에 포함되지 않습니다. 필요할 때 따로 여세�
 msgid "游戏辅助"
 msgstr "게임 보조"
 
+#: app/tools_interface.py:118
+msgid "主线与寻宝"
+msgstr "스토리와 보물찾기"
+
 #: app/tools_interface.py:115
 msgid "排查"
 msgstr "문제 해결"

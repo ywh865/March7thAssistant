@@ -62,8 +62,8 @@ class ToolsInterface(ScrollArea):
 
         self.grid = ToolGrid(self.scrollWidget)
         self.groupLabels = (
-            self.grid.addGroup(self.automaticPlotCard, self.storyRouteCard, self.chestRouteCard,
-                               self.unlockfpsCard, self.cloudTouchCard),
+            self.grid.addGroup(self.automaticPlotCard, self.unlockfpsCard, self.cloudTouchCard),
+            self.grid.addGroup(self.storyRouteCard, self.chestRouteCard),
             self.grid.addGroup(self.gameScreenshotCard, self.screenTestCard),
             self.grid.addGroup(self.redemptionCodeCard, self.characterExportCard),
             self.grid.addGroup(self.desktopTwinCard, beside=True),
@@ -115,7 +115,7 @@ class ToolsInterface(ScrollArea):
     def _setTexts(self):
         self.toolsLabel.setText(tr('工具箱'))
         self.subtitleLabel.setText(tr('不参与完整运行，需要时单独打开'))
-        for label, text in zip(self.groupLabels, (tr('游戏辅助'), tr('排查'), tr('数据'), tr('高级'))):
+        for label, text in zip(self.groupLabels, (tr('游戏辅助'), tr('主线与寻宝'), tr('排查'), tr('数据'), tr('高级'))):
             label.setText(text)
         self.automaticPlotCard.setTexts(
             tr('自动对话'), tr('进入剧情页面后自动开始运行，支持大于等于 1920*1080 的 16:9 分辨率，不支持云·星穹铁道'), tr('选项'))

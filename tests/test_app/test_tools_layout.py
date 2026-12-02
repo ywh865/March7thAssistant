@@ -54,17 +54,19 @@ def test_grid_packs_all_visibility_combinations(toolbox):
 
 
 @pytest.mark.parametrize("backend,profile,error,visible", [
-    ("local", "pc_1080", None, "11111111"),
-    ("cloud", "pc_1080", None, "11111111"),
-    ("adb", "touch_720", None, "00011101"),
-    ("cloud", "touch_720", None, "11110001"),
-    ("local", "pc_1080", "invalid", "01111111"),
+    ("local", "pc_1080", None, "1111111111"),
+    ("local", "touch_720", None, "1110011001"),
+    ("cloud", "pc_1080", None, "1110011111"),
+    ("adb", "touch_720", None, "0000011101"),
+    ("cloud", "touch_720", None, "1110010001"),
+    ("local", "pc_1080", "invalid", "0110011111"),
 ])
-def test_backend_cards_and_groups(toolbox, backend, profile, error, visible):
+def test_backend_cards_and_groups(toolbox, monkeypatch, backend, profile, error, visible):
     from module.content_visibility import Visibility
     from module.tool_catalog import TOOLS
 
     page, conn = toolbox
+    monkeypatch.setattr(tools.sys, "platform", "win32")
     conn.control_backend, conn.ui_profile, conn.error = backend, profile, error
     page.refreshBackendTasks()
     groups = page.grid.groups

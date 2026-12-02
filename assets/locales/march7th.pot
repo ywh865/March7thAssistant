@@ -12222,6 +12222,10 @@ msgstr ""
 msgid "游戏辅助"
 msgstr ""
 
+#: app/tools_interface.py:118
+msgid "主线与寻宝"
+msgstr ""
+
 #: app/tools_interface.py:115
 msgid "排查"
 msgstr ""
