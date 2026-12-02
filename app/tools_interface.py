@@ -120,9 +120,9 @@ class ToolsInterface(ScrollArea):
         self.automaticPlotCard.setTexts(
             tr('自动对话'), tr('进入剧情页面后自动开始运行，支持大于等于 1920*1080 的 16:9 分辨率，不支持云·星穹铁道'), tr('选项'))
         self.storyRouteCard.setTexts(
-            tr('主线观影'), tr('按已录制路线推进主线，保留剧情演出。'), tr('启动'))
+            tr('主线观影'), tr('跟踪任务标记，原速播放主线剧情。'), tr('启动'))
         self.chestRouteCard.setTexts(
-            tr('跑图寻宝'), tr('按已录制路线寻找宝箱，并核对开箱结果。'), tr('启动'))
+            tr('跑图寻宝'), tr('追踪附近宝箱并核对开箱结果。'), tr('启动'))
         self.unlockfpsCard.setTexts(
             tr('解锁帧率'), tr('通过修改注册表解锁120帧率，如已解锁，再次点击将恢复60帧率（支持国服和国际服）'), tr('解锁'))
         self.cloudTouchCard.setTexts(

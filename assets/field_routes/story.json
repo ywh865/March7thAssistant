@@ -1,20 +1,257 @@
 {
   "schema": 1,
-  "title": "为何一切尚未消失？ · 归寂对话",
+  "title": "为何一切尚未消失？",
   "mode": "story",
-  "anchor": "寂灭空飨妖都的电视塔天台，面向归寂，左上角显示与归寂对话",
+  "anchor": "追踪「为何一切尚未消失？」或位于本章的火花短信、登车检查点",
+  "entry_recovery": [
+    [
+      {"text": "开拓等级", "crop": [0.655, 0.218, 0.11, 0.058], "include": true},
+      {"text": "游戏工具", "crop": [0.855, 0.829, 0.085, 0.058], "include": true}
+    ],
+    [
+      {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+      {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+    ],
+    [
+      {"text": "是否跳过当前段落对话", "crop": [0.38, 0.274, 0.24, 0.056]},
+      {"text": "取消", "crop": [0.37, 0.679, 0.055, 0.049]}
+    ],
+    [
+      {"text": "导航", "crop": [0.047, 0.03, 0.058, 0.033]},
+      {"text": "星轨航图", "crop": [0.824, 0.111, 0.145, 0.076]}
+    ]
+  ],
   "steps": [
     {
       "when": [
-        {"text": "与归寂对话", "crop": [0.025, 0.24, 0.36, 0.115], "include": true},
-        {"text": "归寂", "crop": [0.59, 0.50, 0.26, 0.19]}
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "与归寂对话", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "前往任务目标", "crop": [0.036, 0.319, 0.11, 0.048], "include": true}
+      ],
+      "unless": [{"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "settle": 1.5,
+      "timeout": 18
+    },
+    {
+      "when": [
+        {"text": "二相乐园", "crop": [0.045, 0.032, 0.092, 0.067], "include": true},
+        {"text": "为何一切尚未消失", "crop": [0.738, 0.131, 0.245, 0.13], "include": true},
+        {"text": "与归寂对话", "crop": [0.738, 0.131, 0.245, 0.13], "include": true},
+        {"text": "前往", "crop": [0.87, 0.873, 0.105, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "timeout": 12
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "settle": 1.5,
+      "timeout": 45
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "与归寂对话", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a"},
+      "settle": 0.28,
+      "timeout": 110
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "与归寂对话", "crop": [0.025, 0.25, 0.19, 0.092], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true},
+        {"text": "归寂", "crop": [0.535, 0.47, 0.275, 0.27]}
       ],
       "action": {"kind": "interact"},
+      "timeout": 420
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.26, 0.092], "include": true},
+        {"text": "逃离电视塔天台", "crop": [0.025, 0.25, 0.26, 0.092], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a"},
+      "settle": 0.28,
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.26, 0.092], "include": true},
+        {"text": "前往泊地站", "crop": [0.025, 0.25, 0.26, 0.092], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "settle": 1.5,
+      "timeout": 18
+    },
+    {
+      "when": [
+        {"text": "二相乐园", "crop": [0.045, 0.032, 0.092, 0.067], "include": true},
+        {"text": "为何一切尚未消失", "crop": [0.738, 0.131, 0.245, 0.13], "include": true},
+        {"text": "前往泊地站", "crop": [0.738, 0.131, 0.245, 0.13], "include": true},
+        {"text": "前往", "crop": [0.87, 0.873, 0.105, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "timeout": 25
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "play_after": true,
+      "settle": 1,
+      "timeout": 90
+    },
+    {
+      "when": [
+        {"text": "虚照", "crop": [0.46, 0.73, 0.08, 0.06]},
+        {"text": "治安官搬运物资", "crop": [0.16, 0.789, 0.68, 0.056], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 330
+    },
+    {
+      "when": [
+        {"text": "寻找真珠", "crop": [0.04, 0.291, 0.24, 0.035], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d"},
+      "settle": 0.28,
+      "timeout": 900
+    },
+    {
+      "when": [
+        {"text": "寻找真珠", "crop": [0.04, 0.291, 0.24, 0.035], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true},
+        {"text": "真珠", "crop": [0.535, 0.47, 0.275, 0.27], "include": true}
+      ],
+      "action": {"kind": "interact"},
+      "timeout": 720
+    },
+    {
+      "when": [
+        {"text": ["姬子", "开拓者", "瓦尔特", "丹恒", "星期日", "三月七"], "crop": [0.43, 0.73, 0.14, 0.06], "include": true},
+        {"text": ["维持车上秩序", "习惯握住舵轮", "维护拓星者", "清空航道", "泊地站的避难者众多", "邀请你成为星穹列车", "此行，终抵群星", "我不会落下一个人的"], "crop": [0.12, 0.785, 0.76, 0.102], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 480
+    },
+    {
+      "when": [
+        {"text": "和朋友们告个别", "crop": [0.039, 0.289, 0.151, 0.036], "include": true},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "nearest": true,
+                 "interact_with": ["猫条站长", "虚照", "朽叶", "不死途", "真弘", "真珠", "刃"]},
+      "settle": 0.28,
+      "timeout": 900
+    },
+    {
+      "when": [
+        {"text": "火花", "crop": [0.593, 0.184, 0.075, 0.038]},
+        {"text": "聊天中断", "crop": [0.593, 0.215, 0.22, 0.036], "include": true},
+        {"text": "这都什么时候了？", "crop": [0.67, 0.644, 0.18, 0.045]}
+      ],
+      "action": {"kind": "click", "landmark": 3},
+      "play_after": true,
+      "settle": 1.3,
+      "timeout": 470
+    },
+    {
+      "when": [
+        {"text": "火花", "crop": [0.593, 0.184, 0.075, 0.038]},
+        {"text": "对话结束", "crop": [0.682, 0.762, 0.133, 0.071]}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 470
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.205, 0.092], "include": true},
+        {"text": "登上星穹列车", "crop": [0.025, 0.25, 0.205, 0.092]},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true},
+        {"text": "前往任务目标", "crop": [0.036, 0.319, 0.12, 0.084], "include": true}
+      ],
+      "unless": [{"text": "登上列车", "crop": [0.625, 0.543, 0.10, 0.052]}],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "unchanged_to": 20,
+      "settle": 1.5,
+      "timeout": 60
+    },
+    {
+      "when": [
+        {"text": "二相乐园", "crop": [0.045, 0.032, 0.092, 0.067], "include": true},
+        {"text": "为何一切尚未消失", "crop": [0.738, 0.131, 0.245, 0.13], "include": true},
+        {"text": "登上星穹列车", "crop": [0.738, 0.131, 0.245, 0.13]},
+        {"text": "前往", "crop": [0.87, 0.873, 0.105, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "play_after": true,
+      "timeout": 50
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "play_after": true,
+      "settle": 1.0,
+      "timeout": 110
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.205, 0.092], "include": true},
+        {"text": "登上星穹列车", "crop": [0.025, 0.25, 0.205, 0.092]},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "approach", "key": "d", "search": true},
+      "resume": false,
+      "settle": 0.28,
+      "timeout": 260
+    },
+    {
+      "when": [
+        {"text": "为何一切尚未消失", "crop": [0.025, 0.25, 0.205, 0.092], "include": true},
+        {"text": "登上星穹列车", "crop": [0.025, 0.25, 0.205, 0.092]},
+        {"text": "寂灭空飨妖都", "crop": [0.02, 0.005, 0.11, 0.041], "include": true},
+        {"prompt": "interact", "crop": [0.548, 0.53, 0.052, 0.082]},
+        {"text": "登上列车", "crop": [0.625, 0.543, 0.10, 0.052]}
+      ],
+      "action": {"kind": "interact"},
+      "timeout": 130
+    },
+    {
+      "when": [
+        {"text": "登上列车", "crop": [0.678, 0.43, 0.268, 0.38]},
+        {"text": "再等等", "crop": [0.678, 0.43, 0.268, 0.38]}
+      ],
+      "action": {"kind": "click", "landmark": 1},
+      "play_after": true,
       "timeout": 420
     }
   ],
   "verify": [
-    {"text": "逃离电视塔天台", "crop": [0.025, 0.24, 0.43, 0.13], "include": true}
+    {"text": "世界饥饿剧场", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+    {"text": "前往派对车厢", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+    {"text": "观景车厢", "crop": [0.022, 0.008, 0.092, 0.041], "include": true}
   ],
-  "evidence": "已确认新目标：逃离电视塔天台。"
+  "evidence": "已登上星穹列车。观景车厢显示「世界饥饿剧场／前往派对车厢，安抚民众」。"
 }

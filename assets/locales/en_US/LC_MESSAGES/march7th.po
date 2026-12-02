@@ -14027,11 +14027,11 @@ msgstr "Story Playback"
 msgid "跑图寻宝"
 msgstr "Treasure Routes"
 
-msgid "按已录制路线推进主线，保留剧情演出。"
-msgstr "Follow a recorded story route with cutscenes intact."
+msgid "跟踪任务标记，原速播放主线剧情。"
+msgstr "Follow quest markers and play the main story at normal speed."
 
-msgid "按已录制路线寻找宝箱，并核对开箱结果。"
-msgstr "Follow a recorded treasure route and verify that each chest opens."
+msgid "追踪附近宝箱并核对开箱结果。"
+msgstr "Track a nearby chest and verify that it opens."
 
 msgid "请先关闭工具箱里的自动对话。"
 msgstr "Turn off Auto Dialogue in the Toolbox first."

@@ -79,6 +79,8 @@ license: GPL-3.0
 `apocalyptic` 末日幻影、`character_export` 角色面板导出、`redemption` 兑换码、`game` 启动游戏、`app_update` 更新小助手。
 每个任务做什么见 `assets/docs/TasksTable.md`。
 
+Fork 版的 `story-route`（主线观影）和 `chest-route`（跑图寻宝）也是独立任务。请先用 `--list --json` 核对当前版本是否提供入口，然后按[主线观影和跑图寻宝](../march7th-field-routes/SKILL.md)运行并验收。
+
 ### 按账号运行
 
 `m7a.exe` 和图形界面一样支持多账号：`--account <UID或名称>` 只运行这一个账号，`--account all` 让参与轮流的账号依次运行。账号不在 `config.yaml` 里，`--help` 也看不出是否已经设置好；用户问能不能多账号，或要求按账号运行时，先读 `--status` 的 `accounts`：
