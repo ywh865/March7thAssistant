@@ -13054,13 +13054,13 @@ msgstr "화면 배치 순서대로 각 페이지와 설정의 설명을 찾을 �
 msgid "那刻夏（A820）"
 msgstr "아낙사 (A820)"
 
-#: app/content/tasks/currencywars.py:56
+#: app/content/tasks/currencywars.py:57
 msgid "启用局内自动推荐攻略阵容"
-msgstr "대국 중 추천 편성 자동 읽기 활성화"
+msgstr "게임 내 자동 추천 공략 편성 사용"
 
-#: module/search/setting_text.py:83
+#: module/search/setting_text.py:3
 msgid "启用局内自动推荐攻略阵容，失败时回退到所选货币战争策略阵容"
-msgstr "대국 중 추천 편성 자동 읽기 활성화; 실패 시 선택한 화폐 전쟁 전략으로 폴백"
+msgstr "게임 내 자동 추천 공략 편성을 사용하고, 읽지 못하면 선택한 화폐 전쟁 전략 편성으로 대체합니다"
 
 #: app/content/tasks/currencywars.py:58
 msgid "当自动读取推荐阵容失败时，会用你上面选的货币战争策略阵容"
@@ -13506,3 +13506,271 @@ msgstr "근처 보물상자를 추적하고 개봉 여부를 확인합니다."
 
 msgid "请先关闭工具箱里的自动对话。"
 msgstr "먼저 도구 상자에서 자동 대화를 꺼 주세요."
+
+#: module/overview/run_data.py:174
+msgid "与任务目标交互"
+msgstr "임무 목표와 상호작용 중"
+
+#: module/overview/run_data.py:254
+msgid "地图战利品 · {count}"
+msgstr "지역 전리품 · {count}"
+
+#: module/overview/run_data.py:182
+msgid "处理机关"
+msgstr "기믹 해결"
+
+#: app/tools_interface.py:128
+msgid "定位当前地图的战利品，在运行页查看机关进度和开箱结果。"
+msgstr "현재 지역의 전리품을 찾고 실행 페이지에서 기믹 진행 상황과 상자 결과를 확인합니다."
+
+#: module/overview/run_data.py:182
+msgid "定位战利品"
+msgstr "전리품 찾기"
+
+#: module/overview/run_data.py:226
+msgid "已交互，等待战利品回执"
+msgstr "상호작용 완료. 전리품 확인 대기 중입니다."
+
+#: module/overview/run_data.py:162
+msgid "已到达 {current} / {total} 个检查点"
+msgstr "체크포인트 {current} / {total} 도달"
+
+#: module/overview/run_data.py:228
+msgid "已确认关卡战利品奖励"
+msgstr "스테이지 전리품 보상 확인"
+
+#: app/tools_interface.py:128
+msgid "开始寻宝"
+msgstr "보물찾기 시작"
+
+#: app/tools_interface.py:126
+msgid "开始观影"
+msgstr "스토리 재생 시작"
+
+#: module/overview/run_data.py:173
+msgid "打开任务导航"
+msgstr "임무 내비게이션 여는 중"
+
+#: module/overview/run_data.py:176
+msgid "拖动机关部件"
+msgstr "기믹 부품을 드래그하는 중"
+
+#: module/overview/run_data.py:175
+msgid "播放剧情"
+msgstr "스토리 재생 중"
+
+#: module/overview/run_data.py:175
+msgid "操作当前界面"
+msgstr "현재 화면 조작 중"
+
+#: module/overview/run_data.py:176
+msgid "操作机关"
+msgstr "기믹 조작 중"
+
+#: module/overview/run_data.py:182
+msgid "核对开箱"
+msgstr "상자 개봉 확인"
+
+#: module/overview/run_data.py:211
+msgid "正在前往二次元 JUMP 入口"
+msgstr "2D JUMP 입구로 이동 중"
+
+#: module/overview/run_data.py:212
+msgid "正在核对天轴和旋转联动"
+msgstr "천축 방향과 연동 회전 확인 중"
+
+#: module/overview/run_data.py:207
+msgid "正在背包中寻找气气狸狸"
+msgstr "가방에서 빵빵 너굴을 찾는 중"
+
+#: module/overview/run_data.py:211
+msgid "正在通过二次元 JUMP 障碍"
+msgstr "2D JUMP 장애물을 통과하는 중"
+
+#: module/overview/run_data.py:182
+msgid "确认地图"
+msgstr "지역 확인"
+
+#: module/overview/run_data.py:174
+msgid "移动至下一检查点"
+msgstr "다음 체크포인트로 이동 중"
+
+#: module/overview/run_data.py:208
+msgid "等待星槎战利品"
+msgstr "별뗏목 전리품 대기 중"
+
+#: module/overview/run_data.py:176
+msgid "等待机关反馈"
+msgstr "기믹 반응 대기 중"
+
+#: module/overview/run_data.py:207
+msgid "等待游戏显示追踪标记"
+msgstr "추적 표시가 나타나기를 기다리는 중"
+
+#: module/overview/run_data.py:150
+msgid "等待游戏画面"
+msgstr "게임 화면 대기 중"
+
+#: module/overview/run_data.py:204
+msgid "请手动完成机关 · {puzzle}"
+msgstr "기믹을 직접 해결하세요 · {puzzle}"
+
+#: module/overview/run_data.py:161
+msgid "起点参考 · {place}"
+msgstr "시작 지점 · {place}"
+
+#: module/overview/run_data.py:173
+msgid "跟随任务标记"
+msgstr "임무 표시를 따라가는 중"
+
+#: app/tools_interface.py:126
+msgid "跟随任务标记原速观影，可在运行页查看已到达的检查点。"
+msgstr "임무 표시를 따라 스토리를 정상 속도로 재생합니다. 실행 페이지에서 도달한 체크포인트를 확인할 수 있습니다."
+
+#: module/overview/run_data.py:209
+msgid "跟随战利品标记"
+msgstr "전리품 표시를 따라가는 중"
+
+#: module/overview/run_data.py:212
+msgid "正在将兆算模块移入对应基座"
+msgstr "연산 모듈을 해당 받침대로 이동 중"
+
+#: module/overview/run_data.py:221
+msgid "兆算玉璃已解开，等待机巧鸟战利品"
+msgstr "옥조 유리 기판 해결. 기계새 전리품 대기 중"
+
+#: app/toolbox/field_ai.py:12
+msgid "寻宝 AI 辅助"
+msgstr "보물찾기 AI 지원"
+
+#: app/toolbox/field_ai.py:13
+msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
+msgstr "활성화하면 진행이 막힐 때 일반적인 UID 표시 영역을 가린 게임 화면을 선택한 서비스로 전송합니다."
+
+#: app/toolbox/field_ai.py:16
+msgid "卡住时向云端 AI 请求路线建议"
+msgstr "막히면 클라우드 AI에 경로 제안 요청"
+
+#: app/toolbox/field_ai.py:18
+msgid "允许复核追踪标记后短距离移动一次"
+msgstr "추적 표식 확인 후 짧은 이동 한 번 허용"
+
+#: app/toolbox/field_ai.py:27
+msgid "留空沿用此服务已保存的密钥"
+msgstr "비워 두면 이 서비스에 저장된 키 사용"
+
+#: app/toolbox/field_ai.py:28
+msgid "兼容 Chat Completions 的 HTTPS 接口"
+msgstr "Chat Completions 호환 HTTPS 엔드포인트"
+
+#: app/toolbox/field_ai.py:29
+msgid "支持图片输入的模型名"
+msgstr "이미지 입력을 지원하는 모델 이름"
+
+#: app/toolbox/field_ai.py:29
+msgid "API 密钥"
+msgstr "API 키"
+
+#: app/toolbox/field_ai.py:54
+msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
+msgstr "HTTPS 엔드포인트, 모델 이름, API 키를 확인하세요. 서비스를 바꾸면 키를 다시 입력하세요."
+
+#: app/tools_interface.py:129
+msgid "AI 辅助"
+msgstr "AI 지원"
+
+#: module/overview/run_data.py:182
+msgid "核对奖励"
+msgstr "보상 확인"
+
+#: module/overview/run_data.py:213
+msgid "正在移动拼片并核对轮廓"
+msgstr "조각을 옮기고 윤곽을 확인하는 중"
+
+#: module/overview/run_data.py:213
+msgid "正在核对替罪羊的落点"
+msgstr "희생양의 착지 지점 확인 중"
+
+#: module/overview/run_data.py:214
+msgid "正在拼合并旋转碎片"
+msgstr "조각을 맞추고 회전하는 중"
+
+#: module/overview/run_data.py:214
+msgid "正在连接通往齿轮的路径"
+msgstr "톱니바퀴로 이어지는 경로 연결 중"
+
+#: module/overview/run_data.py:215
+msgid "正在查找已收录的乐谱"
+msgstr "수집한 악보를 찾는 중"
+
+#: module/overview/run_data.py:215
+msgid "正在核对薄板和上层转动"
+msgstr "패널과 윗층 회전 확인 중"
+
+#: module/overview/run_data.py:216
+msgid "正在查找颜料回收提示"
+msgstr "안료 회수 안내를 찾는 중"
+
+#: module/overview/run_data.py:216
+msgid "正在核对狸猫挑战界面"
+msgstr "너구리 도전 화면 확인 중"
+
+#: module/overview/run_data.py:217
+msgid "正在核对激发器提示"
+msgstr "발사 장치 안내 확인 중"
+
+#: module/overview/run_data.py:220
+msgid "盘面已完成，等待战利品"
+msgstr "퍼즐 완료. 전리품 대기 중"
+
+#: module/overview/run_data.py:223
+msgid "等待唤醒梦境迷钟"
+msgstr "꿈의 시계 깨우기 대기 중"
+
+#: module/overview/run_data.py:223
+msgid "等待游戏显示怪梦积木"
+msgstr "기이한 꿈 블록 보상 대기 중"
+
+#: module/overview/run_data.py:232
+msgid "正在请云端 AI 分析卡关画面"
+msgstr "클라우드 AI가 게임 화면을 분석하는 중"
+
+#: module/overview/run_data.py:233
+msgid "AI 路线建议"
+msgstr "AI 경로 제안"
+
+#: module/overview/run_data.py:234
+msgid "正在复核 AI 建议的移动"
+msgstr "AI가 제안한 이동을 확인하는 중"
+
+#: module/overview/run_data.py:235
+msgid "已确认移动有效，继续寻宝"
+msgstr "이동 확인 완료. 보물찾기를 계속합니다"
+
+#: module/overview/run_data.py:236
+msgid "移动未确认有效，请查看 AI 路线建议"
+msgstr "이동 효과를 확인할 수 없습니다. AI 경로 제안을 확인하세요"
+
+#: module/overview/run_data.py:237
+msgid "云端 AI 响应超时"
+msgstr "클라우드 AI 응답 시간 초과"
+
+#: module/overview/run_data.py:238
+msgid "请核对寻宝 AI 的接口、模型和密钥"
+msgstr "보물찾기 AI의 엔드포인트, 모델, 키를 확인하세요"
+
+#: module/overview/run_data.py:239
+msgid "当前游戏画面无法提交给云端 AI"
+msgstr "현재 게임 화면을 클라우드 AI에 보낼 수 없습니다"
+
+#: module/overview/run_data.py:240
+msgid "云端 AI 返回了无法读取的路线"
+msgstr "클라우드 AI가 읽을 수 없는 경로를 반환했습니다"
+
+#: module/overview/run_data.py:241
+msgid "无法连接云端 AI"
+msgstr "클라우드 AI에 연결할 수 없습니다"
+
+#: module/overview/run_data.py:244
+msgid "云端 AI 请求失败（{code}）"
+msgstr "클라우드 AI 요청 실패 ({code})"

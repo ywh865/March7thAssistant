@@ -12930,9 +12930,9 @@ msgstr "那刻夏（A820）"
 msgid "启用局内自动推荐攻略阵容"
 msgstr "啟用局內自動推薦攻略陣容"
 
-#: module/search/setting_text.py:83
+#: module/search/setting_text.py:3
 msgid "启用局内自动推荐攻略阵容，失败时回退到所选货币战争策略阵容"
-msgstr "啟用局內自動推薦攻略陣容，失敗時回退到所選貨幣戰爭策略陣容"
+msgstr "啟用局內自動推薦攻略陣容，失敗時退回所選貨幣戰爭策略陣容"
 
 #: app/content/tasks/currencywars.py:58
 msgid "当自动读取推荐阵容失败时，会用你上面选的货币战争策略阵容"
@@ -13374,3 +13374,271 @@ msgstr "追蹤附近寶箱並核對開箱結果。"
 
 msgid "请先关闭工具箱里的自动对话。"
 msgstr "請先關閉工具箱裡的自動對話。"
+
+#: module/overview/run_data.py:174
+msgid "与任务目标交互"
+msgstr "與任務目標互動"
+
+#: module/overview/run_data.py:254
+msgid "地图战利品 · {count}"
+msgstr "地圖戰利品 · {count}"
+
+#: module/overview/run_data.py:182
+msgid "处理机关"
+msgstr "處理機關"
+
+#: app/tools_interface.py:128
+msgid "定位当前地图的战利品，在运行页查看机关进度和开箱结果。"
+msgstr "定位當前地圖的戰利品，在執行頁檢視機關進度和開箱結果。"
+
+#: module/overview/run_data.py:182
+msgid "定位战利品"
+msgstr "定位戰利品"
+
+#: module/overview/run_data.py:226
+msgid "已交互，等待战利品回执"
+msgstr "已互動，等待戰利品回執"
+
+#: module/overview/run_data.py:162
+msgid "已到达 {current} / {total} 个检查点"
+msgstr "已到達 {current} / {total} 個檢查點"
+
+#: module/overview/run_data.py:228
+msgid "已确认关卡战利品奖励"
+msgstr "已確認關卡戰利品獎勵"
+
+#: app/tools_interface.py:128
+msgid "开始寻宝"
+msgstr "開始尋寶"
+
+#: app/tools_interface.py:126
+msgid "开始观影"
+msgstr "開始觀影"
+
+#: module/overview/run_data.py:173
+msgid "打开任务导航"
+msgstr "開啟任務導航"
+
+#: module/overview/run_data.py:176
+msgid "拖动机关部件"
+msgstr "拖動機關部件"
+
+#: module/overview/run_data.py:175
+msgid "播放剧情"
+msgstr "播放劇情"
+
+#: module/overview/run_data.py:175
+msgid "操作当前界面"
+msgstr "操作當前介面"
+
+#: module/overview/run_data.py:176
+msgid "操作机关"
+msgstr "操作機關"
+
+#: module/overview/run_data.py:182
+msgid "核对开箱"
+msgstr "核對開箱"
+
+#: module/overview/run_data.py:211
+msgid "正在前往二次元 JUMP 入口"
+msgstr "正在前往二次元 JUMP 入口"
+
+#: module/overview/run_data.py:212
+msgid "正在核对天轴和旋转联动"
+msgstr "正在核對天軸和旋轉聯動"
+
+#: module/overview/run_data.py:207
+msgid "正在背包中寻找气气狸狸"
+msgstr "正在背包中尋找氣氣狸狸"
+
+#: module/overview/run_data.py:211
+msgid "正在通过二次元 JUMP 障碍"
+msgstr "正在通過二次元 JUMP 障礙"
+
+#: module/overview/run_data.py:182
+msgid "确认地图"
+msgstr "確認地圖"
+
+#: module/overview/run_data.py:174
+msgid "移动至下一检查点"
+msgstr "移動至下一檢查點"
+
+#: module/overview/run_data.py:208
+msgid "等待星槎战利品"
+msgstr "等待星槎戰利品"
+
+#: module/overview/run_data.py:176
+msgid "等待机关反馈"
+msgstr "等待機關反饋"
+
+#: module/overview/run_data.py:207
+msgid "等待游戏显示追踪标记"
+msgstr "等待遊戲顯示追蹤標記"
+
+#: module/overview/run_data.py:150
+msgid "等待游戏画面"
+msgstr "等待遊戲畫面"
+
+#: module/overview/run_data.py:204
+msgid "请手动完成机关 · {puzzle}"
+msgstr "請手動完成機關 · {puzzle}"
+
+#: module/overview/run_data.py:161
+msgid "起点参考 · {place}"
+msgstr "起點參考 · {place}"
+
+#: module/overview/run_data.py:173
+msgid "跟随任务标记"
+msgstr "跟隨任務標記"
+
+#: app/tools_interface.py:126
+msgid "跟随任务标记原速观影，可在运行页查看已到达的检查点。"
+msgstr "跟隨任務標記原速觀影，可在執行頁檢視已到達的檢查點。"
+
+#: module/overview/run_data.py:209
+msgid "跟随战利品标记"
+msgstr "跟隨戰利品標記"
+
+#: module/overview/run_data.py:212
+msgid "正在将兆算模块移入对应基座"
+msgstr "正在將兆算模組移入對應基座"
+
+#: module/overview/run_data.py:221
+msgid "兆算玉璃已解开，等待机巧鸟战利品"
+msgstr "兆算玉璃已解開，等待機巧鳥戰利品"
+
+#: app/toolbox/field_ai.py:12
+msgid "寻宝 AI 辅助"
+msgstr "尋寶 AI 輔助"
+
+#: app/toolbox/field_ai.py:13
+msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
+msgstr "啟用後，尋寶卡住時會將遮住常見 UID 區域的遊戲截圖傳送給所選服務。"
+
+#: app/toolbox/field_ai.py:16
+msgid "卡住时向云端 AI 请求路线建议"
+msgstr "卡住時向雲端 AI 請求路線建議"
+
+#: app/toolbox/field_ai.py:18
+msgid "允许复核追踪标记后短距离移动一次"
+msgstr "允許複核追蹤標記後短距離移動一次"
+
+#: app/toolbox/field_ai.py:27
+msgid "留空沿用此服务已保存的密钥"
+msgstr "留空以沿用此服務已儲存的金鑰"
+
+#: app/toolbox/field_ai.py:28
+msgid "兼容 Chat Completions 的 HTTPS 接口"
+msgstr "相容 Chat Completions 的 HTTPS 介面"
+
+#: app/toolbox/field_ai.py:29
+msgid "支持图片输入的模型名"
+msgstr "支援圖片輸入的模型名稱"
+
+#: app/toolbox/field_ai.py:29
+msgid "API 密钥"
+msgstr "API 金鑰"
+
+#: app/toolbox/field_ai.py:54
+msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
+msgstr "請核對 HTTPS 介面、模型名稱和 API 金鑰。更換服務時請重新填寫金鑰。"
+
+#: app/tools_interface.py:129
+msgid "AI 辅助"
+msgstr "AI 輔助"
+
+#: module/overview/run_data.py:182
+msgid "核对奖励"
+msgstr "核對獎勵"
+
+#: module/overview/run_data.py:213
+msgid "正在移动拼片并核对轮廓"
+msgstr "正在移動拼片並核對輪廓"
+
+#: module/overview/run_data.py:213
+msgid "正在核对替罪羊的落点"
+msgstr "正在核對替罪羊的落點"
+
+#: module/overview/run_data.py:214
+msgid "正在拼合并旋转碎片"
+msgstr "正在拼合並旋轉碎片"
+
+#: module/overview/run_data.py:214
+msgid "正在连接通往齿轮的路径"
+msgstr "正在連接通往齒輪的路徑"
+
+#: module/overview/run_data.py:215
+msgid "正在查找已收录的乐谱"
+msgstr "正在尋找已收錄的樂譜"
+
+#: module/overview/run_data.py:215
+msgid "正在核对薄板和上层转动"
+msgstr "正在核對薄板和上層轉動"
+
+#: module/overview/run_data.py:216
+msgid "正在查找颜料回收提示"
+msgstr "正在尋找顏料回收提示"
+
+#: module/overview/run_data.py:216
+msgid "正在核对狸猫挑战界面"
+msgstr "正在核對狸貓挑戰畫面"
+
+#: module/overview/run_data.py:217
+msgid "正在核对激发器提示"
+msgstr "正在核對激發器提示"
+
+#: module/overview/run_data.py:220
+msgid "盘面已完成，等待战利品"
+msgstr "盤面已完成，等待戰利品"
+
+#: module/overview/run_data.py:223
+msgid "等待唤醒梦境迷钟"
+msgstr "等待喚醒夢境迷鐘"
+
+#: module/overview/run_data.py:223
+msgid "等待游戏显示怪梦积木"
+msgstr "等待遊戲顯示怪夢積木"
+
+#: module/overview/run_data.py:232
+msgid "正在请云端 AI 分析卡关画面"
+msgstr "正在請雲端 AI 分析卡關畫面"
+
+#: module/overview/run_data.py:233
+msgid "AI 路线建议"
+msgstr "AI 路線建議"
+
+#: module/overview/run_data.py:234
+msgid "正在复核 AI 建议的移动"
+msgstr "正在複核 AI 建議的移動"
+
+#: module/overview/run_data.py:235
+msgid "已确认移动有效，继续寻宝"
+msgstr "已確認移動有效，繼續尋寶"
+
+#: module/overview/run_data.py:236
+msgid "移动未确认有效，请查看 AI 路线建议"
+msgstr "移動未確認有效，請查看 AI 路線建議"
+
+#: module/overview/run_data.py:237
+msgid "云端 AI 响应超时"
+msgstr "雲端 AI 回應逾時"
+
+#: module/overview/run_data.py:238
+msgid "请核对寻宝 AI 的接口、模型和密钥"
+msgstr "請核對尋寶 AI 的介面、模型和金鑰"
+
+#: module/overview/run_data.py:239
+msgid "当前游戏画面无法提交给云端 AI"
+msgstr "目前遊戲畫面無法提交給雲端 AI"
+
+#: module/overview/run_data.py:240
+msgid "云端 AI 返回了无法读取的路线"
+msgstr "雲端 AI 傳回無法讀取的路線"
+
+#: module/overview/run_data.py:241
+msgid "无法连接云端 AI"
+msgstr "無法連線至雲端 AI"
+
+#: module/overview/run_data.py:244
+msgid "云端 AI 请求失败（{code}）"
+msgstr "雲端 AI 請求失敗（{code}）"

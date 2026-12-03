@@ -12,6 +12,7 @@ from qfluentwidgets import (BodyLabel, FluentIcon as FIF, InfoBar, InfoBarPositi
 import tasks.tool as tool
 from app.tools.adb_service import display_connection
 from module.config import cfg
+from module.field_route_ai import CONFIG_KEY
 from module.localization import tr
 from module.logger import log
 from tasks.base.tasks import start_task
@@ -46,6 +47,8 @@ class ToolsInterface(ScrollArea):
         self.automaticPlotCard = AutoPlotCard(FIF.CHAT, self.scrollWidget)
         self.storyRouteCard = ToolCard(UiIcon.PEOPLE_CHAT, self.scrollWidget)
         self.chestRouteCard = ToolCard(UiIcon.MAP, self.scrollWidget)
+        self.chestAiButton = PushButton(self.chestRouteCard)
+        self.chestRouteCard.actions.insertWidget(1, self.chestAiButton)
         self.unlockfpsCard = ToolCard(FIF.SPEED_HIGH, self.scrollWidget)
         self.cloudTouchCard = ToolCard(UiIcon.TAP, self.scrollWidget)
         self.thirdPartyPill = Pill(self.cloudTouchCard)
@@ -120,9 +123,10 @@ class ToolsInterface(ScrollArea):
         self.automaticPlotCard.setTexts(
             tr('自动对话'), tr('进入剧情页面后自动开始运行，支持大于等于 1920*1080 的 16:9 分辨率，不支持云·星穹铁道'), tr('选项'))
         self.storyRouteCard.setTexts(
-            tr('主线观影'), tr('跟踪任务标记，原速播放主线剧情。'), tr('启动'))
+            tr('主线观影'), tr('跟随任务标记原速观影，可在运行页查看已到达的检查点。'), tr('开始观影'))
         self.chestRouteCard.setTexts(
-            tr('跑图寻宝'), tr('追踪附近宝箱并核对开箱结果。'), tr('启动'))
+            tr('跑图寻宝'), tr('定位当前地图的战利品，在运行页查看机关进度和开箱结果。'), tr('开始寻宝'))
+        self.chestAiButton.setText(tr("AI 辅助"))
         self.unlockfpsCard.setTexts(
             tr('解锁帧率'), tr('通过修改注册表解锁120帧率，如已解锁，再次点击将恢复60帧率（支持国服和国际服）'), tr('解锁'))
         self.cloudTouchCard.setTexts(
@@ -334,6 +338,7 @@ class ToolsInterface(ScrollArea):
         self.automaticPlotCard.optionsChanged.connect(self.__onAutoPlotOptionsChanged)
         self.storyRouteCard.clicked.connect(lambda: self._startFieldRoute('story-route'))
         self.chestRouteCard.clicked.connect(lambda: self._startFieldRoute('chest-route'))
+        self.chestAiButton.clicked.connect(self._configureChestAi)
         self.unlockfpsCard.clicked.connect(self.__onUnlockfpsCardClicked)
         self.cloudTouchCard.clicked.connect(self.__onCloudTouchCardClicked)
         self.screenTestCard.clicked.connect(self.__onScreenTestCardClicked)
@@ -416,6 +421,13 @@ class ToolsInterface(ScrollArea):
             )
             return
         start_task(task)
+
+    def _configureChestAi(self):
+        from .toolbox.field_ai import FieldAiDialog
+
+        dialog = FieldAiDialog(cfg.get_value(CONFIG_KEY), self.window())
+        if dialog.exec():
+            cfg.set_value(CONFIG_KEY, dialog.value)
 
     def __onScreenTestCardClicked(self):
         start_task("screen_test")

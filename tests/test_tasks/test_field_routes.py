@@ -8,11 +8,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+from PIL import Image
 
 import tasks
-from tasks.field_chests import ChestCount, ChestFrame, run_hunt
-from tasks.field_route_vision import QuestSteering, SideScrollSteering, chest_reading, fraction_label, quest_reading
-from tasks.field_routes import Result, RouteError, load_route, run_route
+from tasks.field_chests import COMPASS_PUZZLE, JUMP_PUZZLE, ChestCount, ChestFrame, run_hunt
+from tasks.field_route_vision import (
+    QuestSteering, SideScrollSteering, chest_reading, fraction_label, quest_reading, treasure_tool_box,
+)
+from tasks.field_routes import Result, RouteError, load_route, run_route, select_puzzle_route
 from utils.pause import PauseController
 
 
@@ -27,6 +30,23 @@ def definition(mode="story", action=None):
         "verify": [marker("新任务" if mode == "story" else "本箱奖励")],
         "evidence": "确认完成",
     }
+
+
+def load_game_entry(game, data_dir, auto):
+    repo = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("field_route_entry_under_test", repo / "tasks/field_route_game.py")
+    entry = importlib.util.module_from_spec(spec)
+    stubs = {
+        "win32gui": SimpleNamespace(GetForegroundWindow=lambda: 0),
+        "module.automation": SimpleNamespace(auto=auto),
+        "module.automation.automation": SimpleNamespace(screenshot_retry_timeout=Mock()),
+        "module.config": SimpleNamespace(cfg=Mock()),
+        "module.logger": SimpleNamespace(log=Mock()),
+        "utils.paths": SimpleNamespace(data_dir=data_dir),
+    }
+    with patch.dict(sys.modules, stubs), patch.object(tasks, "game", game, create=True):
+        spec.loader.exec_module(entry)
+    return entry
 
 
 class Playback:
@@ -235,11 +255,84 @@ class FieldRouteTest(unittest.TestCase):
         prompt = ChestFrame("field", area=area, prompt="普通战利品")
         after = ChestFrame("map", count=ChestCount(area, 24, 30))
         playback = ChestPlayback([baseline] * 2 + [before] * 2 + [first, second]
-                                 + [prompt] * 2 + [baseline] * 2 + [after] * 2)
+                                 + [prompt] * 2 + [baseline] * 17 + [after] * 2)
         result = playback.run()
         self.assertTrue(result.ok)
         self.assertEqual(result.after.opened, 24)
         self.assertEqual(playback.actions, ["open-map", "close-map", "move", "open-chest", "open-map"])
+
+    def test_hunt_scrolls_selects_and_uses_only_after_confirming_the_tool(self):
+        area = "妖都"
+        field = ChestFrame("field", area=area)
+        before = ChestFrame("map", count=ChestCount(area, 23, 30))
+        bag = ChestFrame("bag")
+        no_match = ChestFrame("consumables")
+        found = ChestFrame("consumables", tool="available")
+        ready = ChestFrame("consumables", tool="ready")
+        prompt = ChestFrame("field", area=area, prompt="普通战利品")
+        after = ChestFrame("map", count=ChestCount(area, 24, 30))
+        playback = ChestPlayback([field] * 2 + [before] * 2 + [field] * 2 + [bag] * 2 + [no_match] * 4
+                                 + [found] * 2 + [ready, found, ready, ready] + [prompt] * 2 + [field] * 17 + [after] * 2)
+
+        self.assertTrue(playback.run().ok)
+        self.assertEqual(playback.actions, ["open-map", "close-map", "open-bag", "consumables", "reset-tool-list",
+                                           "scroll-tool", "select-tool", "use-tool", "open-chest", "open-map"])
+
+    def test_hunt_reports_unconfirmed_tool_after_a_bounded_search(self):
+        area = "妖都"
+        field = ChestFrame("field", area=area)
+        before = ChestFrame("map", count=ChestCount(area, 23, 30))
+        for tool in (None, "available", "selected"):
+            with self.subTest(tool=tool):
+                inventory = ChestFrame("consumables", tool=tool)
+                playback = ChestPlayback([field] * 2 + [before] * 2 + [field] * 2 + [inventory] * 2)
+                result = playback.run()
+                self.assertFalse(result.ok)
+                self.assertIn("气气狸狸", result.message)
+                self.assertLess(playback.now, 40)
+                self.assertNotIn("use-tool", playback.actions)
+                self.assertLessEqual(playback.actions.count("select-tool"), 1)
+
+    def test_treasure_tool_icon_is_located_only_inside_the_item_grid(self):
+        with Image.open("assets/images/screen/bag/balloon_furbo.png") as art:
+            icon = art.convert("RGBA").resize((109, 109))
+        screen = Image.new("RGB", (1920, 1080), "#453c33")
+        screen.paste(icon, (1490, 250), icon)
+        self.assertIsNone(treasure_tool_box(screen))
+        screen.paste(icon, (350, 460), icon)
+        x, y, width, height = treasure_tool_box(screen)
+        self.assertAlmostEqual((x + width / 2) * 1920, 404.5, delta=5)
+        self.assertAlmostEqual((y + height / 2) * 1080, 514.5, delta=5)
+
+    def test_windows_bag_selects_the_icon_before_allowing_use(self):
+        entry = load_game_entry(Mock(), lambda: "", Mock())
+        driver = entry.WindowsChestDriver(Mock())
+        driver.observe = Mock()
+        driver.frame = (Image.new("RGB", (1920, 1080)), (200, 100, 1920, 1080), 1)
+        driver._has_focus = Mock(return_value=True)
+        driver._click = Mock(return_value=True)
+        use_box = ((1700, 1050), (1830, 1100))
+        visible = {entry.BAG: True, entry.CONSUMABLES: True, entry.USE_TOOL: use_box}
+        driver._match = Mock(side_effect=visible.get)
+
+        with patch.object(entry, "treasure_tool_box", return_value=None):
+            self.assertIsNone(driver.observe_chest(None).tool)
+            self.assertTrue(driver.act_chest("reset-tool-list"))
+            entry.auto.mouse_scroll.assert_called_once_with(1, direction=32)
+            self.assertTrue(driver.act_chest("scroll-tool"))
+            entry.auto.mouse_scroll.assert_called_with(1, direction=-3)
+            driver._click.assert_not_called()
+
+        with patch.object(entry, "treasure_tool_box", return_value=(.1, .15, .05, .1)):
+            self.assertEqual(driver.observe_chest(None).tool, "available")
+            self.assertFalse(driver.act_chest("use-tool"))
+            self.assertTrue(driver.act_chest("select-tool"))
+            driver._click.assert_called_once_with(((392, 262), (488, 370)))
+
+        visible[entry.TREASURE_TOOL] = True
+        self.assertEqual(driver.observe_chest(None).tool, "ready")
+        self.assertTrue(driver.act_chest("use-tool"))
+        driver._click.assert_called_with(use_box)
 
     def test_jump_does_not_reopen_a_chest_if_its_reward_is_missing(self):
         prompt = ChestFrame("jump", prompt="普通战利品")
@@ -257,6 +350,124 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(result.receipt, "jump_reward")
         self.assertEqual(playback.actions, ["open-jump-chest"])
+
+    def test_jump_reports_puzzle_and_verifies_before_success(self):
+        frames = [ChestFrame("jump", jump_command="advance-jump")] * 2
+        frames += [ChestFrame("jump", prompt="普通战利品")] * 2
+        frames += [ChestFrame("jump", reward=True)] * 2
+        playback = ChestPlayback(frames)
+        progress = Mock()
+        result = run_hunt(playback, check=lambda: None, report=lambda _: None, clock=lambda: playback.now,
+                          sleep=playback.sleep, progress=progress)
+        self.assertEqual(result.receipt, "jump_reward")
+        self.assertEqual(playback.actions, ["advance-jump", "open-jump-chest"])
+        self.assertEqual([call.kwargs["phase"] for call in progress.call_args_list], ["puzzle", "verify"])
+
+    def test_manual_puzzle_stops_after_two_frames_without_input(self):
+        frame = ChestFrame("manual-puzzle", puzzle="浮脂溯源")
+        playback = ChestPlayback([frame] * 2)
+        result = playback.run()
+        self.assertFalse(result.ok)
+        self.assertEqual(result.manual_puzzle, "浮脂溯源")
+        self.assertEqual(playback.actions, [])
+        self.assertLess(playback.now, 2)
+
+    def test_compass_leads_to_chest_verification_without_reusing_the_puzzle(self):
+        area = "流云渡"
+        field = ChestFrame("field", area=area)
+        before = ChestFrame("map", count=ChestCount(area, 3, 30))
+        entrance = ChestFrame("field", area=area, puzzle=COMPASS_PUZZLE)
+        compass = ChestFrame("compass")
+        prompt = ChestFrame("field", area=area, prompt="丰厚战利品")
+        after = ChestFrame("map", count=ChestCount(area, 4, 30))
+        playback = ChestPlayback([field] * 2 + [before] * 2 + [entrance] * 2 + [compass] * 4
+                                 + [field] * 2 + [prompt] * 2 + [field] * 17 + [after] * 2)
+        playback.solve_board = Mock(return_value=True)
+        self.assertTrue(playback.run().ok)
+        self.assertEqual(playback.solve_board.call_args.args, ("compass",))
+        self.assertEqual(playback.actions, ["open-map", "close-map", "enter-compass", "open-chest", "open-map"])
+
+    def test_world_chest_reward_is_read_before_opening_the_map(self):
+        field = ChestFrame("field", area="流云渡")
+        before = ChestFrame("map", count=ChestCount(field.area, 3, 30))
+        prompt = ChestFrame("field", area=field.area, prompt="丰厚战利品")
+        receipt = ChestFrame("chest-reward", reward=True)
+        playback = ChestPlayback([field] * 2 + [before] * 2 + [prompt] * 2 + [receipt] * 2)
+        result = playback.run()
+        self.assertTrue(result.ok)
+        self.assertEqual(result.receipt, "chest_reward")
+        self.assertIsNone(result.after)
+        self.assertEqual(playback.actions, ["open-map", "close-map", "open-chest"])
+
+    def test_tracking_consults_only_once_after_a_stalled_move(self):
+        field = ChestFrame("field", area="流云渡")
+        before = ChestFrame("map", count=ChestCount(field.area, 3, 30))
+        marker = ChestFrame("field", area=field.area, marker=((950, 430), 11))
+        playback = ChestPlayback([field] * 2 + [before] * 2 + [marker] * 2)
+        playback.act_chest = Mock(side_effect=lambda command: command != "move")
+        detour = Mock(return_value=False)
+        result = run_hunt(playback, check=lambda: None, report=lambda _: None, clock=lambda: playback.now,
+                          sleep=playback.sleep, detour=detour)
+        self.assertFalse(result.ok)
+        detour.assert_called_once_with(marker)
+
+    def test_jade_board_completion_without_chest_is_reported_as_unverified(self):
+        field = ChestFrame("field", area="丹鼎司")
+        before = ChestFrame("map", count=ChestCount("丹鼎司", 2, 10))
+        playback = ChestPlayback([field]*2 + [before]*2 + [ChestFrame("field", area="丹鼎司", puzzle="兆算玉璃")]*2
+                                 + [ChestFrame("jade")]*2 + [field]*2)
+        playback.solve_board = Mock(return_value=True)
+        result = playback.run()
+        self.assertFalse(result.ok)
+        self.assertIsNone(result.receipt)
+        self.assertIn("跟随机巧鸟", result.message)
+        self.assertEqual(playback.actions, ["open-map", "close-map", "enter-jade"])
+
+    def test_ticker_reward_requires_receipt_after_wakeup(self):
+        field = ChestFrame("field", area="黄金的时刻")
+        awake = ChestFrame("field", area=field.area, reward_prompt=True)
+        for receipt in (False, True):
+            with self.subTest(receipt=receipt):
+                frames = [ChestFrame("ticker")] * 2 + [awake] * 2
+                frames += [ChestFrame("ticker-reward", reward=receipt)] * 2
+                playback = ChestPlayback(frames)
+                playback.solve_board = Mock(return_value=True)
+                result = playback.run()
+                self.assertEqual(result.ok, receipt)
+                self.assertEqual(result.receipt, "ticker_reward" if receipt else None)
+                self.assertIsNone(result.after)
+                self.assertEqual(playback.actions, ["claim-ticker"])
+
+    def test_puzzle_route_requires_unique_guarded_start(self):
+        first = definition("chest", {"kind": "puzzle-key", "key": "space"})
+        first.update(puzzle=JUMP_PUZZLE, title="入口甲")
+        first["steps"][0]["when"].append(marker("机关甲"))
+        first["verify"].append(marker("领取奖励"))
+        route = self.read(first)
+        first["steps"][0]["when"][1] = marker("机关乙")
+        second = self.read(first)
+        frame = {"起点", "机关甲"}
+        playback = Playback([frame] * 2)
+        self.assertIs(select_puzzle_route([route, second], playback, check=lambda: None,
+                                          clock=lambda: playback.now, sleep=playback.sleep), route)
+        overlap = Playback([frame | {"机关乙"}])
+        self.assertIsNone(select_puzzle_route([route, second], overlap, check=lambda: None,
+                                             clock=lambda: overlap.now, sleep=overlap.sleep))
+        self.assertEqual(overlap.actions, [])
+        first["steps"][0]["when"].pop()
+        with self.assertRaises(RouteError):
+            self.read(first)
+
+    def test_puzzle_drag_requires_two_targets_and_an_independent_guard(self):
+        data = definition("chest", {"kind": "drag", "landmark": 1, "destination": 2})
+        data.update(puzzle="筑梦拼图")
+        data["steps"][0]["when"].extend((marker("目标槽"), marker("筑梦拼图")))
+        data["verify"].append(marker("领取奖励"))
+        route = self.read(data)
+        self.assertEqual(route.steps[0].action.destination.target, "目标槽")
+        data["steps"][0]["when"].pop()
+        with self.assertRaises(RouteError):
+            self.read(data)
 
     def test_chest_distance_rejects_a_false_120_meter_reading_near_the_target(self):
         point = (1100, 410)
@@ -330,24 +541,13 @@ class FieldRouteTest(unittest.TestCase):
 
     def test_story_task_entry_uses_active_time_excluding_pauses(self):
         # 舍弃硬件依赖，保留真实暂停控制器的属性接口及任务入口。
-        repo = Path(__file__).resolve().parents[2]
-        spec = importlib.util.spec_from_file_location("field_route_entry_under_test", repo / "tasks/field_route_game.py")
-        entry = importlib.util.module_from_spec(spec)
         controller = Mock()
         controller.switch_to_game.return_value = True
         game = SimpleNamespace(ensure_game_ready=lambda: True, get_game_controller=lambda: controller)
         pause = PauseController()
         pause._paused_total = 12.5
-        stubs = {
-            "win32gui": SimpleNamespace(GetForegroundWindow=lambda: 0),
-            "module.automation": SimpleNamespace(auto=Mock()),
-            "module.automation.automation": SimpleNamespace(screenshot_retry_timeout=Mock()),
-            "module.config": SimpleNamespace(cfg=Mock()),
-            "module.logger": SimpleNamespace(log=Mock()),
-            "utils.paths": SimpleNamespace(data_dir=lambda: directory),
-        }
 
-        def check_active_clock(route, driver, *, check, report, clock, pause_time):
+        def check_active_clock(route, driver, *, check, report, clock, pause_time, progress):
             self.assertEqual(clock(), 37.5)
             self.assertEqual(pause_time(), 12.5)
             self.assertEqual(check, pause.checkpoint)
@@ -358,8 +558,7 @@ class FieldRouteTest(unittest.TestCase):
             route_dir = Path(directory) / "field_routes"
             route_dir.mkdir()
             (route_dir / "story.json").write_text(json.dumps(definition()), encoding="utf-8")
-            with patch.dict(sys.modules, stubs), patch.object(tasks, "game", game, create=True):
-                spec.loader.exec_module(entry)
+            entry = load_game_entry(game, lambda: directory, Mock())
             entry.pause_ctl = pause
             entry.time = SimpleNamespace(monotonic=lambda: 50.0)
             entry.run_route = check_active_clock

@@ -1,12 +1,50 @@
 """从前台游戏画面读取任务标记，并逐次判断走位是否推进。"""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import hypot
 import re
 from unicodedata import normalize
 
 import cv2
 import numpy as np
+
+from utils.image_utils import ImageUtils
+
+
+@lru_cache(maxsize=1)
+def _treasure_tool_templates():
+    # StarRailRes 的物品 408906 透明图标，忽略格子底色和数量。
+    art = ImageUtils.read_image("assets/images/screen/bag/balloon_furbo.png", cv2.IMREAD_UNCHANGED)
+    if art is None:
+        return ()
+    templates = []
+    for size in (28, 31, 34, 37, 40, 43, 46):
+        icon = cv2.resize(art, (size, size), interpolation=cv2.INTER_AREA)
+        mask = (icon[:, :, 3] >= 224).astype(np.uint8)
+        templates.append((np.ascontiguousarray(icon[:, :, :3]), mask))
+    return tuple(templates)
+
+
+def treasure_tool_box(image):
+    """在消耗品网格中找道具图标，详情栏另用文字确认。"""
+    width, height = image.size
+    reference_width, reference_height = 640, 360
+    left, top, right, bottom = 38, 41, 429, 312
+    grid = image.crop((round(left * width / reference_width), round(top * height / reference_height),
+                       round(right * width / reference_width), round(bottom * height / reference_height)))
+    grid = grid.resize((right - left, bottom - top))
+    pixels = cv2.cvtColor(np.asarray(grid.convert("RGB")), cv2.COLOR_RGB2BGR)
+    best_score, box = .82, None
+    for icon, mask in _treasure_tool_templates():
+        scores = cv2.matchTemplate(pixels, icon, cv2.TM_CCOEFF_NORMED, mask=mask)
+        scores[~np.isfinite(scores)] = -1
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score >= best_score:
+            best_score = score
+            box = ((left + x) / reference_width, (top + y) / reference_height,
+                   icon.shape[1] / reference_width, icon.shape[0] / reference_height)
+    return box
 
 
 def _edge_pointer(mask, x, y):

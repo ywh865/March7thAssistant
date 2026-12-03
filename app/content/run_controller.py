@@ -2263,7 +2263,7 @@ class RunController(QObject):
         return text, can_skip
 
     def view(self):
-        from module.overview.run_data import RunView, account_progress, account_ref, run_steps, task_name
+        from module.overview.run_data import RunView, account_progress, account_ref, field_route_display, run_steps, task_name
         history = getattr(self.parent(), "runHistory", None)
         model = getattr(self.parent(), "accountModel", None)
         colors = {a.uid: a.color for a in model.accounts()} if model else {}
@@ -2307,7 +2307,7 @@ class RunController(QObject):
             can_skip_finish = False
         return RunView(state, title, account, rows, index, self.elapsed(), run_steps(details, task, "running", self._preview),
                        pause and not hosted, not hosted and (pause or not self._remote), bool(not hosted and record.get("control_file") and index and index < len(rows) and rows[index-1].status == "running"),
-                       finish, self._finish_skipped, can_skip_finish)
+                       finish, self._finish_skipped, can_skip_finish, field_route=field_route_display(details, task, "running"))
 
     def sync_records(self):
         """由记录目录监听及活动运行计时器调用。纯界面刷新不读取运行记录。"""

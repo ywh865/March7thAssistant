@@ -13157,3 +13157,271 @@ msgstr ""
 
 msgid "请先关闭工具箱里的自动对话。"
 msgstr ""
+
+#: app/toolbox/field_ai.py:12
+msgid "寻宝 AI 辅助"
+msgstr ""
+
+#: app/toolbox/field_ai.py:13
+msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
+msgstr ""
+
+#: app/toolbox/field_ai.py:16
+msgid "卡住时向云端 AI 请求路线建议"
+msgstr ""
+
+#: app/toolbox/field_ai.py:18
+msgid "允许复核追踪标记后短距离移动一次"
+msgstr ""
+
+#: app/toolbox/field_ai.py:27
+msgid "留空沿用此服务已保存的密钥"
+msgstr ""
+
+#: app/toolbox/field_ai.py:28
+msgid "兼容 Chat Completions 的 HTTPS 接口"
+msgstr ""
+
+#: app/toolbox/field_ai.py:29
+msgid "支持图片输入的模型名"
+msgstr ""
+
+#: app/toolbox/field_ai.py:29
+msgid "API 密钥"
+msgstr ""
+
+#: app/toolbox/field_ai.py:54
+msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
+msgstr ""
+
+#: app/tools_interface.py:126
+msgid "跟随任务标记原速观影，可在运行页查看已到达的检查点。"
+msgstr ""
+
+#: app/tools_interface.py:126
+msgid "开始观影"
+msgstr ""
+
+#: app/tools_interface.py:128
+msgid "定位当前地图的战利品，在运行页查看机关进度和开箱结果。"
+msgstr ""
+
+#: app/tools_interface.py:128
+msgid "开始寻宝"
+msgstr ""
+
+#: app/tools_interface.py:129
+msgid "AI 辅助"
+msgstr ""
+
+#: module/overview/run_data.py:150
+msgid "等待游戏画面"
+msgstr ""
+
+#: module/overview/run_data.py:161
+msgid "起点参考 · {place}"
+msgstr ""
+
+#: module/overview/run_data.py:162
+msgid "已到达 {current} / {total} 个检查点"
+msgstr ""
+
+#: module/overview/run_data.py:173
+msgid "打开任务导航"
+msgstr ""
+
+#: module/overview/run_data.py:173
+msgid "跟随任务标记"
+msgstr ""
+
+#: module/overview/run_data.py:174
+msgid "移动至下一检查点"
+msgstr ""
+
+#: module/overview/run_data.py:174
+msgid "与任务目标交互"
+msgstr ""
+
+#: module/overview/run_data.py:175
+msgid "操作当前界面"
+msgstr ""
+
+#: module/overview/run_data.py:175
+msgid "播放剧情"
+msgstr ""
+
+#: module/overview/run_data.py:176
+msgid "操作机关"
+msgstr ""
+
+#: module/overview/run_data.py:176
+msgid "拖动机关部件"
+msgstr ""
+
+#: module/overview/run_data.py:176
+msgid "等待机关反馈"
+msgstr ""
+
+#: module/overview/run_data.py:182
+msgid "确认地图"
+msgstr ""
+
+#: module/overview/run_data.py:182
+msgid "定位战利品"
+msgstr ""
+
+#: module/overview/run_data.py:182
+msgid "处理机关"
+msgstr ""
+
+#: module/overview/run_data.py:182
+msgid "核对奖励"
+msgstr ""
+
+#: module/overview/run_data.py:182
+msgid "核对开箱"
+msgstr ""
+
+#: module/overview/run_data.py:204
+msgid "请手动完成机关 · {puzzle}"
+msgstr ""
+
+#: module/overview/run_data.py:207
+msgid "正在背包中寻找气气狸狸"
+msgstr ""
+
+#: module/overview/run_data.py:207
+msgid "等待游戏显示追踪标记"
+msgstr ""
+
+#: module/overview/run_data.py:208
+msgid "等待星槎战利品"
+msgstr ""
+
+#: module/overview/run_data.py:209
+msgid "跟随战利品标记"
+msgstr ""
+
+#: module/overview/run_data.py:211
+msgid "正在前往二次元 JUMP 入口"
+msgstr ""
+
+#: module/overview/run_data.py:211
+msgid "正在通过二次元 JUMP 障碍"
+msgstr ""
+
+#: module/overview/run_data.py:212
+msgid "正在核对天轴和旋转联动"
+msgstr ""
+
+#: module/overview/run_data.py:212
+msgid "正在将兆算模块移入对应基座"
+msgstr ""
+
+#: module/overview/run_data.py:213
+msgid "正在移动拼片并核对轮廓"
+msgstr ""
+
+#: module/overview/run_data.py:213
+msgid "正在核对替罪羊的落点"
+msgstr ""
+
+#: module/overview/run_data.py:214
+msgid "正在拼合并旋转碎片"
+msgstr ""
+
+#: module/overview/run_data.py:214
+msgid "正在连接通往齿轮的路径"
+msgstr ""
+
+#: module/overview/run_data.py:215
+msgid "正在查找已收录的乐谱"
+msgstr ""
+
+#: module/overview/run_data.py:215
+msgid "正在核对薄板和上层转动"
+msgstr ""
+
+#: module/overview/run_data.py:216
+msgid "正在查找颜料回收提示"
+msgstr ""
+
+#: module/overview/run_data.py:216
+msgid "正在核对狸猫挑战界面"
+msgstr ""
+
+#: module/overview/run_data.py:217
+msgid "正在核对激发器提示"
+msgstr ""
+
+#: module/overview/run_data.py:220
+msgid "盘面已完成，等待战利品"
+msgstr ""
+
+#: module/overview/run_data.py:221
+msgid "兆算玉璃已解开，等待机巧鸟战利品"
+msgstr ""
+
+#: module/overview/run_data.py:223
+msgid "等待唤醒梦境迷钟"
+msgstr ""
+
+#: module/overview/run_data.py:223
+msgid "等待游戏显示怪梦积木"
+msgstr ""
+
+#: module/overview/run_data.py:226
+msgid "已交互，等待战利品回执"
+msgstr ""
+
+#: module/overview/run_data.py:228
+msgid "已确认关卡战利品奖励"
+msgstr ""
+
+#: module/overview/run_data.py:232
+msgid "正在请云端 AI 分析卡关画面"
+msgstr ""
+
+#: module/overview/run_data.py:233
+msgid "AI 路线建议"
+msgstr ""
+
+#: module/overview/run_data.py:234
+msgid "正在复核 AI 建议的移动"
+msgstr ""
+
+#: module/overview/run_data.py:235
+msgid "已确认移动有效，继续寻宝"
+msgstr ""
+
+#: module/overview/run_data.py:236
+msgid "移动未确认有效，请查看 AI 路线建议"
+msgstr ""
+
+#: module/overview/run_data.py:237
+msgid "云端 AI 响应超时"
+msgstr ""
+
+#: module/overview/run_data.py:238
+msgid "请核对寻宝 AI 的接口、模型和密钥"
+msgstr ""
+
+#: module/overview/run_data.py:239
+msgid "当前游戏画面无法提交给云端 AI"
+msgstr ""
+
+#: module/overview/run_data.py:240
+msgid "云端 AI 返回了无法读取的路线"
+msgstr ""
+
+#: module/overview/run_data.py:241
+msgid "无法连接云端 AI"
+msgstr ""
+
+#: module/overview/run_data.py:244
+msgid "云端 AI 请求失败（{code}）"
+msgstr ""
+
+#: module/overview/run_data.py:254
+msgid "地图战利品 · {count}"
+msgstr ""

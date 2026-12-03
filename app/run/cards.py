@@ -2,8 +2,8 @@
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QToolTip, QVBoxLayout, QWidget
-from qfluentwidgets import (Action, BodyLabel, FluentIcon, PrimaryPushButton, PrimarySplitPushButton,
-                            PushButton, RoundMenu, SimpleCardWidget, isDarkTheme)
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, FluentIcon, PrimaryPushButton, PrimarySplitPushButton,
+                            ProgressBar, PushButton, RoundMenu, SimpleCardWidget, StrongBodyLabel, isDarkTheme)
 
 from app.accounts.avatar import paint_avatar
 from app.overview.widgets import ElidedLabel, LinkButton, Pill
@@ -210,6 +210,26 @@ class RunCard(SimpleCardWidget):
         head.addLayout(self.actions)
         self.subLabel = secondary(ElidedLabel(self, size=12))
         self.subLabel.hide()
+        self.routePanel = QWidget(self)
+        self.routeTitle = StrongBodyLabel(self.routePanel)
+        self.routeCount = secondary(CaptionLabel(self.routePanel))
+        self.routeDetail = secondary(BodyLabel(self.routePanel))
+        for label in (self.routeTitle, self.routeCount, self.routeDetail):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(label is not self.routeCount)
+        self.routeBar = ProgressBar(self.routePanel)
+        routeLayout = QVBoxLayout(self.routePanel)
+        routeLayout.setContentsMargins(0, 0, 0, 0)
+        routeLayout.setSpacing(5)
+        routeHead = QHBoxLayout()
+        routeHead.setSpacing(12)
+        routeHead.addWidget(self.routeTitle, 1)
+        routeHead.addWidget(self.routeCount)
+        self.routeCount.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        routeLayout.addLayout(routeHead)
+        routeLayout.addWidget(self.routeBar)
+        routeLayout.addWidget(self.routeDetail)
+        self.routePanel.hide()
         self.stepper = Stepper(self)
         self.divider = Divider(self)
         self.foot = QHBoxLayout()
@@ -224,6 +244,7 @@ class RunCard(SimpleCardWidget):
         self.body.setSpacing(10)
         self.body.addLayout(head)
         self.body.addWidget(self.subLabel)
+        self.body.addWidget(self.routePanel)
         self.body.addWidget(self.stepper)
         self.body.addWidget(self.divider)
         self.body.addLayout(self.foot)
@@ -258,6 +279,23 @@ class RunCard(SimpleCardWidget):
     def setSteps(self, steps):
         self.stepper.setVisible(len(steps) > 1)
         self.stepper.setSteps(steps)
+
+    def setFieldRoute(self, route):
+        self.routePanel.setVisible(route is not None)
+        if route is None:
+            return
+        self.routeTitle.setText(route.heading)
+        self.routeCount.setText(route.count)
+        self.routeCount.setVisible(bool(route.count))
+        self.routeDetail.setText(route.detail)
+        self.routeDetail.setVisible(bool(route.detail))
+        self.routeBar.setVisible(route.progress is not None)
+        if route.progress is not None:
+            current, total = route.progress
+            self.routeBar.setRange(0, total)
+            self.routeBar.setValue(current)
+            self.routeBar.setAccessibleName(route.count)
+        self.setSteps(route.steps)
 
     def setFoot(self, text, link="", *, tone=None):
         shown = bool(text or link)
@@ -339,6 +377,7 @@ class CurrentRunCard(RunCard):
         self.setAccount()
         self.setAccounts(())
         self.setSteps(())
+        self.setFieldRoute(None)
         self.setFoot(text, link)
         for widget in (self.pauseButton, self.stopButton, self.stopSplit):
             widget.hide()
@@ -358,6 +397,7 @@ class CurrentRunCard(RunCard):
         self.setAccount(view.account, extra)
         self.setAccounts(view.accounts, view.account.uid if view.account else None)
         self.setSteps(view.steps)
+        self.setFieldRoute(view.field_route)
         if view.finish_text:
             skipped = view.finish_skipped
             text = tr("全部完成后：{action}").format(action=tr("不执行完成后操作") if skipped else view.finish_text)

@@ -322,8 +322,10 @@ class HistoryPage(QWidget):
         self.card.setAccount(entry.account)
         self.card.setAccounts(accounts, entry.account.uid if entry.account else None)
         self.card.setSteps(entry.steps)
+        self.card.setFieldRoute(entry.field_route)
         tone = RUN_TONES.get(entry.status) if entry.status not in ("success", "running") else None
-        self.card.setFoot(entry.reason, tone=tone if tone in ("error", "warning") else None)
+        reason = entry.reason if not entry.field_route or entry.reason != entry.field_route.detail else ""
+        self.card.setFoot(reason, tone=tone if tone in ("error", "warning") else None)
         self.parentButton.setVisible(bool(entry.parent_id))
         self.screenshotButton.setVisible(bool(entry.screenshot))
         retry = self.model.retry_text(entry)

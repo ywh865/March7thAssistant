@@ -11,6 +11,7 @@ import time
 POLL_INTERVAL = 0.4
 CONFIRM_FRAMES = 2
 MOVEMENT_KEYS = frozenset("wasd")
+PUZZLE_KEYS = MOVEMENT_KEYS | {"up", "down", "left", "right", "space", "q", "e", "r", "f"}
 
 
 class RouteError(ValueError):
@@ -35,6 +36,7 @@ class Action:
     nearest: bool = False
     interact_with: tuple[str, ...] = ()
     search: bool = False
+    destination: Landmark | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,8 @@ class Route:
     finish: frozenset[Landmark]
     evidence: str
     entry_recovery: tuple[frozenset[Landmark], ...] = ()
+    puzzle: str = ""
+    area: str = ""
 
 
 @dataclass(frozen=True)
@@ -138,7 +142,16 @@ def _landmarks(items, root):
     return tuple(dict.fromkeys(_landmark(item, root) for item in items))
 
 
-def _action(item, when, mode):
+def _button(when, index):
+    if type(index) is int and 1 <= index <= len(when):
+        marker = when[index - 1]
+        if marker.kind == "image" or (marker.kind == "text" and isinstance(marker.target, str)
+                                      and not marker.include and len(when) > 1):
+            return marker
+    return None
+
+
+def _action(item, when, mode, *, puzzle=False):
     if not isinstance(item, dict):
         raise RouteError("缺少路线动作")
     kind = item.get("kind")
@@ -160,12 +173,19 @@ def _action(item, when, mode):
             return Action(kind, key or "d", nearest=nearest,
                           interact_with=tuple(dict.fromkeys(name.strip() for name in names)), search=search)
     if kind == "click":
-        index = item.get("landmark")
-        if type(index) is int and 1 <= index <= len(when):
-            target = when[index - 1]
-            if target.kind == "image" or (target.kind == "text" and isinstance(target.target, str)
-                                          and not target.include and len(when) > 1):
-                return Action(kind, target=target)
+        if target := _button(when, item.get("landmark")):
+            return Action(kind, target=target)
+    if puzzle and len(when) >= 2:
+        if kind == "puzzle-key" and isinstance(key, str) and key in PUZZLE_KEYS:
+            return Action(kind, key, _number(item.get("seconds", .12), .08, .8, "seconds"))
+        if kind == "drag" and len(when) >= 3:
+            start = _button(when, item.get("landmark"))
+            end = _button(when, item.get("destination"))
+            if start and end and start != end:
+                return Action(kind, seconds=_number(item.get("seconds", .5), .2, 2, "seconds"),
+                              target=start, destination=end)
+        if kind == "wait":
+            return Action(kind)
     if kind == "watch" and mode == "story":
         return Action(kind)
     raise RouteError(f"不支持的路线动作 {kind}")
@@ -181,13 +201,17 @@ def load_route(path: Path, mode: str) -> Route:
     items = payload.get("steps")
     if not isinstance(items, list) or not 1 <= len(items) <= 80:
         raise RouteError("路线需包含 1 到 80 步")
+    puzzle = _text(payload, "puzzle") if "puzzle" in payload else ""
+    area = _text(payload, "area") if "area" in payload else ""
+    if (puzzle or area) and mode != "chest":
+        raise RouteError("机关名称和地图仅用于寻宝路线")
     steps = []
     for index, item in enumerate(items, 1):
         try:
             if not isinstance(item, dict):
                 raise RouteError("路线步骤必须是对象")
             when = _landmarks(item.get("when"), path.parent)
-            action = _action(item.get("action"), when, mode)
+            action = _action(item.get("action"), when, mode, puzzle=bool(puzzle))
             settle = _number(item.get("settle", 0.6), 0.25, 8, "settle")
             timeout = _number(item.get("timeout", 120 if mode == "story" else 10),
                               settle + POLL_INTERVAL * CONFIRM_FRAMES, 900, "timeout")
@@ -216,6 +240,8 @@ def load_route(path: Path, mode: str) -> Route:
         except RouteError as error:
             raise RouteError(f"第 {index} 步。{error}") from error
     finish = frozenset(_landmarks(payload.get("verify"), path.parent))
+    if puzzle and (len(steps[0].when) < 2 or len(finish) < 2):
+        raise RouteError("机关路线的起点和开箱验收各需要两个独立地标")
     positions = [step.when for step in steps] + [finish]
     resumable = {step.when for step in steps if step.resume} | {finish}
     if any(positions.count(group) != 1 for group in resumable):
@@ -234,13 +260,35 @@ def load_route(path: Path, mode: str) -> Route:
     if any(len(group) < 2 or group in resumable for group in recoveries):
         raise RouteError("返回上层前需要两个独立且区别于可接续检查点的地标")
     return Route(_text(payload, "title"), mode, _text(payload, "anchor"),
-                 tuple(steps), finish, _text(payload, "evidence"), recoveries)
+                 tuple(steps), finish, _text(payload, "evidence"), recoveries, puzzle, area)
+
+
+def select_puzzle_route(routes, driver, *, check, clock=time.monotonic, sleep=time.sleep, pause_time=lambda: 0.0):
+    """两个不同的机关路线匹配同一画面时，交给玩家确认。"""
+    candidates = [(route, route.steps[0]) for route in routes]
+    if not candidates:
+        return None
+    landmarks = set().union(*(step.when | step.unless for _, step in candidates))
+    deadline = clock() + 6
+    seen = None
+    while clock() < deadline:
+        check()
+        paused = pause_time()
+        visible = driver.observe(landmarks)
+        matches = [route for route, step in candidates if step.when <= visible and not step.unless & visible]
+        current = (matches[0], paused) if len(matches) == 1 else None
+        if current is not None and current == seen:
+            return current[0]
+        seen = current
+        sleep(POLL_INTERVAL)
+    return None
 
 
 def run_route(
     route: Route, driver: Driver, *, check: Callable[[], None],
     report: Callable[[str], None], clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep, pause_time: Callable[[], float] = lambda: 0.0,
+    progress: Callable[[int, str], None] = lambda completed, action: None,
 ) -> Result:
     """每次重试重新核对画面，只有正向地标才能确认路线前进。"""
     positions = [step.when for step in route.steps] + [route.finish]
@@ -297,6 +345,7 @@ def run_route(
     while current < final:
         index = current
         step = route.steps[index]
+        progress(index, step.action.kind)
         report(f"{route.title} · 第 {index + 1}/{final} 步")
         deadline = clock() + step.timeout
         attempts = source_hits = destination_hits = 0

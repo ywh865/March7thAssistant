@@ -13033,13 +13033,13 @@ msgstr "画面の配置順に、各ページと設定の説明を探せます。
 msgid "那刻夏（A820）"
 msgstr "アナイクス（A820）"
 
-#: app/content/tasks/currencywars.py:56
+#: app/content/tasks/currencywars.py:57
 msgid "启用局内自动推荐攻略阵容"
-msgstr "対局内のおすすめ編成自動読み込みを有効にする"
+msgstr "ゲーム内の自動おすすめ攻略編成を使用"
 
-#: module/search/setting_text.py:83
+#: module/search/setting_text.py:3
 msgid "启用局内自动推荐攻略阵容，失败时回退到所选货币战争策略阵容"
-msgstr "対局内のおすすめ編成自動読み込みを有効にする。失敗時は選択した貨幣戦争ストラテジーにフォールバック"
+msgstr "ゲーム内の自動おすすめ攻略編成を使用し、読み取れない場合は選択したマネーウォーズの戦略編成を使用します"
 
 #: app/content/tasks/currencywars.py:58
 msgid "当自动读取推荐阵容失败时，会用你上面选的货币战争策略阵容"
@@ -13482,3 +13482,271 @@ msgstr "近くの宝箱を追跡し、開封結果を確認します。"
 
 msgid "请先关闭工具箱里的自动对话。"
 msgstr "先にツールボックスの自動会話をオフにしてください。"
+
+#: module/overview/run_data.py:174
+msgid "与任务目标交互"
+msgstr "任務目標とインタラクト中"
+
+#: module/overview/run_data.py:254
+msgid "地图战利品 · {count}"
+msgstr "マップの戦利品 · {count}"
+
+#: module/overview/run_data.py:182
+msgid "处理机关"
+msgstr "仕掛けを解く"
+
+#: app/tools_interface.py:128
+msgid "定位当前地图的战利品，在运行页查看机关进度和开箱结果。"
+msgstr "現在のマップで戦利品を探し、実行ページで仕掛けの進捗と開封結果を確認できます。"
+
+#: module/overview/run_data.py:182
+msgid "定位战利品"
+msgstr "戦利品を探す"
+
+#: module/overview/run_data.py:226
+msgid "已交互，等待战利品回执"
+msgstr "インタラクト済み。戦利品の確認待ちです。"
+
+#: module/overview/run_data.py:162
+msgid "已到达 {current} / {total} 个检查点"
+msgstr "{current} / {total} チェックポイントに到達"
+
+#: module/overview/run_data.py:228
+msgid "已确认关卡战利品奖励"
+msgstr "ステージの戦利品報酬を確認済み"
+
+#: app/tools_interface.py:128
+msgid "开始寻宝"
+msgstr "宝探しを開始"
+
+#: app/tools_interface.py:126
+msgid "开始观影"
+msgstr "ストーリー再生を開始"
+
+#: module/overview/run_data.py:173
+msgid "打开任务导航"
+msgstr "任務ナビを開いています"
+
+#: module/overview/run_data.py:176
+msgid "拖动机关部件"
+msgstr "仕掛けのパーツをドラッグ中"
+
+#: module/overview/run_data.py:175
+msgid "播放剧情"
+msgstr "ストーリー再生中"
+
+#: module/overview/run_data.py:175
+msgid "操作当前界面"
+msgstr "現在の画面を操作中"
+
+#: module/overview/run_data.py:176
+msgid "操作机关"
+msgstr "仕掛けを操作中"
+
+#: module/overview/run_data.py:182
+msgid "核对开箱"
+msgstr "開封を確認"
+
+#: module/overview/run_data.py:211
+msgid "正在前往二次元 JUMP 入口"
+msgstr "2D JUMP の入口へ移動中"
+
+#: module/overview/run_data.py:212
+msgid "正在核对天轴和旋转联动"
+msgstr "天軸の向きと回転の連動を確認中"
+
+#: module/overview/run_data.py:207
+msgid "正在背包中寻找气气狸狸"
+msgstr "バッグでプンプンたぬきを探しています"
+
+#: module/overview/run_data.py:211
+msgid "正在通过二次元 JUMP 障碍"
+msgstr "2D JUMP の障害物を突破中"
+
+#: module/overview/run_data.py:182
+msgid "确认地图"
+msgstr "マップを確認"
+
+#: module/overview/run_data.py:174
+msgid "移动至下一检查点"
+msgstr "次のチェックポイントへ移動中"
+
+#: module/overview/run_data.py:208
+msgid "等待星槎战利品"
+msgstr "星槎の戦利品を待機中"
+
+#: module/overview/run_data.py:176
+msgid "等待机关反馈"
+msgstr "仕掛けの反応を待機中"
+
+#: module/overview/run_data.py:207
+msgid "等待游戏显示追踪标记"
+msgstr "追跡マーカーの表示待ち"
+
+#: module/overview/run_data.py:150
+msgid "等待游戏画面"
+msgstr "ゲーム画面を待機中"
+
+#: module/overview/run_data.py:204
+msgid "请手动完成机关 · {puzzle}"
+msgstr "手動で仕掛けを解いてください · {puzzle}"
+
+#: module/overview/run_data.py:161
+msgid "起点参考 · {place}"
+msgstr "開始地点 · {place}"
+
+#: module/overview/run_data.py:173
+msgid "跟随任务标记"
+msgstr "任務マーカーを追跡中"
+
+#: app/tools_interface.py:126
+msgid "跟随任务标记原速观影，可在运行页查看已到达的检查点。"
+msgstr "任務マーカーを追い、ストーリーを等速で再生します。到達したチェックポイントは実行ページで確認できます。"
+
+#: module/overview/run_data.py:209
+msgid "跟随战利品标记"
+msgstr "戦利品マーカーを追跡中"
+
+#: module/overview/run_data.py:212
+msgid "正在将兆算模块移入对应基座"
+msgstr "兆算モジュールを対応する台座に移動中"
+
+#: module/overview/run_data.py:221
+msgid "兆算玉璃已解开，等待机巧鸟战利品"
+msgstr "兆算玉璃を解除。機巧鳥の宝箱を待機中"
+
+#: app/toolbox/field_ai.py:12
+msgid "寻宝 AI 辅助"
+msgstr "宝探しAIサポート"
+
+#: app/toolbox/field_ai.py:13
+msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
+msgstr "有効にすると、行き詰まったときにUIDの通常の表示位置を隠したゲーム画面を選択したサービスへ送信します。"
+
+#: app/toolbox/field_ai.py:16
+msgid "卡住时向云端 AI 请求路线建议"
+msgstr "行き詰まったらクラウドAIに経路を尋ねる"
+
+#: app/toolbox/field_ai.py:18
+msgid "允许复核追踪标记后短距离移动一次"
+msgstr "追跡マーカー確認後の短距離移動を1回許可"
+
+#: app/toolbox/field_ai.py:27
+msgid "留空沿用此服务已保存的密钥"
+msgstr "空欄の場合はこのサービスに保存済みのキーを使用"
+
+#: app/toolbox/field_ai.py:28
+msgid "兼容 Chat Completions 的 HTTPS 接口"
+msgstr "Chat Completions互換のHTTPSエンドポイント"
+
+#: app/toolbox/field_ai.py:29
+msgid "支持图片输入的模型名"
+msgstr "画像入力に対応したモデル名"
+
+#: app/toolbox/field_ai.py:29
+msgid "API 密钥"
+msgstr "APIキー"
+
+#: app/toolbox/field_ai.py:54
+msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
+msgstr "HTTPSエンドポイント、モデル名、APIキーを確認してください。サービス変更時はキーを入力し直してください。"
+
+#: app/tools_interface.py:129
+msgid "AI 辅助"
+msgstr "AIサポート"
+
+#: module/overview/run_data.py:182
+msgid "核对奖励"
+msgstr "報酬を確認"
+
+#: module/overview/run_data.py:213
+msgid "正在移动拼片并核对轮廓"
+msgstr "ピースを動かして輪郭を確認中"
+
+#: module/overview/run_data.py:213
+msgid "正在核对替罪羊的落点"
+msgstr "身代わりの着地点を確認中"
+
+#: module/overview/run_data.py:214
+msgid "正在拼合并旋转碎片"
+msgstr "ピースを組み合わせて回転中"
+
+#: module/overview/run_data.py:214
+msgid "正在连接通往齿轮的路径"
+msgstr "歯車までの経路を接続中"
+
+#: module/overview/run_data.py:215
+msgid "正在查找已收录的乐谱"
+msgstr "収録済みの楽譜を検索中"
+
+#: module/overview/run_data.py:215
+msgid "正在核对薄板和上层转动"
+msgstr "パネルと上段の回転を確認中"
+
+#: module/overview/run_data.py:216
+msgid "正在查找颜料回收提示"
+msgstr "顔料回収の操作表示を検索中"
+
+#: module/overview/run_data.py:216
+msgid "正在核对狸猫挑战界面"
+msgstr "タヌキの挑戦画面を確認中"
+
+#: module/overview/run_data.py:217
+msgid "正在核对激发器提示"
+msgstr "発射装置の操作表示を確認中"
+
+#: module/overview/run_data.py:220
+msgid "盘面已完成，等待战利品"
+msgstr "パズル完了。戦利品を待機中"
+
+#: module/overview/run_data.py:223
+msgid "等待唤醒梦境迷钟"
+msgstr "夢境迷時計の起動を待機中"
+
+#: module/overview/run_data.py:223
+msgid "等待游戏显示怪梦积木"
+msgstr "奇妙な夢のブロック報酬を待機中"
+
+#: module/overview/run_data.py:232
+msgid "正在请云端 AI 分析卡关画面"
+msgstr "クラウドAIがゲーム画面を分析中"
+
+#: module/overview/run_data.py:233
+msgid "AI 路线建议"
+msgstr "AIの経路提案"
+
+#: module/overview/run_data.py:234
+msgid "正在复核 AI 建议的移动"
+msgstr "AIが提案した移動を確認中"
+
+#: module/overview/run_data.py:235
+msgid "已确认移动有效，继续寻宝"
+msgstr "移動を確認。宝探しを続行します"
+
+#: module/overview/run_data.py:236
+msgid "移动未确认有效，请查看 AI 路线建议"
+msgstr "移動の効果を確認できません。AIの経路提案を確認してください"
+
+#: module/overview/run_data.py:237
+msgid "云端 AI 响应超时"
+msgstr "クラウドAIの応答がタイムアウトしました"
+
+#: module/overview/run_data.py:238
+msgid "请核对寻宝 AI 的接口、模型和密钥"
+msgstr "宝探しAIのエンドポイント、モデル、キーを確認してください"
+
+#: module/overview/run_data.py:239
+msgid "当前游戏画面无法提交给云端 AI"
+msgstr "現在のゲーム画面をクラウドAIに送信できません"
+
+#: module/overview/run_data.py:240
+msgid "云端 AI 返回了无法读取的路线"
+msgstr "クラウドAIが読み取れない経路を返しました"
+
+#: module/overview/run_data.py:241
+msgid "无法连接云端 AI"
+msgstr "クラウドAIに接続できません"
+
+#: module/overview/run_data.py:244
+msgid "云端 AI 请求失败（{code}）"
+msgstr "クラウドAIへのリクエストに失敗しました（{code}）"

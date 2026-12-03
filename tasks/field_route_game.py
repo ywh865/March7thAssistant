@@ -10,15 +10,27 @@ import win32gui
 from module.automation import auto
 from module.automation.automation import screenshot_retry_timeout
 from module.config import cfg
+from module.field_route_ai import CONFIG_KEY, ask_vision, endpoint_url, unprotect_key
 from module.logger import log
 from tasks import game
-from tasks.field_chests import ChestCount, ChestFrame, is_tracking_teleport, parse_count, run_hunt
+from tasks.field_chests import (
+    BOARD_ENTRANCES, BOARD_NAMES, CHORD_PUZZLE, COMPASS_PUZZLE, JADE_PUZZLE, JIGSAW_PUZZLE, JUMP_PUZZLE, SCAPEGOAT_PUZZLE,
+    HEX_PUZZLE, PYXIS_PUZZLE, ROTATE_PUZZLE, TABLET_PUZZLE, TANUKI_PUZZLE, TICKER_PUZZLE,
+    ChestCount, ChestFrame, is_tracking_teleport, parse_count, run_hunt,
+)
+from tasks.field_compass import read_compass, run_compass
+from tasks.field_hex import read_hex, run_hex
+from tasks.field_jade import read_jade, run_jade
+from tasks.field_jigsaw import Jigsaw, SLOTS, TRAY, read_jigsaw, run_jigsaw
+from tasks.field_scapegoat import read_scapegoat, run_scapegoat
+from tasks.field_tablet import Tablet, read_tablet, run_tablet
+from tasks.field_ticker import read_ticker, run_ticker
 from tasks.field_route_vision import (
     PLAY_X, SPEED_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
     SideScrollSteering, distance_label, downhill_jump_gate, downhill_jump_start, fraction_label, jump_ghost_wall,
-    jump_landscape, jump_large_ghost, quest_reading, side_scroll_chest, side_scroll_door, world_jump_gate,
+    jump_landscape, jump_large_ghost, quest_reading, side_scroll_chest, side_scroll_door, treasure_tool_box, world_jump_gate,
 )
-from tasks.field_routes import Action, Landmark, load_route, run_route
+from tasks.field_routes import Action, Landmark, load_route, run_route, select_puzzle_route
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.game_key_templates import key_prompt_path
 from utils.paths import data_dir
@@ -57,6 +69,28 @@ TRACKING_CONFIRM = Landmark("text", "确认", (.586, .601, .065, .045))
 TRACKING_BODY = (.388, .462, .225, .057)
 TREASURE_PROMPTS = ("普通战利品", "普通的战利品", "丰厚战利品", "丰厚的战利品", "贵重战利品", "贵重的战利品")
 JUMP_TREASURE_AREA = "寂灭空飨妖都"
+PUZZLE_PROMPTS = tuple(BOARD_NAMES.values())
+PUZZLE_HEADER = (.025, .01, .55, .14)
+COMPASS_TITLE = Landmark("text", COMPASS_PUZZLE, (.04, .031, .17, .060))
+COMPASS_SWITCH = Landmark("text", "切换", (.778, .872, .081, .053))
+COMPASS_ROTATE = Landmark("text", "旋转", (.884, .872, .089, .053))
+JADE_TITLE = Landmark("text", JADE_PUZZLE, (.015, .005, .22, .09))
+JADE_RESET = Landmark("text", "重置", (0, .83, .16, .15))
+TABLET_TITLE = Landmark("text", TABLET_PUZZLE, PUZZLE_HEADER)
+TABLET_RESET = Landmark("text", "重置", (0, .91, .17, .09))
+SCAPEGOAT_TITLE = Landmark("text", SCAPEGOAT_PUZZLE, PUZZLE_HEADER)
+SCAPEGOAT_RESET = Landmark("text", "重置", (.87, .83, .13, .11))
+JIGSAW_TITLE = Landmark("text", JIGSAW_PUZZLE, PUZZLE_HEADER)
+JIGSAW_TRAY = Landmark("text", "拼图碎片", (.80, .107, .17, .063))
+TICKER_TITLE = Landmark("text", TICKER_PUZZLE, PUZZLE_HEADER)
+TICKER_RESET = Landmark("text", "重置", (0, .83, .16, .16))
+CHORD_SCORE = Landmark("text", "全变态生物朋克", (.02, .16, .56, .74))
+CHORD_PLAY = "快速演奏"
+HEX_TITLE = Landmark("text", HEX_PUZZLE, (.03, .015, .23, .075))
+HEX_ROTATION = Landmark("text", "旋转", (.80, .87, .17, .105))
+ROTATE_TITLE = Landmark("text", "次元ROTATE", (.02, .014, .34, .09), include=True)
+PYXIS_OBJECTIVE = Landmark("text", PYXIS_PUZZLE, (.016, .22, .24, .15))
+TANUKI_CHALLENGE = Landmark("text", TANUKI_PUZZLE, (.016, .22, .24, .15), include=True)
 JUMP_GATE_PROMPTS = ("二次元JUMP", "二次元 JUMP", "进入二次元")
 JUMP_TITLE = Landmark("text", "次元JUMP", (.029, .004, .156, .045), include=True)
 JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
@@ -191,10 +225,20 @@ class WindowsRouteDriver:
     def act(self, action):
         if not self._has_focus() or self.frame is None:
             return False
-        if action.kind == "watch":
+        if action.kind in ("watch", "wait"):
             return True
         if action.kind == "click":
             return action.target is not None and self._click(self._match(action.target))
+        if action.kind == "drag":
+            start, end = self._match(action.target), self._match(action.destination)
+            if start and end and self._has_focus():
+                start_x, start_y = ((a + b) // 2 for a, b in zip(*start))
+                end_x, end_y = ((a + b) // 2 for a, b in zip(*end))
+                return auto.mouse_drag(start_x, start_y, end_x, end_y, action.seconds) is not False
+            return False
+        if action.kind == "puzzle-key":
+            key = cfg.get_game_hotkey("hotkey_interact", "f") if action.key == "f" else action.key
+            return auto.press_key(key, action.seconds) is not False
         if action.kind == "back":
             return auto.press_key("esc", action.seconds) is not False
         if not (self._match(FIELD) or self._match(TRACKED)) or not self._has_focus():
@@ -391,6 +435,7 @@ class WindowsChestDriver(WindowsRouteDriver):
     def __init__(self, controller):
         super().__init__(controller)
         self.chest_frame = None
+        self.treasure_tool_box = None
         self.chest_steering = QuestSteering(max_detours=6)
         self.chest_reading_log = None
         self.chest_distance = None
@@ -403,6 +448,44 @@ class WindowsChestDriver(WindowsRouteDriver):
         self.jump_chest_x = None
         self.jump_approaches = 0
         self.jump_claimed = False
+        self.jump_stalled = False
+        self.ticker_solved = False
+        self.ticker_claimed = False
+        self.chord_room = False
+        self.chest_submitted = False
+        self.chest_receipt_clear = False
+        self.entered_board = None
+        self.finished_world_puzzle = None
+
+    def ai_detour(self, frame, direction, *, check, clock):
+        if direction not in ("w", "a", "s", "d") or not frame.marker:
+            return False
+        point, distance = frame.marker
+        # 只允许在追踪点仍在可见路面前方时短走，不依靠 AI 的坐标或按键时长。
+        if not (8 <= distance <= 25 and 540 <= point[0] <= 1380 and 235 <= point[1] <= 755):
+            return False
+        check()
+        for _ in range(2):
+            fresh = self.observe_chest(frame.area)
+            if (fresh.scene != "field" or fresh.area != frame.area or fresh.prompt or fresh.puzzle
+                    or fresh.gate_prompt or not fresh.marker or abs(fresh.marker[1] - distance) > 1
+                    or any(abs(a - b) > 24 for a, b in zip(fresh.marker[0], point))):
+                return False
+        if not self._move_camera_or_character(direction, .24):
+            return False
+        until = clock() + 3
+        matched = 0
+        while clock() < until:
+            check()
+            fresh = self.observe_chest(frame.area)
+            closer = (fresh.scene == "field" and fresh.area == frame.area
+                      and (fresh.prompt or (fresh.marker and fresh.marker[1] < distance)))
+            matched = matched + 1 if closer else 0
+            if matched == 2:
+                self.chest_steering = QuestSteering(max_detours=6)
+                return True
+            time.sleep(.25)
+        return False
 
     def _labels(self, crop, minimum=.73):
         previous = auto.ocr_result
@@ -421,6 +504,12 @@ class WindowsChestDriver(WindowsRouteDriver):
             return True
         return bool(self._match(Landmark("text", "获得物品", CHEST_REWARD_POPUP)) and
                     self._match(Landmark("text", "星琼", CHEST_REWARD_POPUP, include=True)))
+
+    def _ticker_reward(self):
+        loot = Landmark("text", "怪梦积木", CHEST_REWARD_SIDE, include=True)
+        popup = Landmark("text", "怪梦积木", CHEST_REWARD_POPUP, include=True)
+        return bool(self._match(loot) or
+                    (self._match(Landmark("text", "获得物品", CHEST_REWARD_POPUP)) and self._match(popup)))
 
     def _map_count(self, area):
         if not area or not (box := self._match(Landmark("text", area, MAP_AREAS))):
@@ -444,9 +533,13 @@ class WindowsChestDriver(WindowsRouteDriver):
         area = areas[0].lstrip("·•◆ ") if len(areas) == 1 else None
         if not area:
             return ChestFrame("field")
+        if self.ticker_solved and self._nearby_interaction(("唤醒",), exact=True):
+            return ChestFrame("field", area=area, reward_prompt=True)
         prompt = self._nearby_interaction(TREASURE_PROMPTS, exact=True)
         if prompt:
             return ChestFrame("field", area=area, prompt=prompt)
+        if supported := self._nearby_interaction(tuple(BOARD_NAMES.values()), exact=True):
+            return ChestFrame("field", area=area, puzzle=supported)
         if area == JUMP_TREASURE_AREA:
             image = self.frame[0]
             gate = downhill_jump_gate(image, self.last_gate_point)
@@ -457,17 +550,51 @@ class WindowsChestDriver(WindowsRouteDriver):
                     return ChestFrame("field", area=area, gate=gate, world_gate=portal, gate_prompt=gate_prompt,
                                       gate_exhausted=self.gate_exhausted)
         marker = chest_reading(self.frame[0], self._read_marker_distance, self.chest_distance)
+        distance = marker[1] if marker else self.chest_distance
+        puzzle = self._nearby_interaction(PUZZLE_PROMPTS, exact=True) if distance is not None and distance <= 6 else None
         if marker:
             (x, y), distance = marker
             marker = (round(x / 8) * 8, round(y / 8) * 8), distance
-        return ChestFrame("field", area=area, marker=marker, gate_exhausted=self.gate_exhausted)
+        return ChestFrame("field", area=area, marker=marker, gate_exhausted=self.gate_exhausted, puzzle=puzzle)
 
     def observe_chest(self, region):
         self.observe(())
+        self.treasure_tool_box = None
         if self.frame is None:
             frame = ChestFrame("unknown")
         elif self.jump_claimed:
             frame = ChestFrame("jump", reward=self._jump_reward())
+        elif self.ticker_claimed:
+            frame = ChestFrame("ticker-reward", reward=self._ticker_reward())
+        elif self.chest_submitted and self.chest_receipt_clear and self._jump_reward():
+            frame = ChestFrame("chest-reward", reward=True)
+        elif self._is_compass():
+            frame = ChestFrame("compass")
+        elif self._match(JADE_TITLE) and self._match(JADE_RESET):
+            frame = ChestFrame("jade")
+        elif self._match(TABLET_TITLE) and self._match(TABLET_RESET):
+            frame = ChestFrame("tablet")
+        elif self._match(SCAPEGOAT_TITLE) and self._match(SCAPEGOAT_RESET):
+            frame = ChestFrame("scapegoat")
+        elif self._match(JIGSAW_TITLE) and self._match(JIGSAW_TRAY):
+            frame = ChestFrame("jigsaw")
+        elif self._match(TICKER_TITLE) and self._match(TICKER_RESET):
+            frame = ChestFrame("ticker")
+        elif self._match(HEX_TITLE) and self._match(HEX_ROTATION):
+            frame = ChestFrame("hex", puzzle=HEX_PUZZLE)
+        elif self._match(ROTATE_TITLE) and self._match(JUMP_BUTTON):
+            frame = ChestFrame("rotate", puzzle=ROTATE_PUZZLE)
+        elif self.finished_world_puzzle != "pyxis" and self._match(PYXIS_OBJECTIVE) and self._match(FIELD):
+            frame = ChestFrame("pyxis", puzzle=PYXIS_PUZZLE)
+        elif self.entered_board == "tanuki" and (self._match(TANUKI_CHALLENGE) or self._match(AUTO_BATTLE_OFF)):
+            frame = ChestFrame("tanuki", puzzle=TANUKI_PUZZLE)
+        elif self._chord_button():
+            frame = ChestFrame("chord")
+        elif self.chord_room and self._match(JUMP_TITLE) and self._match(JUMP_BUTTON):
+            self.jump_chest_x = side_scroll_chest(self.frame[0])
+            prompt = self._nearby_interaction(TREASURE_PROMPTS, exact=True)
+            command = "approach-jump-chest" if not prompt and self.jump_chest_x is not None else None
+            frame = ChestFrame("jump", prompt=prompt, jump_command=command, reward=bool(prompt and self._jump_reward()))
         elif self._match(JUMP_TITLE) and self._match(JUMP_BUTTON) and self._match(JUMP_ARROW_BUTTON):
             image = self.frame[0]
             self.jump_started = self.jump_started or downhill_jump_start(image) or (
@@ -480,8 +607,12 @@ class WindowsChestDriver(WindowsRouteDriver):
                     command = "approach-jump-chest"
                 elif self.jump_started:
                     command = "exit-jump" if self._nearby_interaction(JUMP_EXIT_PROMPTS) else "advance-jump"
-            frame = ChestFrame("jump", prompt=prompt, jump_command=command,
-                               reward=bool(prompt and self._jump_reward()))
+            unsupported = bool(region and region != JUMP_TREASURE_AREA) or not self.jump_started
+            if not prompt and (unsupported or self.jump_stalled):
+                frame = ChestFrame("manual-puzzle", puzzle=JUMP_PUZZLE)
+            else:
+                frame = ChestFrame("jump", prompt=prompt, jump_command=command,
+                                   reward=bool(prompt and self._jump_reward()))
         elif self._match(FIELD):
             frame = self._field_chest_frame()
         elif self._match(NAVIGATION):
@@ -494,7 +625,11 @@ class WindowsChestDriver(WindowsRouteDriver):
                 frame = ChestFrame("story")
         elif self._match(BAG):
             if self._match(CONSUMABLES):
-                tool = "ready" if self._match(TREASURE_TOOL) and self._match(USE_TOOL) else None
+                if self._match(TREASURE_TOOL):
+                    tool = "ready" if self._match(USE_TOOL) else "selected"
+                else:
+                    self.treasure_tool_box = treasure_tool_box(self.frame[0])
+                    tool = "available" if self.treasure_tool_box else None
                 frame = ChestFrame("consumables", tool=tool)
             else:
                 frame = ChestFrame("bag")
@@ -503,9 +638,219 @@ class WindowsChestDriver(WindowsRouteDriver):
         elif self._match(TRACKING_CONFIRM) and is_tracking_teleport(" ".join(self._labels(TRACKING_BODY))):
             frame = ChestFrame("teleport-confirm")
         else:
-            frame = ChestFrame("unknown")
+            titles = set(self._labels(PUZZLE_HEADER)).intersection(PUZZLE_PROMPTS)
+            frame = ChestFrame("manual-puzzle", puzzle=titles.pop()) if len(titles) == 1 else ChestFrame("unknown")
         self.chest_frame = frame
         return frame
+
+    def _is_compass(self):
+        return self._match(COMPASS_TITLE) and self._match(COMPASS_SWITCH) and self._match(COMPASS_ROTATE)
+
+    def _observe_compass(self):
+        self.observe(())
+        if self._is_compass():
+            return read_compass(self.frame[0])
+        if self._match(FIELD):
+            return "field"
+        return None
+
+    def _act_compass(self, action, expected):
+        if self._observe_compass() != expected:
+            return False
+        x = .817 if action == "switch" else .922
+        return self._click(self._relative_box(x - .009, .817, .018, .027))
+
+    def solve_compass(self, *, check, clock):
+        return run_compass(self._observe_compass, self._act_compass, check=check, clock=clock)
+
+    def _observe_jade(self):
+        self.observe(())
+        if self._match(JADE_TITLE) and self._match(JADE_RESET):
+            return read_jade(self.frame[0])
+        if self._match(FIELD):
+            return "field"
+        return None
+
+    def _select_jade(self, expected, axis):
+        fresh = self._observe_jade()
+        if fresh != expected:
+            return False
+        x, y = fresh.centers[axis]
+        return self._click(self._relative_box(x-.008, y-.012, .016, .024))
+
+    def _turn_jade(self, expected, direction):
+        if self._observe_jade() != expected or not self._has_focus():
+            return False
+        return auto.press_key("d" if direction == 1 else "a", .12) is not False
+
+    def solve_jade(self, *, check, clock):
+        return run_jade(self._observe_jade, self._select_jade, self._turn_jade, check=check, clock=clock)
+
+    def _observe_board(self, title, reset, read):
+        self.observe(())
+        if self._match(title) and self._match(reset):
+            return read(self.frame[0])
+        if self._match(FIELD):
+            return "field"
+        return None
+
+    def _observe_tablet(self):
+        return self._observe_board(TABLET_TITLE, TABLET_RESET, read_tablet)
+
+    def _drag_tablet(self, layout, target, current, start, end):
+        fresh = self._observe_tablet()
+        if not isinstance(fresh, Tablet) or (fresh.layout, fresh.target, fresh.current) != (layout, target, current):
+            return False
+        if not self._has_focus():
+            return False
+        origin = self._relative_box(*start, 0, 0)[0]
+        destination = self._relative_box(*end, 0, 0)[0]
+        pause_ctl.check_stop()
+        return self._has_focus() and auto.mouse_drag(*origin, *destination, .48) is not False
+
+    def _observe_scapegoat(self):
+        return self._observe_board(SCAPEGOAT_TITLE, SCAPEGOAT_RESET, read_scapegoat)
+
+    def _move_scapegoat(self, expected, key):
+        if self._observe_scapegoat() != expected or not self._has_focus():
+            return False
+        return auto.press_key(key, .10) is not False
+
+    def _observe_jigsaw(self):
+        return self._observe_board(JIGSAW_TITLE, JIGSAW_TRAY, read_jigsaw)
+
+    def _act_jigsaw(self, expected, index, action):
+        fresh = self._observe_jigsaw()
+        if not isinstance(fresh, Jigsaw) or (fresh.tray, fresh.holes) != (expected.tray, expected.holes):
+            return False
+        artwork_change = sum(abs(a - b) for a, b in zip(fresh.artwork[index], expected.artwork[index]))
+        if artwork_change > 104 or not self._has_focus():
+            return False
+        x, y = fresh.point(SLOTS[index])
+        if action == "rotate":
+            return self._click(self._relative_box(x - .003, y - .004, .006, .008))
+        origin = self._relative_box(*fresh.point(TRAY[index], tray=True), 0, 0)[0]
+        destination = self._relative_box(x, y, 0, 0)[0]
+        pause_ctl.check_stop()
+        return self._has_focus() and auto.mouse_drag(*origin, *destination, .48) is not False
+
+    def _observe_ticker(self):
+        return self._observe_board(TICKER_TITLE, TICKER_RESET, read_ticker)
+
+    def _observe_hex(self):
+        self.observe(())
+        if self._match(HEX_TITLE) and self._match(HEX_ROTATION):
+            return read_hex(self.frame[0])
+        if self._match(FIELD) and self._nearby_interaction(TREASURE_PROMPTS, exact=True):
+            return "reward"
+        return None
+
+    def _turn_hex(self, expected):
+        if self._observe_hex() != expected or not self._has_focus():
+            return False
+        return self.act(Action("puzzle-key", "d", .12))
+
+    def _observe_world_puzzle(self, board):
+        self.observe(())
+        if board == "rotate" and self._match(ROTATE_TITLE) and self._match(JUMP_BUTTON):
+            if self._nearby_interaction(("回收颜料", "回收染料"), exact=True):
+                return "pigment"
+        if board == "pyxis" and self._match(PYXIS_OBJECTIVE) and self._match(FIELD):
+            if self._nearby_interaction(("启动激发器", "启动击发器", "发射"), exact=True):
+                return "fire"
+        if board == "tanuki":
+            if self._match(AUTO_BATTLE_OFF):
+                return "battle"
+            if self._match(TANUKI_CHALLENGE) and self._nearby_interaction(("捕捉狸猫", "挑战狸猫"), exact=True):
+                return "tanuki"
+        if self._match(FIELD) and self._nearby_interaction(TREASURE_PROMPTS, exact=True):
+            return "chest"
+        return None
+
+    def _solve_world_puzzle(self, board, *, check, clock):
+        deadline = clock() + 8
+        submitted = set()
+        previous = None
+        while clock() < deadline:
+            check()
+            reading = self._observe_world_puzzle(board)
+            if reading and reading == previous and reading not in submitted:
+                if reading == "chest" and submitted:
+                    self.finished_world_puzzle = board
+                    self.entered_board = None
+                    return True
+                if reading != "chest" and self._observe_world_puzzle(board) == reading and self._has_focus():
+                    key = cfg.get_game_hotkey("hotkey_auto_battle", "v") if reading == "battle" else "f"
+                    if self.act(Action("puzzle-key", key, .12)):
+                        submitted.add(reading)
+                        deadline = clock() + (110 if reading == "battle" else 15)
+                        previous = None
+                        time.sleep(.4)
+                        continue
+            previous = reading
+            time.sleep(.25)
+        return False
+
+    def _drag_ticker(self, expected, start, end):
+        if self._observe_ticker() != expected or not self._has_focus():
+            return False
+        origin = self._relative_box(start[0] / 850, start[1] / 478, 0, 0)[0]
+        destination = self._relative_box(end[0] / 850, end[1] / 478, 0, 0)[0]
+        pause_ctl.check_stop()
+        return self._has_focus() and auto.mouse_drag(*origin, *destination, .52) is not False
+
+    def _chord_button(self):
+        label = self._match(CHORD_SCORE)
+        if not label:
+            return None
+        image, bounds, scale = self.frame
+        center = ((label[0][1] + label[1][1]) / 2 - bounds[1]) * scale / image.height
+        # 已收录的乐谱每行都有自己的按钮。只读该乐谱所在的行。
+        top, bottom = max(0, center - .025), min(1, center + .075)
+        return self._match(Landmark("text", CHORD_PLAY, (.52, top, .47, bottom - top)))
+
+    def _solve_chord(self, *, check, clock):
+        check()
+        self.observe(())
+        if not self._click(self._chord_button()):
+            return False
+        until = clock() + 10
+        count = 0
+        while clock() < until:
+            check()
+            self.observe(())
+            if self._match(JUMP_TITLE) and self._match(JUMP_BUTTON) and (
+                    self._nearby_interaction(TREASURE_PROMPTS, exact=True) or side_scroll_chest(self.frame[0]) is not None):
+                count += 1
+                if count == 2:
+                    self.chord_room = True
+                    return True
+            else:
+                count = 0
+            time.sleep(.25)
+        return False
+
+    def solve_board(self, board, *, check, clock):
+        if board == "compass":
+            return self.solve_compass(check=check, clock=clock)
+        if board == "jade":
+            return self.solve_jade(check=check, clock=clock)
+        if board == "tablet":
+            return run_tablet(self._observe_tablet, self._drag_tablet, check=check, clock=clock)
+        if board == "scapegoat":
+            return run_scapegoat(self._observe_scapegoat, self._move_scapegoat, check=check, clock=clock)
+        if board == "jigsaw":
+            return run_jigsaw(self._observe_jigsaw, self._act_jigsaw, check=check, clock=clock)
+        if board == "ticker":
+            self.ticker_solved = run_ticker(self._observe_ticker, self._drag_ticker, check=check, clock=clock)
+            return self.ticker_solved
+        if board == "chord":
+            return self._solve_chord(check=check, clock=clock)
+        if board == "hex":
+            return run_hex(self._observe_hex, self._turn_hex, check=check, clock=clock)
+        if board in ("rotate", "tanuki", "pyxis"):
+            return self._solve_world_puzzle(board, check=check, clock=clock)
+        return False
 
     def _relative_box(self, x, y, width, height):
         image, bounds, scale = self.frame
@@ -527,6 +872,13 @@ class WindowsChestDriver(WindowsRouteDriver):
             return self.act(Action("navigate", "b"))
         if command == "consumables" and scene == "bag":
             return self._click(self._relative_box(.497, .045, .018, .031))
+        if command == "select-tool" and scene == "consumables" and self.treasure_tool_box:
+            return self._click(self._relative_box(*self.treasure_tool_box))
+        if command in ("reset-tool-list", "scroll-tool") and scene == "consumables":
+            if not auto.move_mouse((.36, .48)) or not self._has_focus():
+                return False
+            direction = 32 if command == "reset-tool-list" else -3
+            return auto.mouse_scroll(1, direction=direction) is not False
         if command == "use-tool" and scene == "consumables" and self.chest_frame.tool == "ready":
             return self._click(self._match(USE_TOOL))
         if command == "track" and scene == "treasure-map":
@@ -539,12 +891,20 @@ class WindowsChestDriver(WindowsRouteDriver):
             self.gate_exhausted = False
             return self._click(self._match(TRACKING_CONFIRM))
         if command == "open-chest" and scene == "field" and self.chest_frame.prompt:
-            return self.act(Action("interact"))
+            self.chest_receipt_clear = not self._jump_reward()
+            self.chest_submitted = self.act(Action("interact"))
+            return self.chest_submitted
+        if command == "claim-ticker" and scene == "field" and self.chest_frame.reward_prompt and not self._ticker_reward():
+            self.ticker_claimed = self.act(Action("interact"))
+            return self.ticker_claimed
+        if command in BOARD_ENTRANCES and scene == "field" and self.chest_frame.puzzle == BOARD_ENTRANCES[command]:
+            sent = self.act(Action("interact"))
+            if sent:
+                self.entered_board = command.removeprefix("enter-")
+            return sent
         if command == "enter-jump" and scene == "field" and self.chest_frame.gate_prompt:
             self.chest_distance = None
-            entered = self.act(Action("interact"))
-            self.jump_started = entered or self.jump_started
-            return entered
+            return self.act(Action("interact"))
         if command == "exit-jump" and scene == "jump" and self.chest_frame.jump_command == command:
             self.chest_distance = None
             return auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .13) is not False
@@ -554,6 +914,7 @@ class WindowsChestDriver(WindowsRouteDriver):
             return self.jump_claimed
         if command == "approach-jump-chest" and scene == "jump" and self.chest_frame.jump_command == command:
             if self.jump_chest_x is None or self.jump_approaches >= 8:
+                self.jump_stalled = self.jump_approaches >= 8
                 return False
             offset = self.jump_chest_x - .428
             self.jump_approaches += 1
@@ -563,6 +924,7 @@ class WindowsChestDriver(WindowsRouteDriver):
             move = self.jump.choose(jump_landscape(image), wall=jump_ghost_wall(image),
                                     large_ghost=jump_large_ghost(image))
             if move is None:
+                self.jump_stalled = True
                 return False
             log.info(f"二次元 JUMP 走位 {self.jump.steps}：{move}，连续未移动 {self.jump.stalled} 次")
             if move == "walk":
@@ -626,8 +988,47 @@ class WindowsChestDriver(WindowsRouteDriver):
         return False
 
 
+def _puzzle_routes(directory, puzzle, area):
+    for path in sorted(directory.glob("*.json")):
+        try:
+            route = load_route(path, "chest")
+        except (OSError, ValueError) as error:
+            log.warning(f"已跳过无效的机关路线 {path.name}：{error}")
+            continue
+        if route.puzzle == puzzle and (not route.area or route.area == area):
+            yield route
+
+
+def _ask_chest_ai(driver, settings, fallback, progress, *, expected=None, allow_move=False):
+    if not isinstance(settings, dict) or settings.get("enabled") is not True:
+        return None
+    try:
+        endpoint = endpoint_url(settings.get("endpoint"))
+        model = settings.get("model", "").strip()
+        key = unprotect_key(settings.get("key"), endpoint)
+        if not model or not key:
+            raise ValueError("empty vision configuration")
+    except (ValueError, OSError, TypeError, AttributeError, RuntimeError):
+        progress(ai_status="configuration")
+        return None
+    pause_ctl.checkpoint()
+    frame = driver.observe_chest(expected.area if expected else fallback.get("area"))
+    if driver.frame is None or frame.scene not in (*BOARD_NAMES, "field", "jump", "map", "treasure-map", "manual-puzzle"):
+        progress(ai_status="no_frame")
+        return None
+    if expected and (frame.scene != "field" or frame.area != expected.area or not frame.marker):
+        progress(ai_status="no_frame")
+        return None
+    progress(ai_status="waiting")
+    status, advice = ask_vision(endpoint, key, model, driver.frame[0], fallback,
+                                allow_move=allow_move, check=pause_ctl.checkpoint)
+    progress(ai_status=status, ai_steps=list(advice.steps) if advice else [])
+    return advice
+
+
 def run(mode, run_session):
-    path = Path(data_dir()) / "field_routes" / f"{mode}.json"
+    route_dir = Path(data_dir()) / "field_routes"
+    path = route_dir / f"{mode}.json"
     if mode == "story" and not path.exists():
         path = Path("assets/field_routes/story.json")
     try:
@@ -647,35 +1048,75 @@ def run(mode, run_session):
         return False
     active_clock = lambda: time.monotonic() - pause_ctl.paused_seconds
     pause_time = lambda: pause_ctl.paused_seconds
+    field_route = {}
+    settings = cfg.get_value(CONFIG_KEY) if mode == "chest" else None
+    consulted = False
+
+    def progress(**fields):
+        if any(field_route.get(key) != value for key, value in fields.items()):
+            field_route.update(fields)
+            run_session.update_record(field_route=field_route.copy())
+
     if route is None:
+        progress(kind="hunt", route="跑图寻宝", phase="locate")
         driver = WindowsChestDriver(controller)
-        hunt = run_hunt(driver, check=pause_ctl.checkpoint, report=log.info, clock=active_clock, pause_time=pause_time)
-        if hunt.ok:
-            log.info(hunt.message)
-        else:
-            log.warning(hunt.message)
-            run_session.note(reason="field_chest_unverified", error=hunt.message)
-        run_session.update_record(field_route={
-            "route": "跑图寻宝",
-            "confirmed": int(bool(hunt.receipt or (hunt.after and hunt.before and hunt.after.confirms(hunt.before)))),
-            "area": hunt.before.area if hunt.before else None,
-            "before": hunt.before.opened if hunt.before else None,
-            "after": hunt.after.opened if hunt.after else None,
-            "total": hunt.before.total if hunt.before else None,
-            "receipt": hunt.receipt,
-        })
-        return hunt.ok
+        def consult(frame):
+            nonlocal consulted
+            if consulted or not isinstance(settings, dict) or settings.get("enabled") is not True:
+                return False
+            consulted = True
+            can_move = settings.get("allow_move") is True
+            advice = _ask_chest_ai(driver, settings,
+                                   {"area": frame.area, "problem": "寻宝标记走位停滞", "distance": frame.marker[1]},
+                                   progress, expected=frame, allow_move=can_move)
+            if advice and advice.move:
+                progress(ai_status="checking_move")
+                moved = driver.ai_detour(frame, advice.move, check=pause_ctl.checkpoint, clock=active_clock)
+                progress(ai_status="resumed" if moved else "move_unverified")
+                return moved
+            return False
+
+        hunt = run_hunt(driver, check=pause_ctl.checkpoint, report=log.info, clock=active_clock,
+                        pause_time=pause_time, progress=progress, detour=consult)
+        if hunt.manual_puzzle:
+            progress(phase="puzzle", puzzle=hunt.manual_puzzle)
+            area = hunt.before.area if hunt.before else None
+            route = select_puzzle_route(_puzzle_routes(route_dir / "puzzles", hunt.manual_puzzle, area), driver,
+                                        check=pause_ctl.checkpoint, clock=active_clock, pause_time=pause_time)
+        if route is None:
+            if not hunt.ok and not consulted:
+                _ask_chest_ai(driver, settings,
+                              {"area": hunt.before.area if hunt.before else field_route.get("area"),
+                               "puzzle": hunt.manual_puzzle or field_route.get("puzzle"), "problem": hunt.message},
+                              progress)
+            if hunt.ok:
+                log.info(hunt.message)
+            else:
+                log.warning(hunt.message)
+                run_session.note(reason="field_chest_manual_puzzle" if hunt.manual_puzzle else "field_chest_unverified",
+                                 error=hunt.message)
+            progress(confirmed=int(bool(hunt.receipt in ("jump_reward", "chest_reward") or (
+                         hunt.after and hunt.before and hunt.after.confirms(hunt.before)))),
+                     after=hunt.after.opened if hunt.after else None, receipt=hunt.receipt, message=hunt.message,
+                     manual_puzzle=hunt.manual_puzzle)
+            return hunt.ok
+    field_route.clear()
+    progress(kind="route", route=route.title, anchor=route.anchor, puzzle=route.puzzle, confirmed=0, total=len(route.steps))
     driver = WindowsRouteDriver(controller)
     if mode == "story":
         driver.return_from_jump()
     result = run_route(
         route, driver, check=pause_ctl.checkpoint, report=log.info,
         clock=active_clock, pause_time=pause_time,
+        progress=lambda completed, action: progress(confirmed=completed, action=action),
     )
     if result.ok:
         log.info(result.message)
     else:
         log.warning(f"{result.message} {driver.diagnostic()}")
         run_session.note(reason="field_route_checkpoint_unverified", error=result.message)
-    run_session.update_record(field_route={"route": route.title, "confirmed": result.completed, "total": len(route.steps)})
+    progress(confirmed=result.completed, message=result.message)
+    if mode == "chest" and not result.ok and not consulted:
+        _ask_chest_ai(WindowsChestDriver(controller), settings,
+                      {"area": route.area, "puzzle": route.puzzle, "problem": result.message}, progress)
     return result.ok
