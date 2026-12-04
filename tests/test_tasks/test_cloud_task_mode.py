@@ -292,7 +292,7 @@ PC_TASK_HANDLERS = {
 }
 
 
-@pytest.mark.parametrize("action", [k for k in AVAILABLE_TASKS if k != "kitchen"])
+@pytest.mark.parametrize("action", [k for k in AVAILABLE_TASKS if k not in {"kitchen", "story-route", "chest-route"}])
 def test_pc_command_dispatches_to_expected_handler(runner, action):
     if action in ("unknowable", "unknowabletemp") and sys.platform != "win32":
         pytest.skip("不可知域只支持 Windows 本地客户端")
@@ -321,6 +321,18 @@ def test_pc_command_dispatches_to_expected_handler(runner, action):
     if action in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
         handler.assert_called_once_with(resume=True)
     runner.publish_status.assert_not_called()
+
+
+@pytest.mark.parametrize("action,mode", [("story-route", "story"), ("chest-route", "chest")])
+def test_pc_field_route_dispatches_to_the_requested_mode(runner, monkeypatch, action, mode):
+    run_route = MagicMock(return_value=True)
+    monkeypatch.setitem(sys.modules, "tasks.field_route_game", SimpleNamespace(run=run_route))
+
+    assert runner.main(action=action) is True
+
+    run_route.assert_called_once_with(mode, runner.run_session)
+    runner.ensure_exclusive_run.assert_called_once()
+    runner.task_power_request.acquire.assert_called_once_with(runner.log)
 
 
 @pytest.mark.parametrize("configured_headless", [False, True])

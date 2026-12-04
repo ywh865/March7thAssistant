@@ -10,6 +10,8 @@ import time
 
 POLL_INTERVAL = 0.4
 CONFIRM_FRAMES = 2
+STARTUP_TIMEOUT = 30
+TUTORIAL_TIMEOUT = 12
 MOVEMENT_KEYS = frozenset("wasd")
 
 
@@ -26,6 +28,10 @@ class Landmark:
     threshold: float = 0.92
 
 
+TERRACE_RETURN_SCENE = Landmark("scene", "terrace-return", (0, 0, 1, 1))
+FIELD_REPORT_PHONE_SCENE = Landmark("scene", "field-report-phone", (0, 0, 1, 1))
+
+
 @dataclass(frozen=True)
 class Action:
     kind: str
@@ -35,6 +41,20 @@ class Action:
     nearest: bool = False
     interact_with: tuple[str, ...] = ()
     search: bool = False
+    primary: bool = False
+    stairs: bool = False
+    map_guide: bool = False
+    jump_gate: bool = False
+    exit_marker: bool = False
+    gate_level: int | None = None
+    search_area: bool = False
+
+
+@dataclass(frozen=True)
+class Tutorial:
+    title: Landmark
+    close: Landmark
+    next_page: Landmark | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +68,8 @@ class Step:
     unless: frozenset[Landmark] = frozenset()
     play_after: bool = False
     unchanged_to: int | None = None
+    tutorials: tuple[Tutorial, ...] = ()
+    read_for: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -88,8 +110,13 @@ def _text(obj, key):
 
 
 def _landmark(item, root):
-    if not isinstance(item, dict) or sum(key in item for key in ("text", "template", "prompt", "fraction")) != 1:
-        raise RouteError("地标必须指定 text、template、prompt 或 fraction 中的一项")
+    if not isinstance(item, dict) or sum(key in item for key in ("text", "template", "prompt", "fraction", "scene")) != 1:
+        raise RouteError("地标必须指定 text、template、prompt、fraction 或 scene 中的一项")
+    if "scene" in item:
+        for scene in (TERRACE_RETURN_SCENE, FIELD_REPORT_PHONE_SCENE):
+            if item == {"scene": scene.target}:
+                return scene
+        raise RouteError("不支持的场景地标")
     crop = item.get("crop")
     if not isinstance(crop, list) or len(crop) != 4:
         raise RouteError("地标 crop 必须有四项")
@@ -138,6 +165,22 @@ def _landmarks(items, root):
     return tuple(dict.fromkeys(_landmark(item, root) for item in items))
 
 
+def _tutorial(item, root):
+    if not isinstance(item, dict):
+        raise RouteError("教学弹窗须包含标题和关闭按钮")
+    title = _landmark(item.get("title"), root)
+    close = _landmark(item.get("close"), root)
+    if (title.kind != "text" or not isinstance(title.target, str) or title.target == "关闭"
+            or close.kind != "text" or close.target != "关闭" or close.include or title.crop == close.crop):
+        raise RouteError("教学弹窗须有专属标题，以及独立区域内的精确「关闭」按钮")
+    turn_page = item.get("turn_page", False)
+    if type(turn_page) is not bool:
+        raise RouteError("教学弹窗 turn_page 必须为布尔值")
+    arrow = Landmark("image", "./assets/images/share/unknowable/tutorial_next.png",
+                     (.911, .37, .084, .205), threshold=.90) if turn_page else None
+    return Tutorial(title, close, arrow)
+
+
 def _action(item, when, mode):
     if not isinstance(item, dict):
         raise RouteError("缺少路线动作")
@@ -154,11 +197,27 @@ def _action(item, when, mode):
     if kind == "approach" and mode == "story" and key in ("", "a", "d"):
         nearest = item.get("nearest", False)
         search = item.get("search", nearest)
+        primary = item.get("primary", False)
+        stairs = item.get("stairs", False)
+        map_guide = item.get("map_guide", False)
+        jump_gate = item.get("jump_gate", False)
+        exit_marker = item.get("exit_marker", False)
+        gate_level = item.get("gate_level")
+        search_area = item.get("search_area", False)
         names = item.get("interact_with", [])
-        if (type(nearest) is bool and type(search) is bool and isinstance(names, list) and len(names) <= 8
+        if (type(nearest) is bool and type(search) is bool and type(primary) is bool and type(stairs) is bool
+                and type(map_guide) is bool and (not map_guide or primary)
+                and type(jump_gate) is bool and (not jump_gate or map_guide)
+                and type(exit_marker) is bool and (not exit_marker or (primary and not jump_gate))
+                and type(search_area) is bool and (not search_area or (map_guide and not jump_gate and not exit_marker))
+                and (gate_level is None or (type(gate_level) is int and 1 <= gate_level <= 3
+                                            and (jump_gate or exit_marker) and not names))
+                and not (nearest and primary) and isinstance(names, list) and len(names) <= 8
                 and all(isinstance(name, str) and name.strip() for name in names)):
             return Action(kind, key or "d", nearest=nearest,
-                          interact_with=tuple(dict.fromkeys(name.strip() for name in names)), search=search)
+                          interact_with=tuple(dict.fromkeys(name.strip() for name in names)),
+                          search=search, primary=primary, stairs=stairs, map_guide=map_guide,
+                          jump_gate=jump_gate, exit_marker=exit_marker, gate_level=gate_level, search_area=search_area)
     if kind == "click":
         index = item.get("landmark")
         if type(index) is int and 1 <= index <= len(when):
@@ -168,6 +227,10 @@ def _action(item, when, mode):
                 return Action(kind, target=target)
     if kind == "watch" and mode == "story":
         return Action(kind)
+    if kind == "jump" and mode == "story" and key in ("terrace", "terrace-return") and len(when) >= 3:
+        return Action(kind, key)
+    if kind == "jump" and mode == "story" and key == "terrace-return" and when == (TERRACE_RETURN_SCENE,):
+        return Action(kind, key)
     raise RouteError(f"不支持的路线动作 {kind}")
 
 
@@ -189,8 +252,13 @@ def load_route(path: Path, mode: str) -> Route:
             when = _landmarks(item.get("when"), path.parent)
             action = _action(item.get("action"), when, mode)
             settle = _number(item.get("settle", 0.6), 0.25, 8, "settle")
+            read_for = 0.0
+            if "read_for" in item:
+                if mode != "story" or action.kind != "back":
+                    raise RouteError("read_for 仅用于主线返回动作")
+                read_for = _number(item["read_for"], 1, 180, "read_for")
             timeout = _number(item.get("timeout", 120 if mode == "story" else 10),
-                              settle + POLL_INTERVAL * CONFIRM_FRAMES, 900, "timeout")
+                              read_for + settle + POLL_INTERVAL * CONFIRM_FRAMES, 900, "timeout")
             retries = item.get("retries", 1 if action.kind == "navigate" else 0)
             if type(retries) is not int or not 0 <= retries <= 2:
                 raise RouteError("重试次数须为 0–2 的整数")
@@ -203,8 +271,8 @@ def load_route(path: Path, mode: str) -> Route:
             if unless.intersection(when):
                 raise RouteError("unless 不能包含同一步的必需地标")
             play_after = item.get("play_after", False)
-            if type(play_after) is not bool or (play_after and (mode != "story" or action.kind != "click")):
-                raise RouteError("play_after 仅支持主线的点击动作，且必须为布尔值")
+            if type(play_after) is not bool or (play_after and (mode != "story" or action.kind not in ("click", "back"))):
+                raise RouteError("play_after 仅支持主线的点击或返回动作，且必须为布尔值")
             unchanged_to = None
             if "unchanged_to" in item:
                 target = item["unchanged_to"]
@@ -212,7 +280,22 @@ def load_route(path: Path, mode: str) -> Route:
                         or type(target) is not int or not index + 2 <= target <= len(items)):
                     raise RouteError("unchanged_to 只支持主线任务导航，须指向更后的步行检查点")
                 unchanged_to = target - 1
-            steps.append(Step(frozenset(when), action, settle, timeout, retries, resume, unless, play_after, unchanged_to))
+            tutorials = ()
+            if "tutorial" in item:
+                if mode != "story":
+                    raise RouteError("教学弹窗仅用于主线")
+                tutorial_items = item["tutorial"]
+                if not isinstance(tutorial_items, list):
+                    tutorial_items = [tutorial_items]
+                if not 1 <= len(tutorial_items) <= 4:
+                    raise RouteError("同一步需指定 1 到 4 个教学弹窗")
+                tutorials = tuple(_tutorial(entry, path.parent) for entry in tutorial_items)
+                if len({tutorial.title.target for tutorial in tutorials}) != len(tutorials):
+                    raise RouteError("同一步的教学弹窗须使用不同标题")
+                if any(tutorial.title in when for tutorial in tutorials):
+                    raise RouteError("教学弹窗标题不能是同一步的关卡地标")
+            steps.append(Step(frozenset(when), action, settle, timeout, retries, resume, unless,
+                              play_after, unchanged_to, tutorials, read_for))
         except RouteError as error:
             raise RouteError(f"第 {index} 步。{error}") from error
     finish = frozenset(_landmarks(payload.get("verify"), path.parent))
@@ -253,6 +336,18 @@ def run_route(
         observed_pause = pause_time()
         return driver.observe(landmarks)
 
+    def observe_checkpoints(groups, always, *, lookahead=()):
+        nonlocal observed_pause
+        grouped = getattr(driver, "observe_checkpoints", None)
+        if grouped is None:
+            landmarks = always.union(*(when | unless for when, unless in (*groups, *lookahead)))
+            return observe(landmarks)
+        check()
+        observed_pause = pause_time()
+        if lookahead:
+            return grouped(groups, always, lookahead=lookahead)
+        return grouped(groups, always)
+
     def observation_is_current():
         check()
         return observed_pause == pause_time()
@@ -263,15 +358,98 @@ def run_route(
     def recognized(index, visible):
         return positions[index] <= visible and not guards(index).intersection(visible)
 
-    start = clock() + 12
+    tutorial_seen = None
+    tutorial_attempts = {}
+    tutorial_page_turns = {}
+
+    def tutorial_landmarks(tutorials):
+        return {mark for tutorial in tutorials for mark in (tutorial.title, tutorial.close, tutorial.next_page)
+                if mark is not None}
+
+    def handle_tutorial(tutorials, visible):
+        nonlocal tutorial_seen
+        previous, tutorial_seen = tutorial_seen, None
+        titles = [tutorial for tutorial in tutorials if tutorial.title in visible]
+        if len(titles) != 1:
+            return bool(titles), None
+        tutorial = titles[0]
+        if tutorial in tutorial_attempts:
+            if clock() >= tutorial_attempts[tutorial]:
+                return True, f"未能确认「{tutorial.title.target}」教学已关闭。"
+            return True, None
+        if tutorial.close in visible:
+            target = tutorial.close
+        elif tutorial in tutorial_page_turns:
+            if clock() >= tutorial_page_turns[tutorial]:
+                return True, f"未能确认「{tutorial.title.target}」教学已翻到末页。"
+            return True, None
+        elif tutorial.next_page in visible:
+            target = tutorial.next_page
+        else:
+            return True, None
+        if not observation_is_current():
+            return True, None
+        tutorial_seen = tutorial, target
+        if tutorial_seen == previous:
+            closing = target == tutorial.close
+            label = "关闭" if closing else "下一页"
+            if not driver.act(Action("click", target=target)):
+                return True, f"未能点击「{tutorial.title.target}」教学的{label}按钮。"
+            deadline = clock() + TUTORIAL_TIMEOUT
+            (tutorial_attempts if closing else tutorial_page_turns)[tutorial] = deadline
+            report(f"已点击「{tutorial.title.target}」教学的{label}按钮，等待界面确认")
+        return True, None
+
+    start = clock() + STARTUP_TIMEOUT
     seen = None
     resumable = [(index, evidence) for index, evidence in enumerate(positions)
                  if index == final or route.steps[index].resume]
-    all_landmarks = set().union(*(evidence | guards(index) for index, evidence in resumable), *route.entry_recovery)
+    startup_groups = tuple((evidence, guards(index)) for index, evidence in resumable)
+    startup_groups += tuple((group, frozenset()) for group in route.entry_recovery)
+    tutorial_steps: dict[Tutorial, list[int]] = {}
+    for index, step in enumerate(route.steps):
+        if step.resume:
+            for tutorial in step.tutorials:
+                tutorial_steps.setdefault(tutorial, []).append(index)
+    startup_tutorials = tuple(tutorial_steps)
+    startup_probes = tutorial_landmarks(startup_tutorials)
     overlay_seen = None
     recovered = False
+    probe_only = bool(startup_probes)
+    preferred = None
     while clock() < start:
-        visible = observe(all_landmarks)
+        if probe_only:
+            visible = observe(startup_probes)
+        elif preferred is not None:
+            visible = observe(startup_probes | positions[preferred] | guards(preferred))
+        else:
+            visible = observe_checkpoints(startup_groups, startup_probes)
+        attempts_before = len(tutorial_attempts)
+        blocked, error = handle_tutorial(startup_tutorials, visible)
+        if error:
+            return Result(False, 0, error)
+        if blocked:
+            if len(tutorial_attempts) > attempts_before:
+                owners = tutorial_steps[next(reversed(tutorial_attempts))]
+                preferred = owners[0] if len(owners) == 1 else None
+                start = clock() + TUTORIAL_TIMEOUT + STARTUP_TIMEOUT
+            seen = overlay_seen = None
+            probe_only = True
+            sleep(POLL_INTERVAL)
+            continue
+        if probe_only:
+            probe_only = False
+            continue
+        if preferred is not None:
+            if recognized(preferred, visible):
+                if preferred == seen:
+                    current = preferred
+                    break
+                seen = preferred
+                sleep(POLL_INTERVAL)
+                continue
+            preferred = seen = None
+            continue
         matches = [(index, evidence) for index, evidence in resumable if recognized(index, visible)]
         # 附加了更多正向证据的检查点优先；不相包含的匹配依旧视为歧义。
         possible = [index for index, evidence in matches if not any(evidence < other for _, other in matches)]
@@ -286,7 +464,7 @@ def run_route(
                 report("已识别遮挡界面，返回上层后重新定位")
                 driver.act(Action("back", "esc", 0.14))
                 recovered = True
-                start = clock() + 12
+                start = clock() + STARTUP_TIMEOUT
             else:
                 overlay = None
         overlay_seen = overlay
@@ -300,25 +478,47 @@ def run_route(
         report(f"{route.title} · 第 {index + 1}/{final} 步")
         deadline = clock() + step.timeout
         attempts = source_hits = destination_hits = 0
+        reading_since = None
         next_action = clock()
         next_scan = clock() + 2
         jumped_to = None
         later_seen = None
         acted = False
-        following = step.action.kind == "approach"
-        plays_story = step.play_after or step.action.kind in ("approach", "interact", "watch")
+        following = step.action.kind in ("approach", "jump")
+        plays_story = step.play_after or step.action.kind in ("approach", "interact", "jump", "watch")
         scan = positions[index] | positions[index + 1] | guards(index) | guards(index + 1)
+        active_tutorials = tuple(dict.fromkeys(
+            tutorial for candidate in route.steps[index:index + 2] for tutorial in candidate.tutorials
+        ))
+        scan |= tutorial_landmarks(active_tutorials)
         unchanged = step.unchanged_to
         unchanged_hits = 0
         if unchanged is not None:
             scan |= positions[unchanged] | guards(unchanged)
         destination_resumable = index + 1 == final or route.steps[index + 1].resume
         later = [(i, evidence) for i, evidence in resumable if i > index + 1]
-        later_scan = set().union(*(evidence | guards(i) for i, evidence in later))
+        current_pair = ((positions[index], guards(index)), (positions[index + 1], guards(index + 1)))
+        later_groups = tuple((evidence, guards(i)) for i, evidence in later)
 
         while clock() < deadline:
             scan_later = acted and bool(later) and clock() >= next_scan
-            visible = observe(scan | later_scan if scan_later else scan)
+            previous_pause = observed_pause
+            if scan_later:
+                visible = observe_checkpoints(current_pair, scan, lookahead=later_groups)
+            else:
+                visible = observe(scan)
+            if step.read_for and observed_pause != previous_pause:
+                reading_since = None
+                source_hits = 0
+            blocked, error = handle_tutorial(active_tutorials, visible)
+            if error:
+                return Result(False, index, error)
+            if blocked:
+                source_hits = destination_hits = unchanged_hits = 0
+                reading_since = None
+                later_seen = None
+                sleep(POLL_INTERVAL)
+                continue
             if scan_later:
                 next_scan = clock() + 2
                 matched = [(i, evidence) for i, evidence in later if recognized(i, visible)]
@@ -339,12 +539,20 @@ def run_route(
                     return Result(False, index, f"第 {index + 1} 步遇到未由本次任务触发的界面，已保留现场。")
                 destination_hits += 1
                 source_hits = 0
+                reading_since = None
                 unchanged_hits = 0
                 if destination_hits >= CONFIRM_FRAMES:
                     break
             else:
                 destination_hits = 0
                 source_hits = source_hits + 1 if recognized(index, visible) else 0
+                if step.read_for and not attempts:
+                    if not source_hits:
+                        reading_since = None
+                    elif source_hits >= CONFIRM_FRAMES and reading_since is None:
+                        reading_since = clock()
+                        next_action = reading_since + step.read_for
+                        report(f"已确认阅读页，停留 {step.read_for:g} 秒后继续剧情")
                 if unchanged is not None:
                     unchanged_hits = unchanged_hits + 1 if source_hits and recognized(unchanged, visible) else 0
                     if (acted and attempts > step.retries and clock() >= next_action
@@ -356,6 +564,7 @@ def run_route(
                         and (following or attempts <= step.retries)):
                     if not observation_is_current():
                         source_hits = 0
+                        reading_since = None
                         continue
                     if clock() >= deadline:
                         break

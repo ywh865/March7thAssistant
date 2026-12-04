@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "title": "为何一切尚未消失？",
+  "title": "为何一切尚未消失？／前往千星城",
   "mode": "story",
-  "anchor": "追踪「为何一切尚未消失？」或位于本章的火花短信、登车检查点",
+  "anchor": "追踪「为何一切尚未消失？」「世界饥饿剧场」或「关于他人的痛苦」，从可识别的任务检查点接续",
   "entry_recovery": [
     [
       {"text": "开拓等级", "crop": [0.655, 0.218, 0.11, 0.058], "include": true},
@@ -246,12 +246,186 @@
       "action": {"kind": "click", "landmark": 1},
       "play_after": true,
       "timeout": 420
+    },
+    {
+      "when": [
+        {"text": "世界饥饿剧场", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "前往派对车厢", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "观景车厢", "crop": [0.022, 0.008, 0.092, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "search": true, "stairs": true, "interact_with": ["派对车厢"]},
+      "settle": 0.28,
+      "timeout": 120
+    },
+    {
+      "when": [
+        {"text": "世界饥饿剧场", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "尝试安抚民众", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "派对车厢", "crop": [0.022, 0.008, 0.092, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "search": true, "map_guide": true},
+      "settle": 0.28,
+      "timeout": 780
+    },
+    {
+      "when": [
+        {"text": "消除对未来的恐惧", "crop": [0.70, 0.59, 0.26, 0.15]},
+        {"text": "消除对家乡的担忧", "crop": [0.70, 0.59, 0.26, 0.15]}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 780
+    },
+    {
+      "when": [
+        {"text": "星穹列车一家人", "crop": [0.588, 0.197, 0.194, 0.056]},
+        {"text": ["三月七", "对话结束"], "crop": [0.655, 0.256, 0.247, 0.57]}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 600
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "与叽米对话", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "interact_with": ["叽米"]},
+      "settle": 0.28,
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": "跟随叽米", "crop": [0.035, 0.285, 0.205, 0.053], "include": true},
+        {"text": "前往会见翡翠", "crop": [0.035, 0.285, 0.205, 0.053], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true, "interact_with": ["叽米"]},
+      "settle": 0.28,
+      "timeout": 420
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "前往酒店露台", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true, "jump_gate": true, "interact_with": ["二次元JUMP", "二次元 JUMP", "进入二次元"]},
+      "settle": 0.28,
+      "timeout": 340
+    },
+    {
+      "when": [
+        {"text": "次元JUMP", "crop": [0.029, 0.004, 0.156, 0.045], "include": true},
+        {"text": "前往酒店露台", "crop": [0.028, 0.132, 0.107, 0.044], "include": true},
+        {"text": "冲刺", "crop": [0.759, 0.821, 0.086, 0.065]}
+      ],
+      "action": {"kind": "jump", "key": "terrace"},
+      "tutorial": [
+        {
+          "title": {"text": "宇宙形态", "crop": [0.419, 0.184, 0.162, 0.055], "include": true},
+          "close": {"text": "关闭", "crop": [0.452, 0.799, 0.096, 0.052]}
+        },
+        {
+          "title": {"text": "会员升级", "crop": [0.419, 0.184, 0.162, 0.055], "include": true},
+          "close": {"text": "关闭", "crop": [0.452, 0.799, 0.096, 0.052]}
+        }
+      ],
+      "settle": 0.36,
+      "timeout": 600
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "与翡翠会谈", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true, "interact_with": ["翡翠"]},
+      "settle": 0.28,
+      "timeout": 720
+    },
+    {
+      "when": [
+        {"text": "快捷阅读", "crop": [0.048, 0.037, 0.070, 0.048]},
+        {"text": "三月七也能看懂的公司部门架构小笔记", "crop": [0.338, 0.071, 0.324, 0.053]}
+      ],
+      "action": {"kind": "back"},
+      "read_for": 45,
+      "play_after": true,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.038, 0.250, 0.196, 0.042], "include": true},
+        {"text": "离开酒店露台", "crop": [0.038, 0.292, 0.177, 0.043], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true, "exit_marker": true,
+                 "gate_level": 3},
+      "settle": 0.28,
+      "timeout": 420
+    },
+    {
+      "when": [{"scene": "terrace-return"}],
+      "action": {"kind": "jump", "key": "terrace-return"},
+      "tutorial": [
+        {"title": {"text": "美学视窗", "crop": [0.41, 0.186, 0.18, 0.063]},
+         "close": {"text": "关闭", "crop": [0.43, 0.785, 0.14, 0.122]}, "turn_page": true}
+      ],
+      "settle": 0.32,
+      "timeout": 240
+    },
+    {
+      "when": [{"scene": "field-report-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.038, 0.250, 0.196, 0.042], "include": true},
+        {"text": "与外勤专员接头", "crop": [0.038, 0.292, 0.177, 0.043], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
+                 "search_area": true, "interact_with": ["外勤专员", "斯科特"]},
+      "settle": 0.28,
+      "timeout": 480
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.038, 0.250, 0.196, 0.042], "include": true},
+        {"text": "与斯科特交谈", "crop": [0.038, 0.292, 0.177, 0.043], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
+                 "interact_with": ["斯科特"]},
+      "settle": 0.28,
+      "timeout": 600
+    },
+    {
+      "when": [
+        {"text": "快捷阅读", "crop": [0.048, 0.037, 0.070, 0.048]},
+        {"text": "用餐邀请函", "crop": [0.391, 0.074, 0.216, 0.048], "include": true}
+      ],
+      "action": {"kind": "back"},
+      "read_for": 45,
+      "play_after": true,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.038, 0.250, 0.196, 0.042], "include": true},
+        {"text": "前往", "crop": [0.036, 0.289, 0.113, 0.047], "include": true},
+        {"text": "倒悬餐厅", "crop": [0.036, 0.289, 0.113, 0.047], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
+                 "exit_marker": true, "interact_with": ["倒悬餐厅"]},
+      "settle": 0.28,
+      "timeout": 720
     }
   ],
   "verify": [
-    {"text": "世界饥饿剧场", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
-    {"text": "前往派对车厢", "crop": [0.025, 0.251, 0.23, 0.105], "include": true},
-    {"text": "观景车厢", "crop": [0.022, 0.008, 0.092, 0.041], "include": true}
+    {"text": "关于他人的痛苦", "crop": [0.038, 0.250, 0.196, 0.042], "include": true},
+    {"text": "看看斯科特去哪了", "crop": [0.038, 0.287, 0.236, 0.100], "include": true}
   ],
-  "evidence": "已登上星穹列车。观景车厢显示「世界饥饿剧场／前往派对车厢，安抚民众」。"
+  "evidence": "已进入倒悬餐厅并播完入场剧情。主线目标已更新为「看看斯科特去哪了」。"
 }
