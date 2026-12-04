@@ -295,11 +295,12 @@ class TofuServed(Exception):
 class MissedTofuBadgeRound:
     """豆豆豆最后一下空格被游戏漏收：未摆白巧牌的盘子拖不起来，要先补按空格再出餐。"""
 
-    def __init__(self, missed=True, paused_drags=0):
+    def __init__(self, missed=True, paused_drags=0, interrupted_drags=0):
         self.now = 0.
         self.badge = False
         self.missed = missed
         self.paused_drags = paused_drags
+        self.interrupted_drags = interrupted_drags
         self.space_presses = 0
         self.events = []
 
@@ -323,6 +324,9 @@ class MissedTofuBadgeRound:
         if self.paused_drags:
             self.paused_drags -= 1
             raise kitchen.StepPaused("暂停已恢复，重新确认画面后再拖拽")
+        if self.interrupted_drags:
+            self.interrupted_drags -= 1
+            return False
         if start == kitchen.PREP_PLATE and self.badge:
             raise TofuServed
         return True
@@ -597,6 +601,13 @@ class KitchenProductionTests(unittest.TestCase):
             game.play()
         self.assertEqual(game.space_presses, 1)
         self.assertEqual([event for event in game.events if event[0] == 'drag'], [('drag', kitchen.PREP_PLATE)] * 3)
+
+    def test_delivery_recovers_after_repeated_input_interruptions(self):
+        game = MissedTofuBadgeRound(missed=False, interrupted_drags=4)
+        with self.assertRaises(TofuServed):
+            game.play()
+        self.assertEqual(game.space_presses, 1)
+        self.assertEqual([event for event in game.events if event[0] == 'drag'], [('drag', kitchen.PREP_PLATE)] * 5)
 
     def test_two_blocked_pickups_do_not_disable_cooking_for_the_round(self):
         game = ParfaitRound()

@@ -1019,6 +1019,10 @@ class StepPaused(StepUnconfirmed):
     """暂停打断了这一步：恢复后重新识别画面，不算失败，也不占用重试次数。"""
 
 
+class StepInputInterrupted(StepUnconfirmed):
+    """拖拽被输入后端中断，等待下一次从新画面确认源盘和订单。"""
+
+
 @dataclass
 class _DiscardRetries:
     attempts: int = 0
@@ -1936,7 +1940,7 @@ def run_shift(
         points = auto._window_points(start, end)
 
         if not _send_input("mouse_drag", *points[0], *points[1], duration):
-            raise StepUnconfirmed("拖拽未发送")
+            raise StepInputInterrupted("拖拽被中断")
 
     def discard_stalled_plate(recipes, contents):
         nonlocal mixer_suspended
@@ -2186,11 +2190,15 @@ def run_shift(
         return time.monotonic() >= retry_after.get(action, 0)
 
     def attempt(action, label, operation, *args, retry_delay=3, **kwargs):
-        """执行一步操作：成功返回 True，失败返回 False 并延后重试；被暂停打断返回 None，不计失败。"""
+        """返回 True 表示完成，False 表示验证失败，None 表示中断后等待重新识别。"""
         try:
             if operation(*args, **kwargs) is not False:
                 return True
         except StepPaused:
+            return None
+        except StepInputInterrupted as error:
+            retry_after[action] = time.monotonic() + min(.65, retry_delay)
+            log_progress(f"retry-{label}", str(error))
             return None
         except StepUnconfirmed as error:
             record(f"retry-{label}", refresh()[0], str(error))
@@ -2703,7 +2711,7 @@ def run_shift(
                             if single_order:
                                 return True
                     elif served is False and source is not None:
-                        # served 为 None 是被暂停打断，不算交付失败。
+                        # 交付失败计数只处理已尝试、但画面无法确认的出餐。
                         if (start == PREP_PLATE and order.recipe != PARFAIT and not cooking_assisted
                                 and not prep_refinished):
                             # 组合餐的白巧牌位置随叠放高度变化，没有可靠的识别；游戏漏收最后一下空格时，
