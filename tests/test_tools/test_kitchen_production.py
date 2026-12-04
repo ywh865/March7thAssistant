@@ -76,6 +76,8 @@ class ParfaitRound:
             image.paste((50, 94, 170), (674, 627, 690, 641))
         if 'space' in self.plate and self.now >= self.badge_at:
             image.paste((221, 208, 190), (670, 533, 696, 553))
+        if 'combo-base' in self.plate:
+            image.paste((230, 160, 38), (648, 604, 681, 637))
         if self.overlay_frames and '2' in self.plate:
             image.paste((220, 220, 220), (320, 240, 960, 416))
             image.paste((39, 39, 39), (320, 416, 960, 480))
@@ -626,6 +628,13 @@ class KitchenProductionTests(unittest.TestCase):
         self.assertEqual(game.pickups, 0)
         self.assertEqual(game.keys, ['3', '4', 'space'])
         self.assertTrue(game.served)
+
+    def test_a_scoop_on_a_tofu_base_is_cleared_before_making_a_parfait(self):
+        game = ParfaitRound()
+        game.plate = {'tab', '2', 'space', 'combo-base'}
+        self.assertTrue(game.play(third=True))
+        self.assertEqual(game.pickups, 1)
+        self.assertEqual(game.keys, ['tab', '2', '3', '4', 'space'])
 
     def test_an_unchanged_plate_stops_after_three_drags_across_two_customers(self):
         game = ParfaitRound()

@@ -1181,6 +1181,13 @@ def _parfait_full_fruit(rgb: np.ndarray) -> tuple[bool, bool]:
     return bool(strawberry.mean() > .38), bool(blueberry.mean() > .14)
 
 
+def _parfait_has_combo_base(rgb: np.ndarray) -> bool:
+    # 豆腐或鱼垫在冰淇淋球下时，会占据盘子前侧中间。芭菲的水果分列两边。
+    hue, saturation, value = cv2.cvtColor(rgb[604:633, 648:681], cv2.COLOR_RGB2HSV).transpose(2, 0, 1)
+    amber = (hue >= 7) & (hue <= 38) & (saturation > 100) & (value > 120)
+    return bool(amber.mean() > .55)
+
+
 def _parfait_has_badge(rgb: np.ndarray) -> bool:
     # 空格生效后，冰淇淋上方会出现带深色描边的浅色标牌。飞向盘子的标牌还不能出餐。
     patch = rgb[530:559, 667:706]
@@ -1214,7 +1221,7 @@ def _finished_prep_recipe(image: PixelFrame) -> Recipe | None:
     # 豆豆豆的两块上层豆腐并排，第三块在下层中间。夹鲷鱼烧的长条堆叠不会命中这三格。
     if all(part.mean() > .60 for part in (amber[10:53, 27:64], amber[10:53, 86:123], amber[70:101, 59:89])):
         return TRIPLE_TOFU
-    if _pink_area(rgb, PARFAIT_PLATE) >= .20 and all(_parfait_fruit(rgb)):
+    if _pink_area(rgb, PARFAIT_PLATE) >= .20 and all(_parfait_fruit(rgb)) and not _parfait_has_combo_base(rgb):
         return PARFAIT
     stacked = _prep_stack_recipe(rgb)
     return None if stacked == UNKNOWN_PLATE else stacked
@@ -1755,12 +1762,17 @@ def run_shift(
 
     def advance_parfait(image, *, start=False, during_handoff=False):
         nonlocal parfait_stage, parfait_started, parfait_after, parfait_deadline, ready
-        nonlocal fruit_portions, parfait_fruit_bumped
+        nonlocal fruit_portions, parfait_fruit_bumped, blocked_plate
         if cooking_assisted:
             return
         # 各阶段时限按不含暂停时长的时钟计算，阶段之间或按键时暂停不会让芭菲判成超时。
         now = _work_clock()
         try:
+            if third and parfait_stage in ("scoop", "fruit") and _parfait_has_combo_base(latest_rgb):
+                parfait_stage = None
+                blocked_plate = True
+                log_progress("parfait-combination", "盘中仍有组合餐配料，停止补水果")
+                return
             if parfait_stage is None:
                 if (
                     not start or ready is not None or not available("make") or _is_restock_mode(latest_rgb)
@@ -2423,14 +2435,15 @@ def run_shift(
                         None,
                     )
                 recovered = _finished_prep_recipe(latest_rgb)
-                if (recovered is None and resumable_recipe is None and _pink_area(latest_rgb, PARFAIT_PLATE) >= .20
-                        and any(_parfait_full_fruit(latest_rgb)) and any(_parfait_fruit(latest_rgb))):
-                    # 只有一侧水果放齐时，也能从半盘接回芭菲制作。
-                    recovered = PARFAIT
-                elif (recovered is None and resumable_recipe is None and visible == (SCOOP,)
-                        and not any(_parfait_fruit(latest_rgb)) and not _parfait_has_badge(latest_rgb)):
-                    # 组合餐放弃后只剩一球冰淇淋：补上水果和白巧牌做成标准芭菲，不再堵着制作区干等清理。
-                    recovered = PARFAIT
+                if recovered is None and resumable_recipe is None and _pink_area(latest_rgb, PARFAIT_PLATE) >= .20:
+                    fruit = _parfait_fruit(latest_rgb)
+                    if _parfait_has_combo_base(latest_rgb):
+                        blocked_plate = True
+                    elif (any(fruit) and any(_parfait_full_fruit(latest_rgb))) or (
+                        visible == (SCOOP,) and not any(fruit) and not _parfait_has_badge(latest_rgb)
+                    ):
+                        # 半盘芭菲或只剩一球冰淇淋，都可以接回制作。
+                        recovered = PARFAIT
                 if resumable_recipe is None and recovered is not None:
                     if recovered == PARFAIT or recovered in ordered_recipes or (
                         recovered == TRIPLE_FISH and fish_reserve_needed

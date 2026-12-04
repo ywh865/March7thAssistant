@@ -396,16 +396,21 @@ def _upgrade_shop(log, directory: Path | None = None, status: dict | None = None
         """点开要买的设备，确认详情里的名称、价格和「升级」按钮都对得上。"""
         title = button = ""
         detail_price = None
-        for _ in range(2):
-            _click(shop_frame(), item.point)
-            deadline = time.monotonic() + 2
+        # 商店可能默认展开最低价设备的详情。先读取现有详情，避免点设备反而把面板关掉。
+        for attempt in range(3):
+            if attempt:
+                _click(shop_frame(), item.point)
+            deadline = time.monotonic() + (2 if attempt else .45)
             previous = None
             while time.monotonic() < deadline:
-                time.sleep(.15)
-                selected = capture_game()
+                if attempt or previous is not None:
+                    time.sleep(.15)
+                selected = shop_frame()
                 image = selected[1][0]
                 title = _read_label(image, SHOP_DETAIL_TITLE)
                 if not any(alias in title for alias in item.aliases) or any(word in title for word in item.excludes):
+                    if not attempt:
+                        break
                     previous = None
                     continue
                 detail_price = _number(_read_label(image, SHOP_DETAIL_PRICE))

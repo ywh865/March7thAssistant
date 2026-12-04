@@ -428,6 +428,13 @@ class FakeShop:
 
 
 class KitchenShopTests(unittest.TestCase):
+    def test_already_open_detail_is_confirmed_without_clicking_the_equipment(self):
+        shop = FakeShop(15403, {"鲷鱼烧": 12999})
+        shop.detail = "鲷鱼烧"
+        shop.run()
+        self.assertEqual(shop.clicks, [(.535, .496), (.966, .061)])
+        self.assertEqual(shop.balance, 2404)
+
     def test_reads_prices_from_the_shop_labels_and_only_opens_what_it_buys(self):
         shop = FakeShop(1827, {
             "鲷鱼烧": 3500, "油豆腐": "已满级", "垃圾糕": 2200, "冰淇淋机": 1400,
