@@ -537,6 +537,24 @@ class KitchenSceneRecoveryTests(unittest.TestCase):
         self.assertEqual(self.click.call_count, 2)
         self.shift.assert_called_once()
 
+    def test_interrupted_drag_does_not_spend_completed_action_retries(self):
+        intro = kitchen_flow.KitchenPage("首单制作教学", "first-intro-serve-parfait", chapter=1)
+        live = kitchen_flow.KitchenPage("营业中", "run-shift", 800)
+        self.shift.side_effect = _StartedShift
+        with patch.object(kitchen_flow, "run_intro_step", side_effect=[
+            *(kitchen_flow._PageInputInterrupted("拖拽未完成") for _ in range(4)), None,
+        ]) as drag, self.assertRaises(_StartedShift):
+            self.run_pages([intro] * 5 + [live])
+        self.assertEqual(drag.call_count, 5)
+
+    def test_continuously_interrupted_input_has_a_time_limit(self):
+        briefing = kitchen_flow.KitchenPage("今日经营目标", "begin-shift")
+        self.click.side_effect = kitchen_flow._PageInputInterrupted("点击未发送")
+        with self.assertRaisesRegex(RuntimeError, "持续受阻 60 秒"):
+            self.run_pages(repeat(briefing))
+        self.assertLess(self.elapsed, 62)
+        self.assertEqual(self.save.call_args.args[1].name, "input-interrupted.jpg")
+
     def test_visible_recipe_guide_takes_precedence_over_a_background_timer(self):
         with (
             patch.object(kitchen_flow, "is_kitchen_exit_prompt", return_value=False),

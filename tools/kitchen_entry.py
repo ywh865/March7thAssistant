@@ -1,4 +1,4 @@
-"""从大世界的 F1 活动札记进入欢闹厨房，支持首次提前解锁。"""
+"""从大世界或手机菜单进入欢闹厨房，支持首次提前解锁。"""
 from __future__ import annotations
 
 import re
@@ -27,6 +27,9 @@ from tools.kitchen import (
 
 JOURNAL = (.052, .035, .105, .060)
 EVENTS = (.050, .061, .115, .093)
+PHONE_JOURNAL = (.672, .480, .734, .514)
+PHONE_LEVEL = (.664, .226, .741, .260)
+PHONE_JOURNAL_POINT = (.754, .465)
 SIDEBAR = (.026, .094, .145, .895)
 DETAIL_TITLE = (.630, .181, .971, .248)
 DETAIL_BUTTON = (.823, .892, .910, .931)
@@ -55,6 +58,7 @@ LEFT_HIGH = (.082, .468)
 LEFT_LOW = (.082, .730)
 ENTRY_NAMES = {
     'world': '大世界', 'events': '活动札记', 'kitchen-card': '欢闹厨房活动卡片',
+    'phone-journal': '手机菜单中的旅情事记',
     'locked': '欢闹厨房（可提前解锁）', 'participate': '欢闹厨房（前往参与）',
     'teleport': '欢闹厨房地图传送', 'near-kitchen': '欢闹厨房门前',
     'chat-dialog': '游戏聊天窗口', 'confirm': '提前解锁确认框',
@@ -136,6 +140,9 @@ def inspect_entry(image: Image.Image) -> EntryView:
         rows = _event_rows(image)
         point = next((point for name, point in rows if '欢闹厨房' in name), None)
         return EntryView('events', point, tuple((name, point[1]) for name, point in rows))
+    if (_read_label(image, PHONE_JOURNAL) == '旅情事记'
+            and '开拓等级' in _read_label(image, PHONE_LEVEL)):
+        return EntryView('phone-journal', PHONE_JOURNAL_POINT)
     if (_read_label(image, DIALOG_TITLE) == '提前解锁' and _read_label(image, DIALOG_CANCEL) == '取消'
             and _read_label(image, DIALOG_CONFIRM) == '解锁'):
         return EntryView('confirm', (.612, .688))
@@ -396,7 +403,7 @@ def enter_kitchen(directory: Path, *, wait_for_game=30, log=None, max_seconds=11
     不传 log 时写 entry.log；echo 接收给用户看的进度（主程序传入日志模块），不传则带秒数直接打印。
     """
     from tools.kitchen_flow import (
-        GAME_STABLE_SECONDS, _PageActionUnconfirmed, _PausedAction, _click, _current_page, _drag,
+        GAME_STABLE_SECONDS, _PageActionUnconfirmed, _PageInputInterrupted, _PausedAction, _click, _current_page, _drag,
         _wait_out_pause, paused_seconds,
     )
 
@@ -587,6 +594,9 @@ def enter_kitchen(directory: Path, *, wait_for_game=30, log=None, max_seconds=11
                 except RuntimeError:
                     _save_sample(image, directory / 'event-list-not-found.jpg')
                     raise
+        elif view.kind == 'phone-journal':
+            unlock_until = None
+            action = '从手机菜单打开旅情事记'
         elif view.kind == 'locked':
             action = '立即解锁'
         elif view.kind == 'participate':
@@ -646,6 +656,9 @@ def enter_kitchen(directory: Path, *, wait_for_game=30, log=None, max_seconds=11
                     attempts[action] -= 1
                     snapshot = fresh_snapshot()
                     continue
+                except _PageInputInterrupted as error:
+                    attempts[action] -= 1
+                    log(f'{error}，重新识别页面并等待输入可用')
                 except _PageActionUnconfirmed as error:
                     log(f'{error}，重新识别页面')
                 else:

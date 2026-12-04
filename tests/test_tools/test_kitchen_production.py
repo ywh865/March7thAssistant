@@ -742,7 +742,7 @@ class FishIntroTests(unittest.TestCase):
 
     def test_unsent_fish_intro_drag_is_retried_by_the_flow(self):
         # 后台操作时拖拽投递被干扰而未完成：交回流程有限重试，不能直接结束整个任务。
-        from tools.kitchen_flow import _PageActionUnconfirmed
+        from tools.kitchen_flow import _PageInputInterrupted
 
         frame = (1, (Image.new("RGB", (1280, 720)), (0, 0, 1280, 720), 1))
         modules = {
@@ -757,7 +757,7 @@ class FishIntroTests(unittest.TestCase):
             patch.object(kitchen_fish, "grill_states", return_value=("ready", "empty", "empty", "empty")),
             patch.object(kitchen.time, "sleep"),
         ):
-            with self.assertRaises(_PageActionUnconfirmed):
+            with self.assertRaises(_PageInputInterrupted):
                 kitchen.finish_fish_intro(frame)
 
     def test_fish_intro_returns_after_the_game_takes_the_fish(self):

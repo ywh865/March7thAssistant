@@ -67,6 +67,20 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(drags[:3], [(entry.LEFT_LOW, entry.LEFT_HIGH)] * 3)
         self.assertEqual(drags[3:], [(entry.LEFT_HIGH, entry.LEFT_LOW)] * 2)
 
+    def test_phone_journal_requires_two_labels_and_enters_without_f1(self):
+        with (patch.object(entry, '_is_world', return_value=False),
+              patch.object(entry, '_read_label') as read):
+            labels = {entry.PHONE_JOURNAL: '旅情事记', entry.PHONE_LEVEL: '开拓等级 70'}
+            read.side_effect = lambda _, box: labels.get(box, '')
+            view = entry.inspect_entry(object())
+            self.assertEqual(view, entry.EntryView('phone-journal', entry.PHONE_JOURNAL_POINT))
+            del labels[entry.PHONE_LEVEL]
+            self.assertEqual(entry.inspect_entry(object()).kind, 'other')
+        live = flow.KitchenPage('营业中', 'run-shift')
+        self.assertEqual(self.record([view, entry.EntryView('other')], [live]), live)
+        self.assertEqual(self.clicks.call_args.args[1], entry.PHONE_JOURNAL_POINT)
+        self.f1.assert_not_called()
+
     def test_unattributed_unlock_dialog_is_cancelled_never_confirmed(self):
         # 无法确认来自厨房的提前解锁弹窗：只点「取消」，绝不点「解锁」；两次取消仍回不去才停下。
         views = [entry.EntryView('confirm', (.61, .69))] * 12

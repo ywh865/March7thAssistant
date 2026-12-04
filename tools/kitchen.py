@@ -1347,10 +1347,10 @@ def finish_fish_intro(snapshot) -> None:
             points = auto._window_points(start, end)
 
             if not _send_input("mouse_drag", *points[0], *points[1], .27):
-                # 后台操作时鼠标投递可能被干扰而未完成，这是可恢复的：交回流程重新截图，在现有次数内重试。
-                from tools.kitchen_flow import _PageActionUnconfirmed
+                # 鼠标手势中断后交回流程重新识别，不消耗已发出却未确认的重试次数。
+                from tools.kitchen_flow import _PageInputInterrupted
 
-                raise _PageActionUnconfirmed("鲷鱼烧教学拖拽未发送")
+                raise _PageInputInterrupted("鲷鱼烧教学拖拽未完成")
             # 拖拽发出不等于游戏收下：等烤位不再是熟鱼、教学提示翻页或进入营业，才算完成。
             # 未确认时交回流程有限重试，不能直接当成教学已完成。
             confirm_until = time.monotonic() + 2

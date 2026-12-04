@@ -96,6 +96,19 @@ def test_kitchen_navigation_clicks_and_drags_use_the_configured_input_backend(mo
     handler.mouse_drag.assert_called_once_with(.2, .3, .5, .6, .35)
 
 
+def test_interrupted_mouse_release_requires_a_fresh_page(monkeypatch):
+    handler = Mock(mouse_up=Mock(return_value=False))
+    auto = SimpleNamespace(input_handler=handler, _window_points=lambda *points: points)
+    monkeypatch.setitem(sys.modules, "module.automation", SimpleNamespace(auto=auto))
+    frame = (7, (object(), (80, 60, 1280, 720), 1))
+
+    with patch.object(kitchen_flow.time, "sleep"), pytest.raises(kitchen_flow._PageInputInterrupted):
+        kitchen_flow._click(frame, (.5, .6))
+
+    handler.mouse_down.assert_called_once_with(.5, .6)
+    handler.mouse_up.assert_called_once_with()
+
+
 @pytest.mark.parametrize("wait_for_pause", [False, True])
 def test_stop_prevents_input_with_or_without_a_pause_checkpoint(monkeypatch, wait_for_pause):
     class Stopped(BaseException):

@@ -189,6 +189,10 @@ class _PausedAction(_PageActionUnconfirmed):
     """暂停打断了这次操作：已在卡点等到恢复。画面和窗口可能都变了，重新截图识别，不计入重试次数。"""
 
 
+class _PageInputInterrupted(_PageActionUnconfirmed):
+    """输入后端未完成点击或拖拽，重试前需要重新确认画面。"""
+
+
 _paused_total = 0.0
 
 
@@ -250,11 +254,13 @@ def _click(snapshot, point) -> None:
 
     # 按住期间不过暂停卡点，松开必须执行。
     if _send_input("mouse_down", *screen_point) is False:
-        raise _PageActionUnconfirmed("点击未发送")
+        raise _PageInputInterrupted("点击未发送")
     try:
         time.sleep(.055)
     finally:
-        auto.input_handler.mouse_up()
+        released = auto.input_handler.mouse_up()
+    if released is False:
+        raise _PageInputInterrupted("点击未完成")
 
 
 def _drag(snapshot, start, end, duration=.35) -> None:
@@ -266,7 +272,7 @@ def _drag(snapshot, start, end, duration=.35) -> None:
     points = auto._window_points(start, end)
 
     if not _send_input("mouse_drag", *points[0], *points[1], duration):
-        raise _PageActionUnconfirmed("拖拽未发送")
+        raise _PageInputInterrupted("拖拽未完成")
 
 
 def _recipe_guide_page(image) -> tuple[int, int] | None:
@@ -678,6 +684,7 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
     retry_intro_at = 0.0
     last_page = None
     attempts = Counter()
+    blocked_input_since = {}
     expected_result = None
     retry_counted = False
     stalled_since = None
@@ -775,6 +782,7 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
         if action is not None and action == expected_result:
             # 营业和流程均已确认同一次结算，下一轮才能重新计算操作次数。
             attempts.clear()
+            blocked_input_since.clear()
             expected_result = None
             retry_counted = False
             stalled_since = None
@@ -925,6 +933,17 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
             # 暂停不是操作失败：不计入同一操作的重试次数，恢复后重新识别。
             uncertain_since = time.monotonic()
             continue
+        except _PageInputInterrupted as error:
+            now = _work_clock()
+            if action not in blocked_input_since:
+                blocked_input_since[action] = now
+                log(f"{error}，重新识别页面并等待输入可用")
+            elif now - blocked_input_since[action] >= 60:
+                _save_sample(image, directory / "input-interrupted.jpg")
+                raise RuntimeError(f"当前页面：{page.description()}，点击或拖拽持续受阻 60 秒，已保存截图") from error
+            uncertain_since = time.monotonic()
+            time.sleep(.6)
+            continue
         except _PageActionUnconfirmed as error:
             log(f"{error}，重新识别当前页面")
         except ShiftInterrupted as error:
@@ -933,6 +952,7 @@ def run_flow(directory: Path, *, max_minutes: int = 30, wait_for_game: int = 30,
 
         if page.guide_page is not None and action != last_action:
             _save_sample(image, directory / f"recipe-guide-{page.guide_page}.jpg")
+        blocked_input_since.pop(action, None)
         attempts[action] += 1
         stalled_since = None
         uncertain_since = time.monotonic()
