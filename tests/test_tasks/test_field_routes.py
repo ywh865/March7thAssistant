@@ -1,3 +1,4 @@
+from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from PIL import Image, ImageDraw
 import tasks
 from tasks.field_chests import ChestCount, ChestFrame, run_hunt
 from tasks.field_route_vision import (
+    GravityRamp, GravityRampSteering, gravity_ramp_path,
     QuestSteering, SideScrollSteering, TerraceBounce, TerraceBounceTracker, TerraceSpringWall, chest_reading, fraction_label, interaction_row, phone_reply_row, quest_reading,
     jump_gate_prompt_row, minimap_search_area, story_exit_gate, story_jump_gate, terrace_air_wall, terrace_arc_base,
     terrace_arc_surface,
@@ -438,6 +440,69 @@ class FieldRouteTest(unittest.TestCase):
         self.assertFalse(driver._approach(action))
         self.assertTrue(driver._approach(action))
         driver._move_camera_or_character.assert_called_once_with("w", .52)
+
+    def test_gravity_ramp_recognizes_a_dim_continuous_floor_with_a_nearby_guide(self):
+        frame = Image.new("RGB", (1920, 1080), (35, 55, 93))
+        draw = ImageDraw.Draw(frame)
+        draw.polygon([(1040, 100), (1300, 100), (1500, 1000), (720, 1000)], fill=(30, 65, 51))
+        draw.polygon([(963, 810), (958, 819), (968, 819)], fill=(246, 194, 68))
+
+        ramp = gravity_ramp_path(frame)
+        self.assertIsNotNone(ramp)
+        self.assertFalse(ramp.glowing)
+        self.assertTrue(ramp.guided)
+        steering = GravityRampSteering()
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+        tracking, command = steering.choose(ramp, "d")
+        self.assertTrue(tracking)
+        self.assertEqual(command[0], "turn")
+        self.assertGreater(command[1], 0)
+
+        draw.rectangle((0, 445, 1919, 580), fill=(35, 55, 93))
+        self.assertIsNone(gravity_ramp_path(frame))
+
+    def test_ramp_takes_precedence_over_quest_marker_and_survives_a_lost_frame(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda landmark: landmark == entry.TRACKED)
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.quest_reading = Mock(return_value=((1660, 450), None))
+        entry.minimap_quest_reading = Mock(return_value=(80, 30))
+        guided = GravityRamp((650, 1270), (720, 1200), False, bytes([65] * 140), guided=True)
+        faded = replace(guided, guided=False, texture=bytes([58] * 140))
+        entry.gravity_ramp_path = Mock(side_effect=[guided, faded, None, faded, faded, faded, faded])
+        action = Action("approach", "d", primary=True, map_guide=True, exit_marker=True, gravity_ramp=True)
+
+        self.assertFalse(driver.act(action))
+        self.assertTrue(driver.act(action))
+        self.assertFalse(driver.act(action))
+        self.assertFalse(driver.act(action))
+        self.assertTrue(driver.act(action))
+        driver.gravity_steering.forget_frame()
+        self.assertFalse(driver.act(action))
+        self.assertTrue(driver.act(action))
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", .92)] * 3)
+        entry.quest_reading.assert_not_called()
+        entry.minimap_quest_reading.assert_not_called()
+
+    def test_ramp_continues_as_long_as_texture_changes_and_limits_wall_recovery(self):
+        ramp = GravityRamp((650, 1270), (720, 1200), False, bytes([65] * 140), guided=True)
+        steering = GravityRampSteering()
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+        for index in range(20):
+            ramp = replace(ramp, guided=False, texture=bytes([55 + 10 * (index % 2)] * 140))
+            self.assertEqual(steering.choose(ramp, "d"), (True, ("w", .92)))
+            steering.moved("w", ramp)
+
+        for operation in ("w", "d", "w", "w", "a", "w", "w"):
+            self.assertEqual(steering.choose(ramp, "d"), (True, (operation, .92 if operation == "w" else .32)))
+            steering.moved(operation, ramp)
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+        for _ in range(steering.MAX_MISSED_FRAMES):
+            self.assertEqual(steering.choose(None, "d"), (True, None))
+        self.assertEqual(steering.choose(None, "d"), (False, None))
 
     def test_ordinary_exit_recenters_after_confirmed_reversal_with_a_bounded_search(self):
         entry = load_windows_route_entry(Mock())
@@ -1926,6 +1991,31 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual([action.kind for action in playback.actions], ["jump", "click", "jump"])
 
+    def test_tutorial_button_is_checked_on_the_same_frame_only_after_matching_title(self):
+        data, hud, tutorial = self.terrace_tutorial_route()
+        route = self.read(data)
+        title = route.steps[0].tutorials[0].title
+        close = route.steps[0].tutorials[0].close
+
+        class CurrentFramePlayback(Playback):
+            def match_current_frame(self, landmarks):
+                self.button_scans.append((set(self.scene), landmarks))
+                return {landmark for landmark in landmarks if landmark.target in self.scene}
+
+        playback = CurrentFramePlayback([hud | {close.target}] * 5
+                                        + [hud | tutorial, hud | {title.target}, hud | tutorial, hud | tutorial]
+                                        + [tutorial, set()] + [hud] * 2 + [{"新任务"}] * 2)
+        playback.button_scans = []
+        result = run_route(route, playback, check=lambda: None, report=lambda _: None,
+                           clock=lambda: playback.now, sleep=playback.sleep)
+
+        self.assertTrue(result.ok)
+        self.assertEqual([action.kind for action in playback.actions], ["jump", "click", "jump"])
+        self.assertNotIn(close.target, set().union(*playback.scans))
+        self.assertEqual(len(playback.button_scans), 4)
+        self.assertTrue(all(title.target in scene and controls == {close}
+                            for scene, controls in playback.button_scans))
+
     def test_tutorial_turns_one_page_then_rechecks_the_close_button(self):
         data, hud, _ = self.terrace_tutorial_route()
         data["steps"][0]["tutorial"]["turn_page"] = True
@@ -2090,9 +2180,11 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(invitation.play_after)
         self.assertGreaterEqual(invitation.read_for, 45)
         self.assertEqual(invitation.action.kind, "back")
-        restaurant = checkpoints["倒悬餐厅"].action
-        self.assertTrue(restaurant.exit_marker)
-        self.assertEqual(restaurant.interact_with, ("倒悬餐厅",))
+        restaurant = checkpoints["倒悬餐厅"]
+        self.assertTrue(restaurant.action.exit_marker)
+        self.assertTrue(restaurant.action.gravity_ramp)
+        self.assertEqual(restaurant.action.interact_with, ("倒悬餐厅",))
+        self.assertEqual([tutorial.title.target for tutorial in restaurant.tutorials], ["梦想引力"])
         self.assertEqual({landmark.target for landmark in route.finish},
                          {"关于他人的痛苦", "看看斯科特去哪了"})
 

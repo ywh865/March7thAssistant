@@ -48,6 +48,7 @@ class Action:
     exit_marker: bool = False
     gate_level: int | None = None
     search_area: bool = False
+    gravity_ramp: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,12 +205,14 @@ def _action(item, when, mode):
         exit_marker = item.get("exit_marker", False)
         gate_level = item.get("gate_level")
         search_area = item.get("search_area", False)
+        gravity_ramp = item.get("gravity_ramp", False)
         names = item.get("interact_with", [])
         if (type(nearest) is bool and type(search) is bool and type(primary) is bool and type(stairs) is bool
                 and type(map_guide) is bool and (not map_guide or primary)
                 and type(jump_gate) is bool and (not jump_gate or map_guide)
                 and type(exit_marker) is bool and (not exit_marker or (primary and not jump_gate))
                 and type(search_area) is bool and (not search_area or (map_guide and not jump_gate and not exit_marker))
+                and type(gravity_ramp) is bool and (not gravity_ramp or (exit_marker and gate_level is None))
                 and (gate_level is None or (type(gate_level) is int and 1 <= gate_level <= 3
                                             and (jump_gate or exit_marker) and not names))
                 and not (nearest and primary) and isinstance(names, list) and len(names) <= 8
@@ -217,7 +220,8 @@ def _action(item, when, mode):
             return Action(kind, key or "d", nearest=nearest,
                           interact_with=tuple(dict.fromkeys(name.strip() for name in names)),
                           search=search, primary=primary, stairs=stairs, map_guide=map_guide,
-                          jump_gate=jump_gate, exit_marker=exit_marker, gate_level=gate_level, search_area=search_area)
+                          jump_gate=jump_gate, exit_marker=exit_marker, gate_level=gate_level,
+                          search_area=search_area, gravity_ramp=gravity_ramp)
     if kind == "click":
         index = item.get("landmark")
         if type(index) is int and 1 <= index <= len(when):
@@ -361,8 +365,11 @@ def run_route(
     tutorial_seen = None
     tutorial_attempts = {}
     tutorial_page_turns = {}
+    match_current_frame = getattr(driver, "match_current_frame", None)
 
     def tutorial_landmarks(tutorials):
+        if match_current_frame is not None:
+            return {tutorial.title for tutorial in tutorials}
         return {mark for tutorial in tutorials for mark in (tutorial.title, tutorial.close, tutorial.next_page)
                 if mark is not None}
 
@@ -377,6 +384,11 @@ def run_route(
             if clock() >= tutorial_attempts[tutorial]:
                 return True, f"未能确认「{tutorial.title.target}」教学已关闭。"
             return True, None
+        if match_current_frame is not None:
+            controls = {tutorial.close}
+            if tutorial.next_page is not None and tutorial not in tutorial_page_turns:
+                controls.add(tutorial.next_page)
+            visible = visible | match_current_frame(controls)
         if tutorial.close in visible:
             target = tutorial.close
         elif tutorial in tutorial_page_turns:

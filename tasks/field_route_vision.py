@@ -152,9 +152,241 @@ def quest_marker_above_distance(image, text_center):
     return min(matches)[1] if matches else None
 
 
-def quest_reading(image, read_distance, *, nearest=False, primary=False, distance_labels=None, exit_marker=False):
+@dataclass(frozen=True)
+class GravityRamp:
+    near: tuple[float, float]
+    ahead: tuple[float, float]
+    glowing: bool
+    texture: bytes
+    guided: bool = False
+
+    def forward_offset(self):
+        # 一边出画时仍可沿当前方向走，接近路缘时才修正。
+        left = max(self.near[0], self.ahead[0]) + 55
+        right = min(self.near[1], self.ahead[1]) - 55
+        if left > right:
+            return sum(self.ahead) / 2 - 960
+        return min(right, max(left, 960)) - 960
+
+
+def _gravity_ramp_guide(image, near, ahead):
+    """在已分割的坡面内读取高处的主线箭头或脚边的金色提示。"""
+    width, height = image.size
+    for top, bottom, span, upper in ((72, 270, ahead, True), (710, 1000, near, False)):
+        left = max(390 if upper else 760, round(span[0]) - 16)
+        right = min(1530 if upper else 1160, round(span[1]) + 16)
+        if right - left < 25:
+            continue
+        patch = image.crop((round(left * width / 1920), round(top * height / 1080),
+                            round(right * width / 1920), round(bottom * height / 1080)))
+        patch = patch.resize((right - left, bottom - top)).convert("RGB")
+        hsv = cv2.cvtColor(np.asarray(patch), cv2.COLOR_RGB2HSV)
+        gold = cv2.inRange(hsv, (12, 75, 160), (40, 255, 255))
+        linked = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((4, 4), dtype=np.uint8))
+        _, _, stats, _ = cv2.connectedComponentsWithStats(linked, 8)
+        tips = []
+        markers = []
+        for x, y, w, h, count in stats[1:]:
+            if 7 <= w <= 15 and 5 <= h <= 13 and .32 <= count / (w * h) <= .81:
+                widths = np.count_nonzero(linked[y:y + h, x:x + w], axis=1)
+                shoulders = 2 * max(widths[2:-2])
+                narrow_top = shoulders >= sum(widths[:2]) + 5
+                narrow_bottom = shoulders >= sum(widths[-2:]) + 5
+                if narrow_top or (not upper and narrow_bottom):
+                    tips.append((x + w / 2, y + h / 2))
+            elif 22 <= w <= 42 and 22 <= h <= 42 and .24 <= count / (w * h) <= .72:
+                markers.append((x + w / 2, y + h / 2))
+        if upper and any(abs(x - tip_x) <= 12 and 16 <= y - tip_y <= 38
+                         for x, y in markers for tip_x, tip_y in tips):
+            return True
+        if not upper and len(tips) == 1:
+            return True
+    return False
+
+
+def gravity_ramp_path(image):
+    """从连续的近处和远处路面估计可通行方向。"""
+    width, height = image.size
+    patch = image.crop((round(.15625 * width), round(.09 * height),
+                        round(.84375 * width), round(.91 * height))).resize((264, 176)).convert("RGB")
+    rgb = np.asarray(patch, dtype=np.int16)
+    red, green, blue = rgb.transpose(2, 0, 1)
+    # 暗处的坡面发绿，蓝色玻璃墙发蓝。两侧玻璃不能填进可行走区域。
+    teal = (green >= 34) & (green - red >= 14) & (green - blue >= -5)
+    light = (green >= 108) & (blue >= 93) & (green - red >= 35) & (blue - red >= 24) & (green * 1.15 >= blue)
+    surface = cv2.morphologyEx(teal.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((7, 7), dtype=np.uint8))
+    _, components, regions, _ = cv2.connectedComponentsWithStats(surface, 8)
+
+    def span(mask, top, bottom):
+        rows = mask[top:bottom]
+        rows = rows[rows.sum(axis=1) >= 24]
+        if len(rows) < (bottom - top) * .70:
+            return None
+        left = np.median(rows.argmax(axis=1))
+        right = rows.shape[1] - 1 - np.median(rows[:, ::-1].argmax(axis=1))
+        return 300 + left * 5, 300 + right * 5
+
+    texture = cv2.resize(np.uint8(green), (22, 14), interpolation=cv2.INTER_AREA)
+    detail = texture[2:12, [*range(2, 9), *range(13, 20)]].tobytes()
+    paths = []
+    for label, (_, _, w, h, area) in enumerate(regions[1:], start=1):
+        if w < 42 or h < 115 or area < 4200:
+            continue
+        region = components == label
+        ahead, mid, near = span(region, 24, 64), span(region, 64, 107), span(region, 111, 156)
+        if ahead is None or mid is None or near is None:
+            continue
+        if min(near[1], mid[1]) - max(near[0], mid[0]) < 75 or min(mid[1], ahead[1]) - max(mid[0], ahead[0]) < 75:
+            continue
+        # 排除只在角色身上出现的局部高亮。
+        lights = np.count_nonzero(light & region, axis=0).reshape(12, 22).sum(axis=1)
+        glowing = np.count_nonzero(lights >= 18) >= 3
+        paths.append(GravityRamp(near, ahead, glowing, detail))
+    if len(paths) == 1:
+        path = paths[0]
+        if not path.glowing and _gravity_ramp_guide(image, path.near, path.ahead):
+            return GravityRamp(path.near, path.ahead, path.glowing, path.texture, guided=True)
+        return path
+    glowing_paths = [path for path in paths if path.glowing]
+    return glowing_paths[0] if len(glowing_paths) == 1 else None
+
+
+class GravityRampSteering:
+    MAX_MISSED_FRAMES = 5
+
+    def __init__(self):
+        self.previous = None
+        self.last_forward = None
+        self.active = False
+        self.missed = 0
+        self.turns = 0
+        self.stalls = 0
+        self.corrections = 0
+
+    def forget_frame(self):
+        self.previous = self.last_forward = None
+        # 截图中断后重新确认路面，保留已进入的坡道与纠偏次数。
+        self.missed = self.stalls = 0
+
+    def choose(self, path, side):
+        """返回是否由坡道接管以及当前可确认的走位。"""
+        previous, self.previous = self.previous, path
+        if path is None:
+            if self.active:
+                self.missed += 1
+                if self.missed <= self.MAX_MISSED_FRAMES:
+                    return True, None
+            self.forget_frame()
+            self.active = False
+            self.turns = self.corrections = 0
+            return False, None
+        self.missed = 0
+        guided = path.glowing or path.guided
+        if not (self.active or guided or (previous and (previous.glowing or previous.guided))):
+            return False, None
+        if previous is None or not self._aligned(previous, path):
+            return True, None
+        self.active = True
+        offset = path.forward_offset()
+        if abs(offset) > 26:
+            if self.turns >= 8:
+                return True, None
+            amount = round(min(110, max(28, abs(offset) * .35)))
+            return True, ("turn", amount if offset > 0 else -amount)
+        if self.stalls >= 1 and self._same_view(path):
+            if self.corrections >= 2:
+                return True, None
+            left, right = path.near
+            correction = side
+            if abs(left + right - 1920) > 80:
+                correction = "a" if 960 - left > right - 960 else "d"
+            elif self.corrections:
+                correction = "a" if side == "d" else "d"
+            return True, (correction, .32)
+        return True, ("w", .92)
+
+    @staticmethod
+    def _aligned(previous, path):
+        # 视角刚随重力翻转时，至少要再次看见同一条近处和远处通行带。
+        def overlap(before, after):
+            return min(before[1], after[1]) - max(before[0], after[0])
+
+        return (abs(path.forward_offset() - previous.forward_offset()) <= 115
+                and overlap(previous.near, path.near) >= 60
+                and overlap(previous.ahead, path.ahead) >= 60)
+
+    def _same_view(self, path):
+        if self.last_forward is None:
+            return False
+        drift = sum(abs(a - b) for a, b in zip(self.last_forward, path.texture)) / len(path.texture)
+        return drift < 4
+
+    def moved(self, operation, path):
+        # 坡道长度不固定。只限制连续原地转向和未能推进的绕行。
+        if operation == "w":
+            self.turns = 0
+            if self._same_view(path):
+                self.stalls += 1
+            else:
+                self.stalls = 0
+                if self.last_forward is not None:
+                    self.corrections = 0
+            self.last_forward = path.texture
+        else:
+            self.last_forward = None
+            self.stalls = 0
+            if operation == "turn":
+                self.turns += 1
+            elif operation in ("a", "d"):
+                self.turns = 0
+                self.corrections += 1
+
+
+def _exit_beacon(image):
+    """定位与任务距离叠在一起的橙色入口标记。"""
+    left, top, right, bottom = 304, 125, 1616, 845
+    width, height = image.size
+    patch = image.crop((round(left * width / 1920), round(top * height / 1080),
+                        round(right * width / 1920), round(bottom * height / 1080)))
+    rgb = np.asarray(patch.resize((right - left, bottom - top)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    orange = cv2.inRange(hsv, (4, 145, 186), (31, 255, 255))
+    linked = cv2.morphologyEx(orange, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(linked, 8)
+    targets = []
+    for x, y, w, h, _ in shapes[1:]:
+        if not (100 <= w <= 175 and 46 <= h <= 116 and 1.25 <= w / h <= 2.9):
+            continue
+        peak = y + int(np.argmax(np.count_nonzero(orange[y:y + h, x:x + w], axis=1)))
+        center = x + w // 2
+        if not (peak >= 69 and peak + 43 < orange.shape[0]):
+            continue
+        wings = orange[peak - 5:peak + 6, x:x + w]
+        side = w // 3
+        if min(np.count_nonzero(wings[:, :side]), np.count_nonzero(wings[:, -side:])) < .44 * 11 * side:
+            continue
+        # 两翼、亮色圆心、尖尾和正上方的小任务图标同时出现才接近。
+        core = rgb[peak - 14:peak + 17, center - 22:center + 22]
+        pale = np.all(core >= (227, 210, 170), axis=2)
+        crest = hsv[peak - 69:peak - 35, center - 21:center + 21]
+        gold = cv2.inRange(crest, (10, 45, 181), (43, 255, 255))
+        tail = orange[peak + 24:peak + 43, center - 15:center + 15]
+        if pale.mean() >= .18 and np.count_nonzero(gold) >= 105 and np.count_nonzero(tail) >= 85:
+            targets.append((left + center, top + peak - 45))
+    return targets[0] if len(targets) == 1 else None
+
+
+def quest_reading(image, read_distance, *, nearest=False, primary=False, distance_labels=None, exit_marker=False,
+                  ordinary_exit=False):
     """结合黄色标记和正下方的米数。只把真正的游戏距离当作移动进度。"""
     strict = _world_markers(image, primary=primary)
+    if ordinary_exit and primary and exit_marker:
+        edges = [point for _, point, pointer in strict if pointer]
+        if len(edges) == 1 and not any(305 <= point[0] <= 1605 for _, point, _ in strict):
+            # 边缘箭头只给方向，没有距离。中央也有候选时仍用距离区分两者。
+            return edges[0], None
+        if (beacon := _exit_beacon(image)) is not None:
+            return beacon, read_distance(beacon)
     checked = []
     confirmed = []
     pointers = []
@@ -2003,6 +2235,12 @@ class QuestSteering:
             self.search_direction = -1 if side == "a" else 1
         self.search_turns += 1
         return "turn", self.search_direction * amount
+
+    def turn_toward_exit(self, bearing, side):
+        """对已确认的大转角按小地图方位转向，共用入口的搜寻次数。"""
+        self.last_move = None
+        self.search_direction = 1 if bearing > 0 else -1
+        return self._scan(side, round(min(235, abs(bearing) * 2.15)))
 
     def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False):
         if world is None:

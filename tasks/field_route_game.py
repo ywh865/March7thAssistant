@@ -17,7 +17,8 @@ from tasks import game
 from tasks.field_chests import ChestCount, ChestFrame, is_tracking_teleport, parse_count, run_hunt
 from tasks.field_route_vision import (
     PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
-    SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate, downhill_jump_start,
+    GravityRampSteering, SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate,
+    downhill_jump_start, gravity_ramp_path,
     fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall,
     jump_landscape, jump_large_ghost, minimap_quest_reading, minimap_search_area, phone_reply_row, quest_reading,
     side_scroll_chest,
@@ -117,7 +118,9 @@ class WindowsRouteDriver:
         self._steer_probe = 0
         self.nearby_prompt = ()
         self.exit_marker_pending = None
+        self.exit_map_pending = None
         self.exit_gate_pending = None
+        self.gravity_steering = GravityRampSteering()
         self.search_area_steering = None
         self.search_area_pending = None
         self.terrace_return_steps = 0
@@ -289,6 +292,8 @@ class WindowsRouteDriver:
             self.capture_status = "游戏窗口不在前台"
             self.movie_pending = None
             self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
+            self.exit_map_pending = None
+            self.gravity_steering.forget_frame()
             return False
         try:
             with screenshot_retry_timeout(1):
@@ -298,6 +303,8 @@ class WindowsRouteDriver:
             log.debug(f"暂时无法读取跑图画面，等待重试：{error}")
             self.movie_pending = None
             self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
+            self.exit_map_pending = None
+            self.gravity_steering.forget_frame()
             return False
         self.capture_status = f"已获取 {self.frame[0].width}x{self.frame[0].height} 游戏画面"
         return True
@@ -305,6 +312,9 @@ class WindowsRouteDriver:
     def observe(self, landmarks):
         if not self._capture_route_frame():
             return set()
+        return self.match_current_frame(landmarks)
+
+    def match_current_frame(self, landmarks):
         return {landmark for landmark in landmarks if self._match(landmark)}
 
     def observe_checkpoints(self, groups, always, *, lookahead=()):
@@ -321,7 +331,7 @@ class WindowsRouteDriver:
             x, y, width, height = landmark.crop
             return (-counts[area(landmark)], width * height, y, x, repr(landmark.target))
 
-        visible = {mark for mark in always if self._match(mark)}
+        visible = self.match_current_frame(always)
         for batch in (groups, lookahead):
             for when, unless in batch:
                 if all(self._match(mark) for mark in sorted(when, key=priority)):
@@ -373,7 +383,9 @@ class WindowsRouteDriver:
                 self.scrolled_to.clear()
                 self.interaction_pending = None
                 self.exit_marker_pending = None
+                self.exit_map_pending = None
                 self.exit_gate_pending = None
+                self.gravity_steering = GravityRampSteering()
                 self.search_area_steering = None
                 self.search_area_pending = None
             return self._approach(action)
@@ -457,6 +469,7 @@ class WindowsRouteDriver:
             auto.ocr_result = previous
 
     def _approach(self, action):
+        started = time.monotonic()
         ordinary_exit = action.exit_marker and action.gate_level is None
         if (ordinary_exit or action.gate_level is not None) and self.spoken_to:
             self.action_status = "已发送入口交互，等待确认进入后的画面"
@@ -502,6 +515,20 @@ class WindowsRouteDriver:
             return False
         self.interaction_pending = None
         image = self.frame[0]
+        if action.gravity_ramp:
+            path = gravity_ramp_path(image)
+            tracking, command = self.gravity_steering.choose(path, action.key)
+            if tracking:
+                self.exit_marker_pending = self.exit_map_pending = None
+                if command is None:
+                    self.action_status = "等待确认重力坡道的连续路面和转场"
+                    return False
+                if not self._move_camera_or_character(*command):
+                    return False
+                self.gravity_steering.moved(command[0], path)
+                self.action_status = f"沿重力坡道走位，{command[0]} {command[1]}"
+                log.info(f"{self.action_status}，通行线偏移 {path.forward_offset():.0f}")
+                return True
         if action.exit_marker and action.gate_level is not None:
             gate = story_exit_gate(image)
             previous, self.exit_gate_pending = self.exit_gate_pending, gate
@@ -521,6 +548,7 @@ class WindowsRouteDriver:
                 return self._move_camera_or_character(operation, amount)
         map_reading = (minimap_quest_reading(image, jump_gate=action.jump_gate, exit_marker=action.exit_marker)
                        if action.map_guide else None)
+        previous_map, self.exit_map_pending = self.exit_map_pending, map_reading
         if action.search_area:
             search_area = minimap_search_area(image)
             if search_area is not None:
@@ -537,16 +565,20 @@ class WindowsRouteDriver:
                 return self._move_camera_or_character(operation, min(amount, .44) if operation == "w" else amount)
             return False
         if action.exit_marker or map_reading is None or abs(map_reading[0]) <= 46:
+            large_exit_bearing = (ordinary_exit and map_reading is not None and map_reading[1] >= 25
+                                  and abs(map_reading[0]) >= 55)
             world, distance = quest_reading(
                 image, self._read_marker_distance, nearest=action.nearest, primary=action.primary,
-                distance_labels=self._distance_labels if action.map_guide else None,
+                distance_labels=self._distance_labels if action.map_guide and not large_exit_bearing else None,
                 exit_marker=action.exit_marker,
+                ordinary_exit=ordinary_exit,
             )
         if action.exit_marker and world is not None and distance is None:
             previous, self.exit_marker_pending = self.exit_marker_pending, world
             if (previous is None or abs(previous[0] - world[0]) > 24 or abs(previous[1] - world[1]) > 24):
                 return False
-            self.exit_marker_pending = None
+            if not ordinary_exit:
+                self.exit_marker_pending = None
         else:
             self.exit_marker_pending = None
         if distance is not None and distance <= 4:
@@ -568,7 +600,17 @@ class WindowsRouteDriver:
         # 箭头与近处的任务标记重叠时，小地图方位可能在左右两侧跳变。
         use_exit_view = action.exit_marker and (world is not None or (map_reading is not None and map_reading[1] < 25))
         previous_direction = self.steering.search_direction
-        if map_reading is not None and distance is None and not use_exit_view:
+        if (ordinary_exit and distance is None and map_reading is not None and map_reading[1] >= 25
+                and abs(map_reading[0]) >= 55 and not self.steering.detour_path
+                and (world is None or (abs(world[0] - 960) >= 620
+                                       and (world[0] > 960) == (map_reading[0] > 0)))):
+            if (previous_map is None or abs(previous_map[1] - map_reading[1]) > 7
+                    or (previous_map[0] > 0) != (map_reading[0] > 0)
+                    or abs(previous_map[0] - map_reading[0]) > 38):
+                self.action_status = "等待再次确认入口方位"
+                return False
+            command = self.steering.turn_toward_exit(map_reading[0], action.key)
+        elif map_reading is not None and distance is None and not use_exit_view:
             command = self.steering.choose_from_map(map_reading, action.key, jump_gate=action.jump_gate)
         else:
             self.steering.map_turns = 0
@@ -595,7 +637,8 @@ class WindowsRouteDriver:
             point = f"{world[0]:.0f}, {world[1]:.0f}" if world else "暂不可见"
             if map_reading is not None:
                 point += f"，小地图方位 {map_reading[0]:.0f}°"
-            log.info(f"追踪目标（画面 {point}，游戏距离 {metric} 米），{operation} {amount}")
+            log.info(f"追踪目标（画面 {point}，游戏距离 {metric} 米），{operation} {amount}，"
+                     f"走位判断 {time.monotonic() - started:.2f} 秒")
         return self._move_camera_or_character(operation, amount)
 
     def _follow_search_area(self, reading, side):
