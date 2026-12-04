@@ -9,6 +9,7 @@ import sys
 import pytest
 import shiboken6
 from PySide6.QtCore import QDateTime, QObject, QPoint, QSize, Qt, QThread, QTimer
+from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon, QWidget
 from qfluentwidgets import Theme, qconfig, setTheme, setThemeColor
 from ruamel.yaml import YAML
@@ -160,6 +161,28 @@ def click(qtbot, widget):
     qtbot.mouseClick(widget, LEFT)
 
 
+def activate_for_keyboard(qtbot, window):
+    offscreen = QApplication.platformName() == "offscreen"
+    if window.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+        # Qt 只激活已显示的窗口。原生平台用透明窗口，测试时无需显示界面。
+        window.hide()
+        if not offscreen:
+            window.setWindowOpacity(0.0)
+        window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
+        window.setVisible(True)
+    if offscreen and not window.isActiveWindow() and window.windowHandle() == QApplication.focusWindow():
+        # 向导销毁后，离屏插件可能仍记录原句柄。先转移焦点，再让 Qt 更新活动控件窗口。
+        focus_window = QWindow()
+        focus_window.show()
+        try:
+            focus_window.requestActivate()
+            qtbot.waitUntil(focus_window.isActive)
+        finally:
+            focus_window.close()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+
+
 def test_keyboard_tasks_drafts_schedule_and_done(panel, qtbot):
     model, dialog = panel()
     window = dialog.parentWidget()
@@ -167,7 +190,7 @@ def test_keyboard_tasks_drafts_schedule_and_done(panel, qtbot):
     assert window.childAt(QPoint(40, 20)) is window.titleBar
     with qtbot.waitSignal(window.titleBar.clicked):
         click(qtbot, window.childAt(QPoint(40, 20)))
-    QApplication.setActiveWindow(window)
+    activate_for_keyboard(qtbot, window)
     dialog.setFocus()
     for key in [Qt.Key.Key_Tab] * 28 + [Qt.Key.Key_Backtab] * 12:
         qtbot.keyClick(QApplication.focusWidget() or dialog, key)
@@ -394,11 +417,8 @@ def test_full_window_from_disclaimer_to_saved_setup(qtbot, isolated_layout, tmp_
     dialog = window._setup_dialog
 
     def press_search_shortcut(target):
-        # 经过托盘还原及子控件删除后，离屏平台需要显式指定接收键盘的窗口。
-        QApplication.setActiveWindow(window)
+        activate_for_keyboard(qtbot, window)
         target.setFocus(Qt.FocusReason.OtherFocusReason)
-        QApplication.processEvents()
-        qtbot.waitUntil(window.isActiveWindow)
         with qtbot.waitSignal(window._searchShortcut.activated):
             qtbot.keyClick(target, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
 
