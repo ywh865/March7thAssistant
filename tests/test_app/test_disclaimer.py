@@ -7,9 +7,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.tools import disclaimer as disclaimer_module
+from module.setup.state import disclaimer_accepted, sponsor_resource_valid
 
 
-AUTO_UPDATE_KEY = "auto_update"
+DISCLAIMER_KEY = "disclaimer_accepted"
 
 
 @pytest.fixture
@@ -33,11 +34,11 @@ def marker_dir(root):
     return root / ("March7thAssistant" if sys.platform == "win32" else ".march7thassistant")
 
 
-def test_confirm_saves_config_and_marker(marker_root, ui):
+def test_confirm_saves_acceptance_without_changing_update_preferences(marker_root, ui):
     disclaimer_module.disclaimer(MagicMock())
 
-    ui.cfg.set_value.assert_called_once_with(AUTO_UPDATE_KEY, True)
-    assert (marker_dir(marker_root) / "disclaimer").exists()
+    ui.cfg.set_value.assert_called_once_with(DISCLAIMER_KEY, True)
+    assert not marker_dir(marker_root).exists()
     ui.info_bar.error.assert_not_called()
 
 
@@ -63,19 +64,15 @@ def test_dialog_failure_logs_and_exits(marker_root, ui):
     assert "Traceback" in ui.log.error.call_args.args[0]
 
 
-def test_marker_failure_keeps_running_and_tells_user(marker_root, ui):
-    marker_dir(marker_root).write_text("", encoding="utf-8")  # 同名文件占位，makedirs 必然失败
+def test_old_marker_path_does_not_prevent_saving_new_confirmation(marker_root, ui):
+    marker_dir(marker_root).write_text("", encoding="utf-8")
     window = MagicMock()
     owner = MagicMock(window=MagicMock(return_value=window))
 
     disclaimer_module.disclaimer(owner)
 
-    kwargs = ui.info_bar.error.call_args.kwargs
-    assert "FileExistsError" in kwargs["content"]
-    assert kwargs["duration"] == -1
-    assert kwargs["isClosable"] is True
-    assert kwargs["parent"] is window
-    assert "Traceback" in ui.log.error.call_args.args[0]
+    ui.cfg.set_value.assert_called_once_with(DISCLAIMER_KEY, True)
+    ui.info_bar.error.assert_not_called()
 
 
 def test_config_failure_keeps_running_and_tells_user(marker_root, ui):
@@ -94,10 +91,35 @@ def test_unused_config_saves_pending_with_confirmation_once(marker_root, ui, fai
     if fails:
         ui.cfg.set_values.side_effect = PermissionError("denied")
     disclaimer_module.disclaimer(MagicMock())
-    ui.cfg.set_values.assert_called_once_with({AUTO_UPDATE_KEY: True, "setup_wizard_pending": True})
+    ui.cfg.set_values.assert_called_once_with({DISCLAIMER_KEY: True, "setup_wizard_pending": True})
     ui.cfg.set_value.assert_not_called()
-    assert (marker_dir(marker_root) / "disclaimer").exists() != fails
+    assert not marker_dir(marker_root).exists()
     assert ui.info_bar.error.called == fails
+
+
+def test_existing_windows_confirmation_is_read_without_writing(marker_root, ui, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    values = {"auto_update": True, DISCLAIMER_KEY: None}
+    ui.cfg.get_value.side_effect = values.get
+    assert not disclaimer_accepted(ui.cfg)
+
+    folder = marker_dir(marker_root)
+    folder.mkdir()
+    (folder / "disclaimer").touch()
+    assert disclaimer_accepted(ui.cfg)
+    values.update({"auto_update": False, DISCLAIMER_KEY: True})
+    assert disclaimer_accepted(ui.cfg)
+    ui.cfg.set_value.assert_not_called()
+
+
+def test_sponsor_resource_validation_uses_install_directory(tmp_path):
+    root = Path(__file__).parents[2]
+    assert sponsor_resource_valid(root)
+    assert not sponsor_resource_valid(tmp_path)
+    sponsor = tmp_path / "assets/app/images/sponsor.jpg"
+    sponsor.parent.mkdir(parents=True)
+    sponsor.write_bytes(b"invalid resource")
+    assert not sponsor_resource_valid(tmp_path)
 
 
 def test_disclaimer_runs_before_background_threads():

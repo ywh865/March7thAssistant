@@ -446,7 +446,7 @@ def test_joined_rotation_uses_two_isolated_plans_and_notices(setup, monkeypatch,
     Config.__init__(
         cfg, "assets/config/version.txt", "assets/config/config.example.yaml", str(tmp_path / "config.yaml")
     )
-    cfg.set_values({"control_backend": "local", "auto_update": True, "notify_merge": True})
+    cfg.set_values({"control_backend": "local", "disclaimer_accepted": True, "notify_merge": True})
     store.update(B, plan="independent")
     store.modify(B, "plan.yaml", lambda d: d.update(universe_count=17))
     monkeypatch.setattr(runtime, "server_for_path", lambda _: "cn")
@@ -508,7 +508,7 @@ def test_cli_stops_before_game_imports(tmp_path, selector, task, enabled, expect
     root = tmp_path / "profile"
     write_yaml(
         root / "config.yaml",
-        {"auto_set_game_path_enable": False, "auto_update": True, "control_backend": "local"},
+        {"auto_set_game_path_enable": False, "disclaimer_accepted": True, "control_backend": "local"},
     )
     write_yaml(
         root / "accounts" / "accounts.yaml",

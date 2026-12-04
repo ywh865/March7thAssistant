@@ -270,7 +270,6 @@ if args.after_finish:
 
 
 import atexit
-import base64
 import time
 
 # ADB 自检通过设备端服务执行，无需 Windows 管理员权限。
@@ -512,7 +511,13 @@ def ensure_exclusive_run():
 
 
 def first_run():
-    if not is_docker_started() and not cfg.get_value(base64.b64decode("YXV0b191cGRhdGU=").decode("utf-8")):
+    from module.setup.state import disclaimer_accepted, sponsor_resource_valid
+    from utils.paths import layout
+
+    if sys.platform == "win32" and not sponsor_resource_valid(layout().install):
+        log.error("赞助图片缺失或校验失败。请使用完整程序包修复安装后重试。")
+        sys.exit(EXIT_FAILED)
+    if not is_docker_started() and not disclaimer_accepted(cfg):
         log.error("首次使用请先打开图形界面 March7th Launcher，阅读并确认免责声明")
         pause_always()
         sys.exit(EXIT_FIRST_RUN_REQUIRED)
@@ -531,7 +536,8 @@ def _game_connection(task_id):
                 try:
                     yield
                 finally:
-                    controller.close()
+                    # 出错或被停止时也要关闭云·星穹铁道；官服只结束设备端会话。
+                    controller.finish_run()
         else:
             if "adb_status_endpoint" in run_session.record:
                 run_session.record.pop("adb_status_endpoint")
@@ -822,14 +828,11 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
         from pathlib import Path
 
         from tools.kitchen_entry import enter_kitchen
-        from tools.kitchen_flow import fast_input, run_flow
+        from tools.kitchen_flow import fast_input, game_screen_ready, run_flow
         from utils.paths import logs_dir
 
-        if backend == "cloud":
-            publish_progress(phase="launch")
-            task_power_request.acquire(log)
-            if not game.connect_to_running_cloud_game():
-                raise GameStartupUnavailable("连续无法连接正在运行的云游戏，请先进入云游戏后重新运行欢闹厨房")
+        publish_progress(phase="launch")
+        game.start(screen_ready=game_screen_ready, preserve_cloud_session=True)
         publish_progress(phase="execute")
         sample_dir = Path(os.environ.get("M7A_KITCHEN_SAMPLE_DIR", Path(logs_dir()) / "kitchen"))
         # 进度经日志模块输出，图形界面才能显示时间和级别；只打印纯文本时两列都是空的。

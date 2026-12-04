@@ -3224,7 +3224,6 @@ msgid "复制一段提示词发给 DeepSeek Harness、Codex、Claude Code 等 AI
 msgstr ""
 
 #: app/content/settings/about.py
-#, python-brace-format
 msgid "复制一段提示词发给 DeepSeek Harness、Codex、Claude Code 等 AI 助手，让它学会操作{name}"
 msgstr ""
 
@@ -10131,7 +10130,13 @@ msgid "账号 UID：{uid}"
 msgstr ""
 
 #: app/content/gacha_dialogs.py:36
-msgid "账号 UID：{uid}\n现有记录：{existing} 条\n文件记录：{incoming} 条\n新增记录：{added} 条\n重复记录：{duplicates} 条\n导入后：{total} 条"
+msgid ""
+"账号 UID：{uid}\n"
+"现有记录：{existing} 条\n"
+"文件记录：{incoming} 条\n"
+"新增记录：{added} 条\n"
+"重复记录：{duplicates} 条\n"
+"导入后：{total} 条"
 msgstr ""
 
 #: app/content/gacha_update.py:71
@@ -12706,7 +12711,8 @@ msgstr ""
 msgid "按界面位置查找每个页面和设置的说明。"
 msgstr ""
 
-#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+#: module/search/setting_text.py:190
+#: tasks/weekly/currency_wars_strategy.py:152
 msgid "那刻夏（A820）"
 msgstr ""
 
@@ -12947,7 +12953,7 @@ msgid "还没领完"
 msgstr ""
 
 #: module/special_catalog.py:53
-msgid "1 号位放远程普攻角色"
+msgid "推荐1号位放少女体型远程普攻角色"
 msgstr ""
 
 #: app/content/special_model.py:17
@@ -13158,39 +13164,199 @@ msgstr ""
 msgid "请先关闭工具箱里的自动对话。"
 msgstr ""
 
-#: app/toolbox/field_ai.py:12
-msgid "寻宝 AI 辅助"
+#: module/game/adb.py:397
+msgid "Android 设备未安装 {game}"
+msgstr ""
+
+#: module/game/adb.py:399
+msgid "启动云·星穹铁道 App 需要新版设备端服务，请更新 adb_service_jar"
+msgstr ""
+
+#: module/game/adb_cloud.py:93
+msgid "云 App 页面持续未响应，已停止本次启动，请检查设备上的云游戏提示"
+msgstr ""
+
+#: module/game/adb_cloud.py:139
+msgid "云 App 需要登录或安全验证，本次任务已中断，请先在设备上完成登录"
+msgstr ""
+
+#: module/game/adb_cloud.py:146
+msgid "云 App 要求使用星云币时长，当前未允许付费时长，本次任务已中断"
+msgstr ""
+
+#: module/game/adb_cloud.py:152
+msgid "云 App 可用时长不足，本次任务已中断，请在云·星穹铁道 App 中检查剩余时长"
+msgstr ""
+
+#: module/game/adb_cloud.py:188
+msgid "cloud_game_max_queue_time 必须是有限的非负分钟数"
+msgstr ""
+
+#: module/game/adb_cloud.py:225
+msgid "暂时无法确认云 App 的免费时长，本次启动已中断，请检查云游戏大厅"
+msgstr ""
+
+#: module/game/adb_cloud.py:229
+msgid "云 App 的免费时长已用完；允许使用星云币时长时，请设置 cloud_game_use_paid_time: true"
+msgstr ""
+
+#: module/game/adb_cloud.py:231
+msgid "云 App 的免费时长和星云币时长均已用完，本次任务已中断"
+msgstr ""
+
+#: module/game/adb_cloud.py:238
+msgid "云 App 排队超时，本次任务已中断，已保留当前排队现场"
+msgstr ""
+
+#: module/game/adb_cloud.py:239
+msgid "云 App 启动超时，本次任务已中断，请在设备上检查登录、网络或云游戏提示"
+msgstr ""
+
+#: module/game/adb_transport.py:86
+msgid "adb_game_client 必须为 cn（国服原生 App）或 cloud（国服云·星穹铁道 App）"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:461
+msgid "选设备上安装的那一个。云·星穹铁道不用下载游戏，但可能要排队，会用掉云游戏时长"
+msgstr ""
+
+#: app/card/adb_setting_cards.py:464
+msgid "{name}（暂不支持）"
+msgstr ""
+
+#: app/content/settings/run_mode.py:155
+msgid "允许使用移动数据"
+msgstr ""
+
+#: app/content/settings/run_mode.py:156
+msgid "设备没连 Wi-Fi 时，云·星穹铁道会提示正在用流量。关闭时小助手会停止本次任务，打开后继续用流量玩"
+msgstr ""
+
+#: app/setup/steps.py:407
+msgid "请先在设备上安装上面选的游戏，并手动登录一次"
+msgstr ""
+
+#: app/tools/adb_service.py:254
+msgid "在设备上安装{game}，并先手动登录一次账号。"
+msgstr ""
+
+#: app/tools/adb_service.py:285
+msgid "请在“游戏客户端”里重新选择设备上安装的游戏。"
+msgstr ""
+
+#: app/tools/adb_service.py:286
+msgid "云·星穹铁道的可用时长不够了。等有新的免费时长后再运行；有星云币时长又想用的话，在本页“云·星穹铁道”里打开“使用付费时长”。"
+msgstr ""
+
+#: app/tools/adb_service.py:288
+msgid "云·星穹铁道要求用星云币时长才能进入游戏。确定要用的话，在本页“云·星穹铁道”里打开“使用付费时长”。"
+msgstr ""
+
+#: app/tools/adb_service.py:290
+msgid "在设备上打开云·星穹铁道，确认大厅能正常显示免费时长，然后重新运行。"
+msgstr ""
+
+#: app/tools/adb_service.py:291
+msgid "排队超过了“最大排队等待时间”。可以错开高峰再运行，或在本页“云·星穹铁道”里调大这个时间。"
+msgstr ""
+
+#: app/tools/adb_service.py:292
+msgid "在本页“云·星穹铁道”里重新设置“最大排队等待时间”。"
+msgstr ""
+
+#: app/tools/adb_service.py:293
+msgid "在设备上打开云·星穹铁道，看看是否需要登录、网络是否正常、有没有弹窗挡住，然后重新运行。"
+msgstr ""
+
+#: app/tools/adb_service.py:294
+msgid "云·星穹铁道的页面一直没有响应点按。在设备上打开它，关掉弹窗后重新运行。"
+msgstr ""
+
+#: app/tools/adb_service.py:295
+msgid "让设备连上 Wi-Fi 后重新运行。确定要用流量的话，在本页“云·星穹铁道”里打开“允许使用移动数据”。"
+msgstr ""
+
+#: app/tools/adb_service.py:445
+msgid "已安装{game}"
+msgstr ""
+
+#: app/tools/adb_service.py:448
+msgid "设备上装的是{game}，可以在上方“游戏客户端”里改选。"
+msgstr ""
+
+#: app/tools/adb_service.py:450
+msgid "设备上没有安装{game}"
+msgstr ""
+
+#: module/game/adb_cloud.py:191
+msgid "云 App 提示正在使用移动数据，当前设置不允许用流量玩云游戏，本次任务已中断。连上 Wi-Fi 后重试，或在设置里打开「允许使用移动数据」"
+msgstr ""
+
+#: module/game/adb_cloud.py:261
+msgid "云 App 的免费时长已用完。要用星云币时长继续，请在设置里打开「使用付费时长」"
+msgstr ""
+
+#: module/game/adb_cloud.py:270
+msgid "云 App 排队超时，本次任务已中断"
+msgstr ""
+
+#: module/search/setting_text.py:195
+msgid "B 服"
+msgstr ""
+
+#: module/game_clients.py:42
+msgid "《云·星穹铁道》"
+msgstr ""
+
+#: module/game_clients.py:46
+msgid "《崩坏：星穹铁道》B 服"
+msgstr ""
+
+#: module/game_clients.py:47
+msgid "《崩坏：星穹铁道》国际服"
+msgstr ""
+
+#: module/game_clients.py:40
+msgid "《崩坏：星穹铁道》官服"
+msgstr ""
+
+#: module/search/setting_text.py:195
+msgid "官服"
 msgstr ""
 
 #: app/toolbox/field_ai.py:13
+msgid "寻宝 AI 辅助"
+msgstr ""
+
+#: app/toolbox/field_ai.py:14
 msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
 msgstr ""
 
-#: app/toolbox/field_ai.py:16
+#: app/toolbox/field_ai.py:19
 msgid "卡住时向云端 AI 请求路线建议"
 msgstr ""
 
-#: app/toolbox/field_ai.py:18
+#: app/toolbox/field_ai.py:21
 msgid "允许复核追踪标记后短距离移动一次"
 msgstr ""
 
-#: app/toolbox/field_ai.py:27
+#: app/toolbox/field_ai.py:30
 msgid "留空沿用此服务已保存的密钥"
 msgstr ""
 
-#: app/toolbox/field_ai.py:28
+#: app/toolbox/field_ai.py:31
 msgid "兼容 Chat Completions 的 HTTPS 接口"
 msgstr ""
 
-#: app/toolbox/field_ai.py:29
+#: app/toolbox/field_ai.py:32
 msgid "支持图片输入的模型名"
 msgstr ""
 
-#: app/toolbox/field_ai.py:29
+#: app/toolbox/field_ai.py:32
 msgid "API 密钥"
 msgstr ""
 
-#: app/toolbox/field_ai.py:54
+#: app/toolbox/field_ai.py:58
 msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
 msgstr ""
 
@@ -13378,50 +13544,54 @@ msgstr ""
 msgid "已确认关卡战利品奖励"
 msgstr ""
 
-#: module/overview/run_data.py:232
+#: module/overview/run_data.py:234
+msgid "地图战利品 · {count}"
+msgstr ""
+
+#: module/overview/run_data.py:245
 msgid "正在请云端 AI 分析卡关画面"
 msgstr ""
 
-#: module/overview/run_data.py:233
+#: module/overview/run_data.py:246
 msgid "AI 路线建议"
 msgstr ""
 
-#: module/overview/run_data.py:234
+#: module/overview/run_data.py:247
 msgid "正在复核 AI 建议的移动"
 msgstr ""
 
-#: module/overview/run_data.py:235
+#: module/overview/run_data.py:248
 msgid "已确认移动有效，继续寻宝"
 msgstr ""
 
-#: module/overview/run_data.py:236
+#: module/overview/run_data.py:249
 msgid "移动未确认有效，请查看 AI 路线建议"
 msgstr ""
 
-#: module/overview/run_data.py:237
+#: module/overview/run_data.py:250
 msgid "云端 AI 响应超时"
 msgstr ""
 
-#: module/overview/run_data.py:238
+#: module/overview/run_data.py:251
 msgid "请核对寻宝 AI 的接口、模型和密钥"
 msgstr ""
 
-#: module/overview/run_data.py:239
+#: module/overview/run_data.py:252
 msgid "当前游戏画面无法提交给云端 AI"
 msgstr ""
 
-#: module/overview/run_data.py:240
+#: module/overview/run_data.py:253
 msgid "云端 AI 返回了无法读取的路线"
 msgstr ""
 
-#: module/overview/run_data.py:241
+#: module/overview/run_data.py:254
 msgid "无法连接云端 AI"
 msgstr ""
 
-#: module/overview/run_data.py:244
+#: module/overview/run_data.py:257
 msgid "云端 AI 请求失败（{code}）"
 msgstr ""
 
-#: module/overview/run_data.py:254
-msgid "地图战利品 · {count}"
+#: app.py:297
+msgid "赞助图片缺失或校验失败。请使用完整程序包修复安装后重试。"
 msgstr ""

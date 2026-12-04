@@ -1,5 +1,6 @@
 """PC 本地游戏的主线观影和宝箱路线执行入口。"""
 
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 import random
@@ -9,6 +10,7 @@ import win32gui
 
 from module.automation import auto
 from module.automation.automation import screenshot_retry_timeout
+from module.automation.screenshot import Screenshot
 from module.config import cfg
 from module.field_route_ai import CONFIG_KEY, ask_vision, endpoint_url, unprotect_key
 from module.logger import log
@@ -26,14 +28,30 @@ from tasks.field_scapegoat import read_scapegoat, run_scapegoat
 from tasks.field_tablet import Tablet, read_tablet, run_tablet
 from tasks.field_ticker import read_ticker, run_ticker
 from tasks.field_route_vision import (
-    PLAY_X, SPEED_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
-    SideScrollSteering, distance_label, downhill_jump_gate, downhill_jump_start, fraction_label, jump_ghost_wall,
-    jump_landscape, jump_large_ghost, quest_reading, side_scroll_chest, side_scroll_door, treasure_tool_box, world_jump_gate,
+    PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
+    SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate, downhill_jump_start,
+    fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall,
+    jump_landscape, jump_large_ghost, minimap_quest_reading, minimap_search_area, phone_reply_row, quest_reading,
+    side_scroll_chest,
+    side_scroll_door, story_exit_gate, story_jump_gate, terrace_air_wall, terrace_arc_base, terrace_arc_surface,
+    terrace_deck_marker,
+    terrace_deck_pickup,
+    terrace_exit_wall, terrace_jump_base, terrace_jump_wall, terrace_orb_lift, terrace_orb_platform, terrace_orb_wall,
+    terrace_portal, terrace_return_console, terrace_return_exit, terrace_return_takeoff, terrace_return_track,
+    terrace_roof_channel, terrace_roof_pipe,
+    terrace_spring_course,
+    terrace_shaft_bounce_peak, terrace_shaft_crown, terrace_shaft_entry, terrace_shaft_fork, terrace_shaft_ice,
+    terrace_shaft_platform, terrace_shaft_portal,
+    terrace_spring_wall, terrace_upgrade_gate,
+    terrace_upgrade_portal, terrace_window_order, TERRACE_WINDOW_BOTTOM, TERRACE_WINDOW_TOP_LEFT, treasure_tool_box,
+    world_jump_gate,
 )
-from tasks.field_routes import Action, Landmark, load_route, run_route, select_puzzle_route
+from tasks.field_routes import (
+    Action, FIELD_REPORT_PHONE_SCENE, Landmark, TERRACE_RETURN_SCENE, load_route, run_route, select_puzzle_route,
+)
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.game_key_templates import key_prompt_path
-from utils.paths import data_dir
+from utils.paths import data_dir, error_screenshots_dir
 from utils.pause import pause_ctl
 
 
@@ -43,14 +61,19 @@ CONTINUE = Landmark("image", Img.CONTINUE, Crop.DIALOG_CONTINUE, threshold=Thres
 HIDE = Landmark("image", Img.HIDE, (0.929, 0.036, 0.038, 0.039), threshold=Threshold.HIDE_MATCH)
 DIALOG_LOG = Landmark("image", Img.START[0], (0.025, 0.026, 0.093, 0.058), threshold=Threshold.START_MATCH)
 OPTIONS = tuple(Landmark("image", image, (0.663, 0.405, 0.094, 0.406),
-                         threshold=Threshold.DIALOG_OPTION_MATCH) for image in (Img.SELECT, Img.EXIT))
+                         threshold=Threshold.DIALOG_OPTION_MATCH) for image in (Img.SELECT, Img.MESSAGE, Img.EXIT))
 MEETING_CHOICE = Landmark("text", ("你说什么", "我可不是领航员"), (0.681, 0.54, 0.255, 0.20), include=True)
 MEETING_SUBTITLE = Landmark("text", "维持车上秩序", (0.15, 0.79, 0.70, 0.056), include=True)
 AUTO_BATTLE_OFF = Landmark("image", Img.NOT_AUTO, Crop.NOT_AUTO, threshold=Threshold.NOT_AUTO_MATCH)
 PHONE_CLOSE = Landmark("image", Img.CLOSE_PHONE, Crop.CLOSE_PHONE, threshold=Threshold.CLOSE_PHONE_MATCH)
 PHONE_FINISHED = Landmark("text", "对话结束", (.682, .762, .133, .071))
+PHONE_THREAD = Landmark("text", "星穹列车一家人", (.588, .197, .194, .056))
+FIELD_REPORT_LINK = Landmark("text", "倒悬餐厅的位置", (.665, .52, .245, .31), include=True)
+FIELD_REPORT_TAIL = Landmark("text", "赶来和我会面", (.662, .55, .24, .282), include=True)
 CHOICE_DELAY = 1.3
 PROMPT_CROP = (.57, .49, .26, .25)
+GATE_PROMPT_CROP = (.565, .438, .30, .31)
+DISTANCE_LABEL_CROP = (.151, .10, .698, .765)
 INTERACT_KEY = Landmark("prompt", "interact", (.514, .438, .145, .265), threshold=.89)
 WORLD_NAME = (.025, .008, .20, .042)
 STORY_HUD = Landmark("text", "剧情", (.923, .305, .035, .042))
@@ -95,8 +118,16 @@ JUMP_GATE_PROMPTS = ("二次元JUMP", "二次元 JUMP", "进入二次元")
 JUMP_TITLE = Landmark("text", "次元JUMP", (.029, .004, .156, .045), include=True)
 JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
 JUMP_ARROW_BUTTON = Landmark("text", "射箭", (.757, .818, .080, .075))
+TERRACE_DASH_BUTTON = Landmark("text", "冲刺", (.759, .821, .086, .065))
 JUMP_HUD = frozenset((JUMP_TITLE, JUMP_BUTTON, JUMP_ARROW_BUTTON))
 JUMP_EXIT_PROMPTS = ("离开二次元", "退出二次元", "返回三次元", "离开", "出去")
+TERRACE_PORTAL_PROMPTS = ("传送",)
+TERRACE_RETURN_CONSOLE_PROMPT = ("进入视窗操作",)
+TERRACE_RETURN_TREASURE_PROMPT = ("普通战利品", "普通的战利品")
+TERRACE_RETURN_EXIT_PROMPT = JUMP_EXIT_PROMPTS + TERRACE_PORTAL_PROMPTS
+TERRACE_RETURN_OBJECTIVE = Landmark("text", "离开酒店露台", (.028, .132, .15, .044), include=True)
+TERRACE_WINDOW_INSTRUCTION = Landmark("text", "拖拽窗体以交换视窗", (.34, .86, .33, .061), include=True)
+TERRACE_WINDOW_BACK = Landmark("text", "返回", (.879, .887, .084, .045))
 JUMP_PHONE_EXIT = Landmark("text", "离开二次元", (.06, .876, .078, .049))
 JUMP_PHONE_LEVEL = Landmark("text", "开拓等级", (.665, .207, .107, .066), include=True)
 JUMP_PHONE = frozenset((JUMP_PHONE_EXIT, JUMP_PHONE_LEVEL))
@@ -114,6 +145,8 @@ class WindowsRouteDriver:
         self.movie_acted = set()
         self.movie_present = None
         self.movie_observation = None
+        self.field_report_scrolls = 0
+        self.field_report_active = False
         self.battle_toggled = False
         self.capture_status = "尚未获取画面"
         self.steering = None
@@ -121,8 +154,92 @@ class WindowsRouteDriver:
         self.action_status = ""
         self._steer_probe = 0
         self.nearby_prompt = ()
+        self.exit_marker_pending = None
+        self.exit_gate_pending = None
+        self.search_area_steering = None
+        self.search_area_pending = None
+        self.terrace_return_steps = 0
+        self.terrace_return_prompt = ()
+        self.terrace_return_pending_prompt = None
+        self.terrace_return_sent = set()
+        self.terrace_return_window_pending = None
+        self.terrace_return_window_dragged = False
+        self.terrace_return_window_saved = False
+        self.terrace_return_takeoff_pending = None
+        self.terrace_return_distance_before_walk = None
+        self.terrace_return_aligns = 0
+        self.terrace_return_launches = 0
+        self.terrace_return_exit_pending = None
+        self.terrace_return_exit_pipe = None
+        self.terrace_return_exit_last_distance = None
+        self.terrace_return_exit_walks = 0
         self.spoken_to = set()
+        self.scrolled_to = set()
         self.interaction_pending = None
+        self.terrace_walks = 0
+        self.terrace_dashes = 0
+        self.terrace_dash_wall = None
+        self.terrace_base = None
+        self.terrace_leaps = 0
+        self.terrace_spring_actions = 0
+        self.terrace_spring_attempt = None
+        self.terrace_spring_started = False
+        self.terrace_spring_dashes = 0
+        self.terrace_wall_jumps = 0
+        self.terrace_roof_dashes = 0
+        self.terrace_arc_attempts = 0
+        self.terrace_arc_steps = 0
+        self.terrace_exit_approaches = 0
+        self.terrace_exit_edge = None
+        self.terrace_exit_jumps = 0
+        self.terrace_orb_moves = 0
+        self.terrace_orb_last = None
+        self.terrace_orb_wall_pending = None
+        self.terrace_orb_wall_attempt = None
+        self.terrace_orb_wall_dashes = 0
+        self.terrace_lift_walks = 0
+        self.terrace_lift_launches = 0
+        self.terrace_portal_pending = None
+        self.terrace_portal_stalls = None
+        self.terrace_portal_walks = 0
+        self.terrace_portal_interacted = False
+        self.terrace_deck_pending = None
+        self.terrace_deck_last = None
+        self.terrace_deck_moves = 0
+        self.terrace_pickup_pending = None
+        self.terrace_pickup_last = None
+        self.terrace_pickup_walks = 0
+        self.terrace_pickup_jumps = 0
+        self.terrace_upgrade_pending = None
+        self.terrace_upgrade_aligns = 0
+        self.terrace_upgrade_dashes = 0
+        self.terrace_upgrade_portal_pending = None
+        self.terrace_upgrade_portal_interacted = False
+        self.terrace_shaft_pending = None
+        self.terrace_shaft_aligns = 0
+        self.terrace_shaft_launches = 0
+        self.terrace_shaft_platform_pending = None
+        self.terrace_shaft_platform_aligns = 0
+        self.terrace_shaft_platform_launches = 0
+        self.terrace_shaft_boost_aligns = 0
+        self.terrace_shaft_boost_launches = 0
+        self.terrace_shaft_fork_pending = None
+        self.terrace_shaft_fork_launches = 0
+        self.terrace_shaft_crown_pending = None
+        self.terrace_shaft_crown_launches = set()
+        self.terrace_shaft_ice_pending = None
+        self.terrace_shaft_ice_aligns = 0
+        self.terrace_shaft_ice_launches = 0
+        self.terrace_shaft_portal_pending = None
+        self.terrace_shaft_portal_interacted = False
+        self.terrace_roof_pipe_pending = None
+        self.terrace_roof_pipe_attempt = None
+        self.terrace_roof_pipe_moves = 0
+        self.terrace_roof_exit_attempts = 0
+        self.terrace_roof_exit_retry_at = 0.0
+        self.terrace_bounce_approaches = 0
+        self.terrace_spring_returns = 0
+        self.terrace_return_probe = None
 
     def _has_focus(self):
         handle = self.controller.get_window_handle()
@@ -146,10 +263,29 @@ class WindowsRouteDriver:
         finally:
             auto.screenshot, auto.screenshot_pos, auto.screenshot_scale_factor = original
 
+    def _labels(self, crop, minimum=.73):
+        previous = auto.ocr_result
+        try:
+            with self._crop(crop):
+                auto.perform_ocr()
+                return [text.strip() for _, (text, confidence) in auto.ocr_result
+                        if confidence >= minimum and text.strip()]
+        finally:
+            auto.ocr_result = previous
+
     def _match(self, landmark):
         if landmark not in self.matches:
             if self.frame is None:
                 return None
+            if landmark == TERRACE_RETURN_SCENE:
+                in_course = all(self._match(mark) for mark in (JUMP_TITLE, TERRACE_RETURN_OBJECTIVE, JUMP_BUTTON))
+                self.matches[landmark] = (self._relative_box(0, 0, 1, 1)
+                                          if in_course or self._terrace_return_board() else None)
+                return self.matches[landmark]
+            if landmark == FIELD_REPORT_PHONE_SCENE:
+                message = self._match(FIELD_REPORT_LINK) or self._match(FIELD_REPORT_TAIL)
+                self.matches[landmark] = message if message and self._match(PHONE_CLOSE) else None
+                return self.matches[landmark]
             width, height = self.frame[0].size
             if landmark.crop[2] * width < 2 or landmark.crop[3] * height < 2:
                 return None
@@ -183,14 +319,15 @@ class WindowsRouteDriver:
             self.matches[landmark] = match
         return self.matches[landmark]
 
-    def observe(self, landmarks):
+    def _capture_route_frame(self):
         self.frame = None
         self.matches.clear()
         self.ocr_by_crop.clear()
         if not self._has_focus():
             self.capture_status = "游戏窗口不在前台"
             self.movie_pending = None
-            return set()
+            self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
+            return False
         try:
             with screenshot_retry_timeout(1):
                 self.frame = auto.take_screenshot()
@@ -198,9 +335,39 @@ class WindowsRouteDriver:
             self.capture_status = "暂时无法读取游戏画面"
             log.debug(f"暂时无法读取跑图画面，等待重试：{error}")
             self.movie_pending = None
-            return set()
+            self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
+            return False
         self.capture_status = f"已获取 {self.frame[0].width}x{self.frame[0].height} 游戏画面"
+        return True
+
+    def observe(self, landmarks):
+        if not self._capture_route_frame():
+            return set()
         return {landmark for landmark in landmarks if self._match(landmark)}
+
+    def observe_checkpoints(self, groups, always, *, lookahead=()):
+        """在同一帧核对当前检查点。只有未命中时才查后续检查点。"""
+        if not self._capture_route_frame():
+            return set()
+
+        def area(landmark):
+            return landmark.kind, landmark.crop
+
+        counts = Counter(region for when, _ in (*groups, *lookahead) for region in {area(mark) for mark in when})
+
+        def priority(landmark):
+            x, y, width, height = landmark.crop
+            return (-counts[area(landmark)], width * height, y, x, repr(landmark.target))
+
+        visible = {mark for mark in always if self._match(mark)}
+        for batch in (groups, lookahead):
+            for when, unless in batch:
+                if all(self._match(mark) for mark in sorted(when, key=priority)):
+                    visible.update(when)
+                    visible.update(mark for mark in unless if self._match(mark))
+            if any(when <= visible and not unless.intersection(visible) for when, unless in batch):
+                break
+        return visible
 
     def diagnostic(self):
         matched = sorted({"/".join(landmark.target) if isinstance(landmark.target, tuple) else landmark.target
@@ -241,6 +408,8 @@ class WindowsRouteDriver:
             return auto.press_key(key, action.seconds) is not False
         if action.kind == "back":
             return auto.press_key("esc", action.seconds) is not False
+        if action.kind == "jump":
+            return self._terrace_leave() if action.key == "terrace-return" else self._terrace_jump()
         if not (self._match(FIELD) or self._match(TRACKED)) or not self._has_focus():
             self.action_status = "未确认大世界操作界面"
             return False
@@ -249,7 +418,12 @@ class WindowsRouteDriver:
                 self.steering = QuestSteering()
                 self.steer_action = action
                 self.spoken_to.clear()
+                self.scrolled_to.clear()
                 self.interaction_pending = None
+                self.exit_marker_pending = None
+                self.exit_gate_pending = None
+                self.search_area_steering = None
+                self.search_area_pending = None
             return self._approach(action)
         self.steering = None
         self.steer_action = None
@@ -280,26 +454,76 @@ class WindowsRouteDriver:
             auto.ocr_result = previous
         return values.pop() if len(values) == 1 else None
 
+    def _distance_labels(self):
+        previous = auto.ocr_result
+        try:
+            with self._crop(DISTANCE_LABEL_CROP):
+                auto.perform_ocr()
+                labels = auto.ocr_result
+        finally:
+            auto.ocr_result = previous
+        width, height = self.frame[0].size
+        left = int(width * DISTANCE_LABEL_CROP[0])
+        top = int(height * DISTANCE_LABEL_CROP[1])
+        for box, (text, confidence) in labels:
+            if confidence >= .72 and (meters := distance_label(text)) is not None:
+                x = (box[0][0] + box[2][0]) / 2
+                y = (box[0][1] + box[2][1]) / 2
+                yield ((left + x) * 1920 / width, (top + y) * 1080 / height), meters
+
     def _nearby_interaction(self, names, *, exact=False):
         if not names or not (key_box := self._match(INTERACT_KEY)):
             return None
-        (key_left, key_top), (key_right, key_bottom) = key_box
-        key_y = (key_top + key_bottom) / 2
         crop = (.565, .44, .235, .265)
         for name in names:
             label = self._match(Landmark("text", name, crop, include=not exact))
-            if label:
-                (left, top), (_, bottom) = label
-                if key_left < left < key_right + 145 and abs((top + bottom) / 2 - key_y) <= 18:
-                    return name
+            if label and interaction_row(key_box, label) == 0:
+                return name
         return None
 
+    def _adjacent_interaction(self, names):
+        if not names or not (key_box := self._match(INTERACT_KEY)):
+            return None
+        for name in names:
+            label = self._match(Landmark("text", name, PROMPT_CROP))
+            if label and (direction := interaction_row(key_box, label)) in (-1, 1):
+                return name, direction
+        return None
+
+    def _gate_interaction_row(self, level):
+        key_box = self._match(INTERACT_KEY)
+        if key_box is None:
+            return None
+        previous = auto.ocr_result
+        try:
+            with self._crop(GATE_PROMPT_CROP):
+                auto.perform_ocr()
+                labels = [(auto.calculate_text_position(box, False), reading)
+                          for box, reading in auto.ocr_result]
+                return jump_gate_prompt_row(key_box, labels, level)
+        finally:
+            auto.ocr_result = previous
+
     def _approach(self, action):
-        world, distance = quest_reading(self.frame[0], self._read_marker_distance, nearest=action.nearest)
-        contact = self._nearby_interaction(action.interact_with)
+        ordinary_exit = action.exit_marker and action.gate_level is None
+        if (ordinary_exit or action.gate_level is not None) and self.spoken_to:
+            self.action_status = "已发送入口交互，等待确认进入后的画面"
+            return False
+        if action.gate_level is None:
+            contact = self._nearby_interaction(action.interact_with)
+            adjacent = None
+        else:
+            row = self._gate_interaction_row(action.gate_level)
+            name = f"二次元 JUMP！难度{action.gate_level}"
+            contact = name if row == 0 else None
+            adjacent = (name, row) if row in (-1, 1) else None
+            if row is not None:
+                self.exit_gate_pending = None
         if contact and contact not in self.spoken_to:
+            self.exit_marker_pending = None
             if self.interaction_pending != contact:
                 self.interaction_pending = contact
+                self.action_status = f"已停步，等待再次确认「{contact}」的交互键提示"
                 return False
             if self._has_focus() and auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False:
                 self.spoken_to.add(contact)
@@ -308,7 +532,71 @@ class WindowsRouteDriver:
                 log.info(f"已确认交互键旁的目标「{contact}」，已发送交互")
                 return True
             return False
+        if action.gate_level is None:
+            adjacent = self._adjacent_interaction(action.interact_with)
+        elif adjacent in self.scrolled_to:
+            self.action_status = f"已停步，等待交互键切换到「{adjacent[0]}」"
+            return False
+        if adjacent and adjacent not in self.scrolled_to and adjacent[0] not in self.spoken_to:
+            self.exit_marker_pending = None
+            if self.interaction_pending != adjacent:
+                self.interaction_pending = adjacent
+                return False
+            if self._has_focus() and auto.mouse_scroll(1, direction=adjacent[1]) is not False:
+                self.scrolled_to.add(adjacent)
+                self.interaction_pending = None
+                log.info(f"已切换交互选项，等待确认「{adjacent[0]}」的按键提示")
+                return True
+            return False
         self.interaction_pending = None
+        image = self.frame[0]
+        if action.exit_marker and action.gate_level is not None:
+            gate = story_exit_gate(image)
+            previous, self.exit_gate_pending = self.exit_gate_pending, gate
+            if gate is not None:
+                self.exit_marker_pending = None
+                if previous is None or max(abs(gate[0] - previous[0]), abs(gate[1] - previous[1])) > 32:
+                    return False
+                command = self.steering.choose(gate, None, action.key)
+                if command is None:
+                    self.action_status = "已定位露台机关，等待可确认的交互提示"
+                    return False
+                operation, amount = command
+                if operation != "turn":
+                    amount = min(amount, .35)
+                self.action_status = f"露台机关在画面 {gate[0]:.0f}, {gate[1]:.0f}，近距离走位 {operation} {amount}"
+                log.info(self.action_status)
+                return self._move_camera_or_character(operation, amount)
+        map_reading = (minimap_quest_reading(image, jump_gate=action.jump_gate, exit_marker=action.exit_marker)
+                       if action.map_guide else None)
+        if action.search_area:
+            search_area = minimap_search_area(image)
+            if search_area is not None:
+                return self._follow_search_area(search_area, action.key)
+        self.search_area_pending = None
+        world, distance = None, None
+        if action.jump_gate and (portal := story_jump_gate(image)) is not None:
+            # 距离数字可能消失。此路段再用机关定位，并以 F 提示确认到达。
+            step = self.steering.choose(portal, None, action.key)
+            if step is not None:
+                operation, amount = step
+                self.action_status = f"已定位二次元机关，最近动作 {operation} {amount}"
+                log.info(self.action_status)
+                return self._move_camera_or_character(operation, min(amount, .44) if operation == "w" else amount)
+            return False
+        if action.exit_marker or map_reading is None or abs(map_reading[0]) <= 46:
+            world, distance = quest_reading(
+                image, self._read_marker_distance, nearest=action.nearest, primary=action.primary,
+                distance_labels=self._distance_labels if action.map_guide else None,
+                exit_marker=action.exit_marker,
+            )
+        if action.exit_marker and world is not None and distance is None:
+            previous, self.exit_marker_pending = self.exit_marker_pending, world
+            if (previous is None or abs(previous[0] - world[0]) > 24 or abs(previous[1] - world[1]) > 24):
+                return False
+            self.exit_marker_pending = None
+        else:
+            self.exit_marker_pending = None
         if distance is not None and distance <= 4:
             previous = auto.ocr_result
             try:
@@ -320,19 +608,66 @@ class WindowsRouteDriver:
             if labels and labels != self.nearby_prompt:
                 log.info(f"目标附近的界面文字：{' / '.join(labels)}")
             self.nearby_prompt = labels
-        command = self.steering.choose(world, distance, action.key, search=action.search)
+        if action.map_guide and self.steering.renew_detours_after_progress(distance):
+            log.info(f"已确认接近至 {distance:.0f} 米，为下一处障碍恢复绕行次数")
+        if self.search_area_steering is not None and distance is None and map_reading is None:
+            self.action_status = "等待重新看清任务搜索区"
+            return False
+        # 箭头与近处的任务标记重叠时，小地图方位可能在左右两侧跳变。
+        use_exit_view = action.exit_marker and (world is not None or (map_reading is not None and map_reading[1] < 25))
+        previous_direction = self.steering.search_direction
+        if map_reading is not None and distance is None and not use_exit_view:
+            command = self.steering.choose_from_map(map_reading, action.key, jump_gate=action.jump_gate)
+        else:
+            self.steering.map_turns = 0
+            command = self.steering.choose(world, distance, action.key, search=action.search, stairs=action.stairs,
+                                           ordinary_exit=ordinary_exit)
         if command is None:
-            if self.action_status != "任务标记不清楚或绕行未能推进":
-                log.info("任务标记不清楚或绕行未能推进，等待下一幅清晰画面")
-            self.action_status = "任务标记不清楚或绕行未能推进"
+            waiting = "任务标记不清楚或绕行未能推进"
+            if ordinary_exit and distance is None and self.steering.search_turns >= self.steering.max_search_turns:
+                waiting = "已达到入口转向次数上限"
+            if self.action_status != waiting:
+                log.info(f"{waiting}，等待下一幅清晰画面")
+            self.action_status = waiting
             return False
         operation, amount = command
+        if action.exit_marker and distance is None and operation == "w" and not self.steering.detours:
+            amount = min(amount, .52)
         self.action_status = f"已定位任务标记，最近动作 {operation} {amount}"
         self._steer_probe += 1
-        if self._steer_probe % 5 == 1 or operation in ("a", "d", "s"):
+        reversed_at_exit = ordinary_exit and operation == "turn" and world is not None and distance is None and (
+            previous_direction == -self.steering.search_direction and previous_direction != 0
+        )
+        if self._steer_probe % 5 == 1 or operation in ("a", "d", "s") or reversed_at_exit:
             metric = f"{distance:.0f}" if distance is not None else "未知"
             point = f"{world[0]:.0f}, {world[1]:.0f}" if world else "暂不可见"
+            if map_reading is not None:
+                point += f"，小地图方位 {map_reading[0]:.0f}°"
             log.info(f"追踪目标（画面 {point}，游戏距离 {metric} 米），{operation} {amount}")
+        return self._move_camera_or_character(operation, amount)
+
+    def _follow_search_area(self, reading, side):
+        bearing, radius = reading
+        previous, self.search_area_pending = self.search_area_pending, reading
+        if previous is None or abs(previous[1] - radius) > 7:
+            return False
+        if (bearing is None) != (previous[0] is None):
+            return False
+        if bearing is not None and abs((bearing - previous[0] + 180) % 360 - 180) > 12:
+            return False
+        if self.search_area_steering is None:
+            self.search_area_steering = QuestSteering(max_detours=4, max_search_turns=10)
+        steering = self.search_area_steering
+        steering.renew_detours_after_progress(radius)
+        command = steering.choose_from_map(reading, side, search_area=True)
+        if command is None:
+            self.action_status = "任务搜索区暂未找到可确认的目标，等待画面变化"
+            return False
+        self.search_area_pending = None
+        operation, amount = command
+        direction = "未知" if bearing is None else f"{bearing:.0f}°"
+        self.action_status = f"任务搜索区（方位 {direction}，小地图距离 {radius:.0f}），{operation} {amount}"
+        log.info(self.action_status)
         return self._move_camera_or_character(operation, amount)
 
     def _move_camera_or_character(self, operation, amount):
@@ -346,6 +681,1336 @@ class WindowsRouteDriver:
             WindowsInputApi().mouse_move_relative(amount, 0)
             return True
         return auto.press_key(operation, amount) is not False
+
+    def _terrace_return_board(self):
+        return bool(self._match(TERRACE_WINDOW_INSTRUCTION) and self._match(TERRACE_WINDOW_BACK))
+
+    def _terrace_swap_windows(self):
+        order = terrace_window_order(self.frame[0])
+        previous, self.terrace_return_window_pending = self.terrace_return_window_pending, order
+        if order is None or order != previous or not self._terrace_input_ready():
+            return False
+        if order == ("up", "down") and not self.terrace_return_window_dragged:
+            # Sample well inside the two confirmed windows.
+            def point(center):
+                return ((center[0] + random.randint(-4, 4)) / 960, (center[1] + random.randint(-4, 4)) / 540)
+
+            self.terrace_return_window_dragged = True
+            if auto.drag_mouse(point(TERRACE_WINDOW_TOP_LEFT), point(TERRACE_WINDOW_BOTTOM),
+                               duration=.66, end_pause=.18, take_screenshot=False):
+                self.action_status = "已拖动左上视窗到下方，等待冲刺球位置确认"
+                log.info(self.action_status)
+                return True
+        if order == ("down", "up") and not self.terrace_return_window_saved:
+            self.terrace_return_window_saved = True
+            if self._click(self._match(TERRACE_WINDOW_BACK)):
+                self.action_status = "已确认下方视窗是向上冲刺球，点击返回保存"
+                log.info(self.action_status)
+                return True
+        return False
+
+    def _terrace_leave(self):
+        if self._terrace_return_board():
+            self.terrace_return_pending_prompt = None
+            self.terrace_return_exit_pending = None
+            return self._terrace_swap_windows()
+        self.terrace_return_window_pending = None
+        if not all(self._match(landmark) for landmark in (JUMP_TITLE, JUMP_BUTTON, TERRACE_DASH_BUTTON)):
+            self.terrace_return_pending_prompt = None
+            self.terrace_return_takeoff_pending = None
+            self.terrace_return_exit_pending = None
+            return False
+        image = self.frame[0] if self.frame else None
+        takeoff = terrace_return_takeoff(image) if image is not None else None
+        if takeoff is not None:
+            self.terrace_return_pending_prompt = None
+            self.terrace_return_exit_pending = None
+            return self._terrace_return_cross_gap(takeoff)
+        self.terrace_return_takeoff_pending = None
+        exit_reading = terrace_return_exit(image, expected_pipe=self.terrace_return_exit_pipe) if image is not None else None
+        if has_prompt := self._match(INTERACT_KEY):
+            targets = TERRACE_RETURN_CONSOLE_PROMPT + TERRACE_RETURN_TREASURE_PROMPT
+            if exit_reading is not None:
+                targets += TERRACE_RETURN_EXIT_PROMPT
+            target = self._nearby_interaction(targets, exact=True)
+            if target is not None:
+                self.terrace_return_exit_pending = None
+                return self._terrace_return_interact(target)
+        self.terrace_return_pending_prompt = None
+        if exit_reading is not None and not has_prompt:
+            return self._terrace_return_follow_exit(exit_reading)
+        self.terrace_return_exit_pending = None
+        if has_prompt:
+            prompt = tuple(self._labels(GATE_PROMPT_CROP))
+            if prompt and prompt != self.terrace_return_prompt:
+                log.info(f"露台返回关交互：{' / '.join(prompt)}")
+            self.terrace_return_prompt = prompt
+            return False
+        if (self.terrace_return_sent or self.terrace_return_window_saved
+                or self.terrace_return_launches or self.terrace_return_exit_walks):
+            self.action_status = "等待确认换窗、起跳或右岸出口的结果"
+            return False
+        if self.terrace_return_steps >= 14:
+            self.action_status = "已达到露台轨道走位次数上限"
+            return False
+        image = self.frame[0]
+        console = terrace_return_console(image)
+        if console is not None and -.09 <= (offset := console - .4375) <= .09:
+            if abs(offset) <= .018:
+                self.action_status = "已到达换窗控制台，等待交互提示"
+                return False
+            direction = "d" if offset > 0 else "a"
+            duration = min(.27, max(.10, abs(offset) * 4.6))
+        elif terrace_return_track(image):
+            direction, duration = "d", .34 if console is not None else .55
+        else:
+            self.action_status = "等待确认控制台前方的轨道"
+            return False
+        if not self._terrace_hold_direction(direction, duration):
+            return False
+        self.terrace_return_steps += 1
+        self.action_status = f"露台轨道走位 {direction} {duration:.2f}s（第 {self.terrace_return_steps} 次）"
+        log.info(self.action_status)
+        return True
+
+    def _terrace_return_interact(self, target):
+        for names, kind, waiting_for in (
+            (TERRACE_RETURN_CONSOLE_PROMPT, "console", "视窗机关界面"),
+            (TERRACE_RETURN_TREASURE_PROMPT, "treasure", "战利品回执"),
+            (TERRACE_RETURN_EXIT_PROMPT, "exit", "主线目标更新"),
+        ):
+            if target in names:
+                break
+        else:
+            return False
+        previous, self.terrace_return_pending_prompt = self.terrace_return_pending_prompt, target
+        if previous != target or kind in self.terrace_return_sent or not self._terrace_input_ready():
+            return False
+        if auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is False:
+            return False
+        self.terrace_return_sent.add(kind)
+        self.terrace_return_pending_prompt = None
+        self.action_status = f"已交互「{target}」，等待{waiting_for}"
+        log.info(self.action_status)
+        return True
+
+    def _terrace_return_follow_exit(self, reading):
+        previous, self.terrace_return_exit_pending = self.terrace_return_exit_pending, reading
+        distance = reading.distance
+        if not reading.matches(previous):
+            self.action_status = "正在确认右岸管口和轨道上的角色位置"
+            return False
+        if "exit" in self.terrace_return_sent or self.terrace_return_exit_walks >= 4 or distance < -4:
+            return False
+        last = self.terrace_return_exit_last_distance
+        if last is not None and last - distance < 5:
+            self.action_status = "等待画面确认角色向右岸出口前进"
+            return False
+        duration = min(.65, max(.16, (distance - 5) / 125))
+        if not self._terrace_hold_direction("d", duration):
+            return False
+        self.terrace_return_exit_pending = None
+        self.terrace_return_exit_pipe = reading.pipe
+        self.terrace_return_exit_last_distance = distance
+        self.terrace_return_exit_walks += 1
+        self.action_status = f"沿右岸轨道接近发光管口（走位 {duration:.2f}s）"
+        log.info(self.action_status)
+        return True
+
+    def _terrace_return_cross_gap(self, takeoff):
+        previous = self.terrace_return_takeoff_pending
+        self.terrace_return_takeoff_pending = takeoff
+        if not takeoff.matches(previous):
+            self.action_status = "正在确认左侧平台边缘和冲刺球后的金币引导"
+            return False
+        offset = takeoff.distance
+        if self.terrace_return_distance_before_walk is not None:
+            progress = self.terrace_return_distance_before_walk - offset
+            if progress < 5:
+                self.action_status = "等待画面确认角色靠近起跳边缘"
+                return False
+            self.terrace_return_distance_before_walk = None
+        if offset > 39:
+            if self.terrace_return_aligns >= 4:
+                self.action_status = "露台起跳台对准次数已用完"
+                return False
+            seconds = min(.34, max(.12, (offset - 24) / 245))
+            if not self._terrace_hold_direction("d", seconds):
+                return False
+            self.terrace_return_aligns += 1
+            self.terrace_return_takeoff_pending = None
+            self.terrace_return_distance_before_walk = offset
+            self.action_status = f"向右靠近起跳点（距平台边缘 {offset:.0f}，走位 {seconds:.2f}s）"
+            log.info(self.action_status)
+            return True
+        if offset < 7 or self.terrace_return_launches >= 2 or not self._terrace_input_ready():
+            return False
+        before = self.frame[0]
+        trace = self._terrace_return_orb_jump()
+        if trace is None:
+            return False
+        self.terrace_return_launches += 1
+        self.terrace_return_takeoff_pending = None
+        self.action_status = f"已向右二段跳接近首颗冲刺球，等待落点（第 {self.terrace_return_launches} 次）"
+        log.info(self.action_status)
+        self._record_terrace_dash(before, "return-orb", self.terrace_return_launches,
+                                  left=.002, right=.999, flight=trace, landing=True)
+        return True
+
+    def _terrace_return_orb_jump(self):
+        from pyautogui import keyDown, keyUp
+
+        def wait_until(deadline):
+            while self._terrace_input_ready():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                time.sleep(min(.019, remaining))
+            return False
+
+        if not self._terrace_input_ready():
+            return None
+        jump_box = self._relative_box(.878, .701, .032, .034)
+        start = time.monotonic()
+        reserve_jump = .44 + .09 * self.terrace_return_launches
+        trace = []
+        keyDown("d", _pause=False)
+        try:
+            if not self._click(jump_box):
+                return None
+            for phase, delay in (("rise", .22), ("reserve", reserve_jump), ("crossing", .88), ("orb-level", 1.09)):
+                if not wait_until(start + delay):
+                    return None
+                frame = Screenshot.take_screenshot(auto.window_title)
+                if frame:
+                    trace.append((phase, frame[0]))
+                if phase == "reserve" and (not self._terrace_input_ready() or not self._click(jump_box)):
+                    return None
+            return trace
+        finally:
+            keyUp("d", _pause=False)
+
+    def _terrace_jump(self):
+        if not all(self._match(landmark) for landmark in (JUMP_TITLE, JUMP_BUTTON, TERRACE_DASH_BUTTON)):
+            self.terrace_portal_pending = None
+            self.terrace_deck_pending = self.terrace_pickup_pending = None
+            self.terrace_upgrade_pending = self.terrace_upgrade_portal_pending = None
+            self.terrace_shaft_pending = self.terrace_shaft_platform_pending = None
+            self.terrace_shaft_fork_pending = None
+            self.terrace_shaft_crown_pending = None
+            self.terrace_shaft_ice_pending = None
+            self.terrace_shaft_portal_pending = None
+            self.terrace_roof_pipe_pending = None
+            return False
+        roof_pipe = terrace_roof_pipe(self.frame[0])
+        if roof_pipe is not None:
+            return self._terrace_reach_roof_pipe(roof_pipe)
+        self.terrace_roof_pipe_pending = None
+        if self.terrace_roof_pipe_moves or self.terrace_roof_exit_attempts:
+            self.action_status = "等待露台蓝色阶梯的落点或新的任务目标"
+            return False
+        shaft_portal = terrace_shaft_portal(self.frame[0])
+        if shaft_portal is None and self.terrace_shaft_ice_launches and not self.terrace_shaft_portal_interacted:
+            shaft_portal = terrace_portal(self.frame[0])
+        if shaft_portal is not None:
+            self.terrace_shaft_ice_pending = None
+            return self._terrace_enter_shaft_portal(shaft_portal)
+        self.terrace_shaft_portal_pending = None
+        if self.terrace_shaft_portal_interacted:
+            self.action_status = "正在确认竖井传送门的落点"
+            return False
+        ice = terrace_shaft_ice(self.frame[0])
+        if ice is not None:
+            self.terrace_shaft_crown_pending = self.terrace_shaft_platform_pending = None
+            return self._terrace_cross_shaft_ice(ice)
+        self.terrace_shaft_ice_pending = None
+        crown = terrace_shaft_crown(self.frame[0])
+        if crown is not None:
+            self.terrace_shaft_platform_pending = self.terrace_shaft_fork_pending = None
+            return self._terrace_cross_shaft_crown(crown)
+        self.terrace_shaft_crown_pending = None
+        shaft_fork = terrace_shaft_fork(self.frame[0])
+        if shaft_fork is not None:
+            self.terrace_shaft_pending = self.terrace_shaft_platform_pending = None
+            return self._terrace_cross_shaft_fork(shaft_fork)
+        self.terrace_shaft_fork_pending = None
+        shaft_platform = terrace_shaft_platform(self.frame[0])
+        if shaft_platform is not None:
+            self.terrace_shaft_pending = None
+            return self._terrace_cross_shaft_platform(shaft_platform)
+        self.terrace_shaft_platform_pending = None
+        shaft = terrace_shaft_entry(self.frame[0])
+        if shaft is not None:
+            return self._terrace_launch_shaft(shaft)
+        self.terrace_shaft_pending = None
+        if (self.terrace_shaft_launches or self.terrace_shaft_aligns
+                or self.terrace_shaft_platform_launches or self.terrace_shaft_platform_aligns
+                or self.terrace_shaft_boost_launches or self.terrace_shaft_boost_aligns
+                or self.terrace_shaft_fork_launches or self.terrace_shaft_crown_launches
+                or self.terrace_shaft_ice_aligns or self.terrace_shaft_ice_launches):
+            self.action_status = "正在确认露台竖井短冲刺后的落点"
+            return False
+        upgraded_portal = terrace_upgrade_portal(self.frame[0])
+        if upgraded_portal is not None:
+            return self._terrace_enter_upgrade_portal(upgraded_portal)
+        self.terrace_upgrade_portal_pending = None
+        upgraded_gate = terrace_upgrade_gate(self.frame[0])
+        if upgraded_gate is not None:
+            return self._terrace_cross_upgrade_gate(upgraded_gate)
+        self.terrace_upgrade_pending = None
+        if self.terrace_upgrade_dashes and not self.terrace_upgrade_portal_interacted:
+            self.action_status = "正在确认橙色平台上冲后的落点"
+            return False
+        portal = terrace_portal(self.frame[0])
+        if portal is not None:
+            return self._terrace_enter_portal(portal)
+        self.terrace_portal_pending = None
+        pickup = terrace_deck_pickup(self.frame[0])
+        if pickup is not None:
+            self.terrace_deck_pending = None
+            return self._terrace_reach_deck_pickup(pickup)
+        self.terrace_pickup_pending = None
+        if self.terrace_pickup_walks or self.terrace_pickup_jumps:
+            self.action_status = "等待确认升级道具和橙色平台的位置"
+            return False
+        deck = terrace_deck_marker(self.frame[0])
+        if deck is not None:
+            return self._terrace_cross_deck(deck)
+        self.terrace_deck_pending = None
+        if self.terrace_deck_moves:
+            self.action_status = "等待识别露台第二段的下一个机关"
+            return False
+        if self.terrace_portal_walks or self.terrace_portal_interacted:
+            self.action_status = "等待确认露台出口传送"
+            return False
+        lift = terrace_orb_lift(self.frame[0])
+        if lift is not None:
+            return self._terrace_launch_from_springs(lift)
+        orb_wall = terrace_orb_wall(self.frame[0])
+        if orb_wall is not None:
+            return self._terrace_dash_orb_wall(orb_wall)
+        self.terrace_orb_wall_pending = None
+        launch = terrace_orb_platform(self.frame[0])
+        if launch is not None:
+            return self._terrace_reach_orb(launch)
+        if self.terrace_orb_moves or self.terrace_orb_wall_dashes:
+            self.action_status = "正在确认冲刺球弹射后的落点"
+            return False
+        exit_wall = terrace_exit_wall(self.frame[0])
+        if exit_wall is not None:
+            if exit_wall.wall[2] < 972:
+                return self._terrace_approach_exit_wall(exit_wall.wall[2])
+            return self._terrace_jump_exit_wall(exit_wall)
+        if self.terrace_exit_approaches or self.terrace_exit_jumps:
+            self.action_status = "等待重新定位木地板上的蓝灰墙"
+            return False
+        if terrace_arc_surface(self.frame[0]):
+            self.terrace_spring_started = True
+            return self._terrace_follow_arc()
+        arc_base = terrace_arc_base(self.frame[0])
+        if arc_base is not None:
+            self.terrace_spring_started = True
+            return self._terrace_enter_arc(arc_base)
+        if terrace_roof_channel(self.frame[0]) is not None:
+            self.terrace_spring_started = True
+            return self._terrace_clear_roof()
+        if not self.terrace_spring_started:
+            wall = terrace_jump_wall(self.frame[0])
+            if wall is not None:
+                return self._terrace_pass_tutorial_wall(wall)
+            base = terrace_jump_base(self.frame[0])
+            if base is not None and base <= 1200:
+                return self._terrace_pass_base(base)
+        spring_wall = terrace_spring_wall(self.frame[0], recovering=self.terrace_spring_started)
+        if spring_wall is not None:
+            self.terrace_spring_started = True
+            return self._terrace_wait_for_bounce(spring_wall)
+        air_wall = terrace_air_wall(self.frame[0])
+        if air_wall is not None:
+            self.terrace_spring_started = True
+            if air_wall.ready_to_dash:
+                return self._terrace_dash_from_bounce(self.frame, air_wall)
+            if air_wall.height is not None and -75 <= air_wall.height < 126:
+                return self._terrace_jump_from_wall()
+        if self.terrace_spring_started:
+            self.action_status = "等待重新识别弹板或灰墙上的冲刺位置"
+            return False
+        return self._terrace_first_spring()
+
+    def _terrace_enter_upgrade_portal(self, portal):
+        if self.terrace_upgrade_portal_interacted:
+            return False
+        contact = self._nearby_interaction(TERRACE_PORTAL_PROMPTS, exact=True)
+        previous = self.terrace_upgrade_portal_pending
+        self.terrace_upgrade_portal_pending = portal if contact else None
+        if not contact or previous is None or any(abs(a - b) > 12 for a, b in zip(previous, portal)):
+            self.action_status = "正在确认橙色平台上的传送键提示"
+            return False
+        if not self._terrace_input_ready():
+            return False
+        self.terrace_upgrade_portal_interacted = auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False
+        if self.terrace_upgrade_portal_interacted:
+            log.info("已与橙色平台上的传送门交互，等待下一段落点")
+        return self.terrace_upgrade_portal_interacted
+
+    def _terrace_cross_upgrade_gate(self, reading):
+        previous = self.terrace_upgrade_pending
+        self.terrace_upgrade_pending = reading
+        if (previous is None or abs(previous.door[0] - reading.door[0]) > 12
+                or abs(previous.floor[2] - reading.floor[2]) > 12):
+            self.action_status = "正在确认升级后的橙色平台和传送门"
+            return False
+        center = 960  # 此处在平台上静止时，镜头会把角色置于画面中间。
+        left, right, _ = reading.floor
+        if not left + 28 <= center <= right - 28:
+            return False
+        offset = reading.door[0] - center
+        if abs(offset) > 42:
+            if self.terrace_upgrade_aligns >= 5:
+                return False
+            if not self._terrace_hold_direction("a" if offset < 0 else "d", min(.31, abs(offset) / 475)):
+                return False
+            self.terrace_upgrade_pending = None
+            self.terrace_upgrade_aligns += 1
+            return True
+        if self.terrace_upgrade_dashes >= 3:
+            self.action_status = "上冲后仍在橙色平台下方，已达到尝试上限"
+            return False
+        before = self.frame[0]
+        if not self._terrace_double_jump(.12 + .08 * self.terrace_upgrade_dashes):
+            return False
+        time.sleep(.16)
+        aimed = self._hold_terrace_dash_up()
+        self.terrace_upgrade_pending = None
+        if aimed is None:
+            return False
+        self.terrace_upgrade_dashes += 1
+        log.info(f"已在橙色起跳平台下方二段跳并向上冲刺（传送门横坐标 {reading.door[0]}）")
+        self._record_terrace_dash(before, "upgrade-gate", self.terrace_upgrade_dashes, left=.18, aimed=aimed[0])
+        return True
+
+    def _terrace_double_jump(self, interval):
+        jump_box = self._relative_box(.878, .701, .032, .034)
+        if not self._terrace_input_ready() or not self._click(jump_box):
+            return False
+        time.sleep(interval)
+        return self._terrace_input_ready() and self._click(jump_box)
+
+    def _terrace_launch_shaft(self, orb):
+        previous = self.terrace_shaft_pending
+        self.terrace_shaft_pending = orb
+        self.action_status = "正在确认露台竖井的第一颗冲刺球"
+        if previous is None or any(abs(a - b) > 14 for a, b in zip(previous, orb)):
+            return False
+        offset = orb[0] - 960  # 竖井入口空地上，镜头把角色放在屏幕中间。
+        if abs(offset) > 30:
+            if self.terrace_shaft_aligns >= 3:
+                self.action_status = "已达到竖井入口对准冲刺球的尝试上限"
+                return False
+            if not self._terrace_hold_direction("a" if offset < 0 else "d", min(.22, abs(offset) / 475)):
+                return False
+            self.terrace_shaft_aligns += 1
+            self.terrace_shaft_pending = None
+            return True
+        if self.terrace_shaft_launches >= 2:
+            self.action_status = "竖井上冲后仍在底板，已达到尝试上限"
+            return False
+        before = self.frame[0]
+        if not self._terrace_double_jump(.12) or not self._tap_terrace_dash("w"):
+            return False
+        self.terrace_shaft_launches += 1
+        self.terrace_shaft_pending = None
+        log.info(f"已在露台竖井二段跳并向上短冲刺（冲刺球 {orb}）")
+        self._record_terrace_dash(before, "shaft-entry", self.terrace_shaft_launches, left=.16)
+        return True
+
+    def _terrace_cross_shaft_platform(self, reading):
+        previous = self.terrace_shaft_platform_pending
+        self.terrace_shaft_platform_pending = reading
+        self.action_status = "正在确认露台竖井绿平台上的站位"
+        if (previous is None or previous.boosted != reading.boosted or abs(previous.player_x - reading.player_x) > 16
+                or abs(previous.floor_y - reading.floor_y) > 10 or abs(previous.orb[0] - reading.orb[0]) > 16):
+            return False
+        if reading.boosted:
+            return self._terrace_launch_boosted_shaft(reading)
+        if reading.orb[1] is None or previous.orb[1] is None or abs(previous.orb[1] - reading.orb[1]) > 16:
+            return False
+        offset = reading.orb[0] - reading.player_x
+        if abs(offset) > 26:
+            if self.terrace_shaft_platform_aligns >= 4:
+                self.action_status = "绿平台上对准冲刺球的移动已达到上限"
+                return False
+            if not self._terrace_hold_direction("a" if offset < 0 else "d", min(.24, max(.07, abs(offset) / 475))):
+                return False
+            self.terrace_shaft_platform_aligns += 1
+            self.terrace_shaft_platform_pending = None
+            return True
+        if self.terrace_shaft_platform_launches >= 2:
+            self.action_status = "未离开竖井绿平台，已达到两次上冲尝试上限"
+            return False
+        before = self.frame[0]
+        if not self._terrace_double_jump(.12):
+            return False
+        if self.terrace_shaft_platform_launches == 0:
+            if not self._tap_terrace_dash("w"):
+                return False
+            aimed = None
+        else:
+            held = self._hold_terrace_dash_up()
+            if held is None:
+                return False
+            aimed = held[0]
+        self.terrace_shaft_platform_launches += 1
+        self.terrace_shaft_platform_pending = None
+        log.info(f"已从露台竖井绿平台二段跳并上冲（冲刺球 {reading.orb}，站位 {reading.player_x}）")
+        self._record_terrace_dash(before, "shaft-platform", self.terrace_shaft_platform_launches,
+                                  left=.16, aimed=aimed, landing=True)
+        return True
+
+    def _terrace_launch_boosted_shaft(self, reading):
+        if self.terrace_shaft_boost_launches >= 2:
+            self.action_status = "橙红冲刺球上冲未确认，已达到尝试上限"
+            return False
+        fixed = reading.fixed_orb if not self.terrace_shaft_boost_launches else None
+        target_x, target_y = fixed or reading.orb
+        target_name = "平台上方的固定冲刺球" if fixed else "右侧移动冲刺球"
+        offset = target_x - reading.player_x
+        if abs(offset) > 24:
+            self.action_status = f"上层绿平台正在对准{target_name}（横向差 {offset}）"
+            if self.terrace_shaft_boost_aligns >= 5:
+                return False
+            # 实机约 0.07 秒的输入无法推动角色，留出起步时间后再复核偏差。
+            if not self._terrace_hold_direction("a" if offset < 0 else "d", min(.41, max(.115, abs(offset) / 475))):
+                return False
+            self.terrace_shaft_boost_aligns += 1
+            self.terrace_shaft_platform_pending = None
+            log.info(self.action_status)
+            return True
+        if not fixed and (target_y is None or reading.floor_y - target_y > 300):
+            self.action_status = "已对准右侧橙红冲刺球，等待它下降到可触及的高度"
+            return False
+        before = self.frame[0]
+        if (fixed or self.terrace_shaft_boost_launches) and not self._terrace_double_jump(.12):
+            return False
+        aimed = self._hold_terrace_dash_up()
+        if aimed is None:
+            return False
+        self.terrace_shaft_boost_launches += 1
+        self.terrace_shaft_boost_aligns = 0
+        self.terrace_shaft_platform_pending = None
+        log.info(f"已向{target_name}蓄力冲刺（目标 ({target_x}, {target_y})，站位 {reading.player_x}）")
+        self._record_terrace_dash(before, "shaft-fixed" if fixed else "shaft-boost", self.terrace_shaft_boost_launches,
+                                  left=.16, aimed=aimed[0], landing=True)
+        return True
+
+    @staticmethod
+    def _same_shaft_crown(first, second):
+        return (first is not None and second is not None and abs(first.orb[0] - second.orb[0]) <= 12
+                and abs((first.orb[1] - first.roof_y) - (second.orb[1] - second.roof_y)) <= 21)
+
+    def _terrace_reach_roof_pipe(self, reading):
+        previous, self.terrace_roof_pipe_pending = self.terrace_roof_pipe_pending, reading
+        pipe, player = reading.pipe, reading.player
+        self.action_status = "正在确认露台蓝色阶梯和发光平台"
+        exit_keys = ("s", "down")
+        if (self.terrace_roof_exit_attempts >= len(exit_keys)
+                or time.monotonic() < self.terrace_roof_exit_retry_at):
+            self.action_status = "已按下离开键，等待回到酒店露台"
+            return False
+        if previous is None or any(abs(a - b) > 15 for a, b in zip(previous.pipe, pipe)):
+            return False
+        if player is None or previous.player is None or any(abs(a - b) > 30 for a, b in zip(previous.player, player)):
+            self.action_status = "等待确认发光平台附近的角色位置"
+            return False
+        offset = pipe[0] - player[0]
+        elevation = pipe[1] - player[1]
+        on_rim = abs(offset) <= 74 and 63 <= elevation <= 135
+        if on_rim and abs(offset) <= 28:
+            key = exit_keys[self.terrace_roof_exit_attempts]
+            if not self._terrace_input_ready() or auto.press_key(key, .16) is False:
+                return False
+            self.terrace_roof_exit_attempts += 1
+            self.terrace_roof_exit_retry_at = time.monotonic() + 3.0
+            self.terrace_roof_pipe_pending = None
+            log.info(f"角色已对准发光平台，按 {key} 离开二次元（横向差 {offset}，高度差 {elevation}）")
+            return True
+        relative = (offset, elevation)
+        last, stalls = self.terrace_roof_pipe_attempt or (relative, 0)
+        if on_rim:
+            progressed = abs(last[0]) - abs(offset) >= 8
+        else:
+            progressed = any(abs(a - b) >= 24 for a, b in zip(last, relative))
+        if progressed:
+            stalls = 0
+        if self.terrace_roof_pipe_moves >= 10 or stalls >= 2:
+            self.action_status = "未能确认接近蓝色发光平台"
+            return False
+        walking = abs(offset) > 470
+        direction = "d" if offset > 0 else "a"
+        before = self.frame[0]
+        if on_rim:
+            # 实机上起步加速会吃掉短按的前一段；到管口边缘后使用小幅点按。
+            seconds = min(.18, .11 + (abs(offset) - 28) / 430)
+            sent = self._terrace_hold_direction(direction, seconds)
+        elif walking:
+            sent = self._terrace_hold_direction(direction, min(.68, (abs(offset) - 275) / 635))
+        else:
+            sent = self._terrace_double_jump(.12)
+            if sent and abs(offset) > 56:
+                sent = self._terrace_hold_direction(direction, min(.55, (abs(offset) - 12) / 630))
+        if not sent:
+            return False
+        self.terrace_roof_pipe_moves += 1
+        self.terrace_roof_pipe_pending = None
+        self.terrace_roof_pipe_attempt = relative, stalls + 1
+        motion = "管口对中" if on_rim else "步行" if walking else "二段跳"
+        log.info(f"正在前往蓝色发光平台（目标 {pipe}，角色 {player}，{motion}）")
+        if not (walking or on_rim):
+            self._record_terrace_dash(before, "roof-pipe", self.terrace_roof_pipe_moves, left=.06, landing=True)
+        return True
+
+    def _terrace_enter_shaft_portal(self, portal):
+        if self.terrace_shaft_portal_interacted:
+            self.action_status = "正在确认竖井传送门的落点"
+            return False
+        contact = self._nearby_interaction(TERRACE_PORTAL_PROMPTS, exact=True)
+        previous = self.terrace_shaft_portal_pending
+        self.terrace_shaft_portal_pending = portal if contact else None
+        self.action_status = "正在确认竖井蓝色方块上方的传送提示"
+        if previous is None or not contact or any(abs(a - b) > 12 for a, b in zip(previous, portal)):
+            return False
+        if not self._terrace_input_ready():
+            return False
+        self.terrace_shaft_portal_interacted = auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False
+        if self.terrace_shaft_portal_interacted:
+            log.info("已进入蓝色方块上方的传送门，等待下一段落点")
+        return self.terrace_shaft_portal_interacted
+
+    def _terrace_cross_shaft_ice(self, reading):
+        previous, self.terrace_shaft_ice_pending = self.terrace_shaft_ice_pending, reading
+        self.action_status = "正在确认灰石横梁上方蓝色方块和站位"
+        if (previous is None or abs(previous.player_x - reading.player_x) > 16
+                or any(abs(a - b) > 14 for a, b in zip(previous.block, reading.block))):
+            return False
+        if self.terrace_shaft_ice_launches >= 2:
+            self.action_status = "蓝色方块上冲后的推进未确认，已达到尝试上限"
+            return False
+        dx = reading.block[0] - reading.player_x
+        if abs(dx) > 26:
+            if self.terrace_shaft_ice_aligns >= 5 or not self._terrace_hold_direction(
+                    "a" if dx < 0 else "d", min(.36, max(.115, abs(dx) / 475))):
+                return False
+            self.terrace_shaft_ice_aligns += 1
+            self.terrace_shaft_ice_pending = None
+            log.info(f"正在对准蓝色方块（横向差 {dx}）")
+            return True
+        before = self.frame[0]
+        if not self._terrace_double_jump(.12):
+            return False
+        if not self.terrace_shaft_ice_launches:
+            if not self._tap_terrace_dash("w"):
+                return False
+            aimed = None
+        else:
+            hold = self._hold_terrace_dash_up()
+            if hold is None:
+                return False
+            aimed = hold[0]
+        self.terrace_shaft_ice_launches += 1
+        self.terrace_shaft_ice_pending = None
+        log.info(f"已从灰石横梁上方对准蓝色方块并上冲（目标 {reading.block}，站位 {reading.player_x}）")
+        self._record_terrace_dash(before, "shaft-ice", self.terrace_shaft_ice_launches,
+                                  left=.16, aimed=aimed, landing=True)
+        return True
+
+    def _terrace_cross_shaft_crown(self, reading):
+        previous, self.terrace_shaft_crown_pending = self.terrace_shaft_crown_pending, reading
+        self.action_status = "已看到竖井顶部横梁，正在确认弹跳高点"
+        if not self._same_shaft_crown(previous, reading):
+            return False
+        deadline = time.monotonic() + 2.3
+        frame, sample = self.frame, reading
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            if self._same_shaft_crown(reading, sample) and sample.player is not None:
+                gap = sample.player[1] - sample.orb[1]
+                section = None
+                if 253 <= gap <= 409:
+                    section = "shaft-crown-climb"
+                elif -112 <= gap <= 100 and sample.player[1] >= sample.roof_y + 12:
+                    section = "shaft-crown-roof"
+                if section is not None and section not in self.terrace_shaft_crown_launches:
+                    self.frame = frame
+                    if section == "shaft-crown-climb" and not self._terrace_double_jump(.12):
+                        return False
+                    aimed = self._hold_terrace_dash_up()
+                    if aimed is None:
+                        return False
+                    self.terrace_shaft_crown_launches.add(section)
+                    self.terrace_shaft_crown_pending = None
+                    log.info(f"已从竖井上段的弹跳高点向上冲刺（距顶球 {gap}，角色 {sample.player}）")
+                    self._record_terrace_dash(frame[0], section, 1, left=.16, aimed=aimed[0], landing=True)
+                    return True
+            time.sleep(.04)
+            frame = Screenshot.take_screenshot(auto.window_title)
+            sample = terrace_shaft_crown(frame[0]) if frame else None
+        return False
+
+    def _terrace_cross_shaft_fork(self, upper):
+        previous = self.terrace_shaft_fork_pending
+        self.terrace_shaft_fork_pending = upper
+        self.action_status = "正在确认竖井的上方冲刺球和两侧冲刺球"
+        # 镜头会跟着反复弹起的角色上下摆动。用球的横坐标确认仍在同一段。
+        if previous is None or abs(previous[0] - upper[0]) > 12:
+            return False
+        if self.terrace_shaft_fork_launches >= 1:
+            self.action_status = "已发出竖井中轴补跳和上冲，等待确认落点"
+            return False
+        self.action_status = "正在等待竖井下球把角色弹到高点"
+        deadline = time.monotonic() + 2.4
+        frame, target = self.frame, upper
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            if target is not None and abs(target[0] - upper[0]) <= 12:
+                if terrace_shaft_bounce_peak(frame[0], target):
+                    self.frame = frame
+                    if not self._terrace_double_jump(.12):
+                        return False
+                    aimed = self._hold_terrace_dash_up()
+                    if aimed is None:
+                        return False
+                    self.terrace_shaft_fork_launches += 1
+                    self.terrace_shaft_fork_pending = None
+                    log.info(f"已在竖井弹跳高点补跳并蓄力上冲（目标 {target}）")
+                    self._record_terrace_dash(frame[0], "shaft-fork", self.terrace_shaft_fork_launches,
+                                              left=.16, aimed=aimed[0], landing=True)
+                    return True
+            time.sleep(.024)
+            frame = Screenshot.take_screenshot(auto.window_title)
+            target = terrace_shaft_fork(frame[0]) if frame else None
+        return False
+
+    def _terrace_cross_deck(self, x):
+        previous, self.terrace_deck_pending = self.terrace_deck_pending, x
+        offset = x - TERRACE_PLAYER_X
+        if previous is None or abs(previous - x) > 16 or abs(offset) < 145:
+            self.action_status = "正在确认传送后的木地板与任务方向"
+            return False
+        if self.terrace_deck_moves >= 8 or (self.terrace_deck_last is not None and abs(x - self.terrace_deck_last) < 12):
+            self.action_status = "木地板走位未见推进，等待可确认的地标"
+            return False
+        seconds = min(.58, max(.20, (abs(offset) - 90) / 510))
+        if not self._terrace_hold_direction("a" if offset < 0 else "d", seconds):
+            return False
+        self.terrace_deck_last = x
+        self.terrace_deck_pending = None
+        self.terrace_deck_moves += 1
+        log.info(f"从露台传送落点沿木地板靠近任务标记（横向差 {offset}）")
+        return True
+
+    def _terrace_reach_deck_pickup(self, reading):
+        previous, self.terrace_pickup_pending = self.terrace_pickup_pending, reading
+        left, right, top = reading.platform
+        x, y = reading.pickup
+        self.action_status = f"橙色平台右端 {right}，升级道具 ({x}, {y})"
+        if previous is None or max(abs(a - b) for a, b in zip(
+                (*previous.platform, *previous.pickup), (*reading.platform, *reading.pickup))) > 16:
+            return False
+        if right < TERRACE_PLAYER_X - 185:
+            if self.terrace_pickup_walks >= 8 or (self.terrace_pickup_last is not None
+                                                 and right - self.terrace_pickup_last < 14):
+                self.action_status = f"木地板靠近平台未见推进（右端 {right}）"
+                return False
+            seconds = min(.58, max(.12, (TERRACE_PLAYER_X - right - 153) / 426))
+            sent = self._terrace_hold_direction("a", seconds)
+            if sent:
+                self.terrace_pickup_last = right
+                self.terrace_pickup_walks += 1
+                log.info(f"沿木地板靠近橙色平台（右端 {right}，道具 ({x}, {y})）")
+        else:
+            if self.terrace_pickup_jumps >= 2:
+                self.action_status = f"跳上橙色平台未确认（顶面 {top}，道具 ({x}, {y})）"
+                return False
+            target = max(left + 38, min(right - 40, x + 32))
+            delta = target - TERRACE_PLAYER_X
+            direction = "a" if delta < 0 else "d"
+            seconds = min(.69, max(.08, abs(delta) / 426 - .22))
+            sent = self._terrace_leap(direction, seconds, count=2)
+            if sent:
+                self.terrace_pickup_jumps += 1
+                log.info(f"已朝橙色平台二段跳（右端 {right}，目标横坐标 {target}），等待画面验收")
+        if sent:
+            self.terrace_pickup_pending = None
+        return sent
+
+    def _terrace_enter_portal(self, portal):
+        x, top = portal
+        meters = self._read_marker_distance((x, top - 68))
+        contact = self._nearby_interaction(TERRACE_PORTAL_PROMPTS, exact=True)
+        previous = self.terrace_portal_pending
+        self.terrace_portal_pending = (x, top, contact) if contact or meters in (0, 1, 2, 3) else None
+        if (self.terrace_portal_pending is None or previous is None or abs(x - previous[0]) > 12
+                or abs(top - previous[1]) > 12 or contact != previous[2]):
+            self.action_status = "正在确认露台传送门与任务标记"
+            return False
+        if self.terrace_portal_interacted:
+            return False
+        if contact:
+            if not self._terrace_input_ready():
+                return False
+            self.terrace_portal_interacted = auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False
+            if self.terrace_portal_interacted:
+                log.info(f"已与露台传送门交互（{contact}），等待新的任务目标")
+            return self.terrace_portal_interacted
+        offset = x - TERRACE_PLAYER_X
+        last_x, attempts = self.terrace_portal_stalls or (x, 0)
+        if abs(x - last_x) > 9:
+            attempts = 0
+        if self.terrace_portal_walks >= 8 or attempts >= 2 or abs(offset) <= 12:
+            self.action_status = "已到露台出口附近，等待传送或交互提示"
+            return False
+        seconds = min(.25, max(.08, (abs(offset) - 12) / 470))
+        direction = "a" if offset < 0 else "d"
+        if not self._terrace_hold_direction(direction, seconds):
+            return False
+        self.terrace_portal_pending = None
+        self.terrace_portal_stalls = (x, attempts + 1)
+        self.terrace_portal_walks += 1
+        log.info(f"正在靠近露台传送门（{meters} 米，横向差 {offset}）")
+        return True
+
+    def _terrace_pass_tutorial_wall(self, wall):
+        _, edge, _ = wall
+        if edge < 960 and self.terrace_walks < 10:
+            seconds = max(.16, min(.65, (960 - edge) / 450))
+            if self._move_camera_or_character("a", seconds):
+                self.terrace_walks += 1
+                log.info(f"正在靠近冲刺教学墙，边缘 {edge}，第 {self.terrace_walks} 次走位")
+                return True
+            return False
+        if self.terrace_dashes >= 3:
+            self.action_status = f"冲刺响应未确认，教学墙仍在 {edge}"
+            return False
+        if self.terrace_dash_wall is not None and abs(edge - self.terrace_dash_wall) > 75:
+            return False
+        if self._tap_terrace_dash("a"):
+            self.terrace_dash_wall = edge
+            self.terrace_dashes += 1
+            log.info(f"已发送向左短按冲刺输入（墙边缘 {edge}），等待画面验收，第 {self.terrace_dashes} 次")
+            return True
+        return False
+
+    def _terrace_pass_base(self, base):
+        if self.terrace_base is None:
+            log.info(f"已验收教学墙灰石破碎，定位剩余底座 {base}")
+        self.terrace_base = base
+        if not 780 <= base <= 1150 or self.terrace_leaps >= 2:
+            self.action_status = f"首墙底座越过未确认，底座位置 {base}"
+            return False
+        if not self._terrace_leap("a", .72):
+            return False
+        self.terrace_leaps += 1
+        log.info(f"已发送跳过底座的输入（底座位置 {base}），等待画面验收")
+        return True
+
+    def _terrace_first_spring(self):
+        springs = terrace_spring_course(self.frame[0])
+        candidates = [(point, gate) for point, gate in springs if 707 <= point[1] <= 819]
+        if len(candidates) != 1 or self.terrace_spring_actions >= 9:
+            self.action_status = f"等待弹板检查点，已识别弹板 {candidates}"
+            return False
+        (spring_x, _), gate = candidates[0]
+        self.action_status = f"弹板位置 {spring_x}，通行墙 {gate}"
+        if gate and gate[0] < 1100:
+            _, edge, open_gap = gate
+            if edge < 949:
+                operation = "靠近通行墙"
+                action = lambda: self._move_camera_or_character("a", max(.17, min(.64, (966 - edge) / 430)))
+            elif open_gap:
+                operation = "二段跳穿过墙的缺口"
+                action = lambda: self._terrace_leap("a", .41, count=2)
+            else:
+                operation = "向左冲开通行墙"
+                action = lambda: self._tap_terrace_dash("a")
+        elif 380 <= spring_x <= 1125:
+            if gate is None and spring_x < 880:
+                return False
+            operation = "踏上弹板"
+            action = lambda: self._move_camera_or_character("a", min(.95, max(.15, (1109 - spring_x) / 426)))
+        else:
+            return False
+        if self.terrace_spring_attempt is not None:
+            previous, previous_x, attempts = self.terrace_spring_attempt
+            if previous == operation and abs(previous_x - spring_x) < 15:
+                if attempts >= 2:
+                    self.action_status = f"{operation}未确认，{self.action_status}"
+                    return False
+            else:
+                attempts = 0
+        else:
+            attempts = 0
+        sent = action()
+        if sent:
+            self.terrace_spring_actions += 1
+            self.terrace_spring_attempt = (operation, spring_x, attempts + 1)
+            log.info(f"已发送{operation}的输入（{self.action_status}），等待画面验收")
+        return sent
+
+    def _terrace_leap(self, direction, seconds, *, count=1):
+        pause_ctl.check_stop()
+        if not self._has_focus() or auto.press_key_down(direction) is False:
+            return False
+        try:
+            for index in range(count):
+                if index:
+                    time.sleep(.09)
+                pause_ctl.check_stop()
+                if not self._click(self._relative_box(.878, .701, .032, .034)):
+                    return False
+            time.sleep(seconds)
+            pause_ctl.check_stop()
+            return self._has_focus()
+        finally:
+            auto.press_key_up(direction)
+
+    def _terrace_wait_for_bounce(self, initial):
+        stalled = False
+        if self.terrace_return_probe is not None:
+            spring_x, wall_edge, direction = self.terrace_return_probe
+            sign = 1 if direction == "d" else -1
+            spring_shift = sign * (spring_x - initial.spring[0])
+            wall_shift = sign * (wall_edge - initial.wall[2])
+            stalled = min(spring_shift, wall_shift) < 16
+            self.terrace_return_probe = None
+            if not stalled:
+                log.info(f"已确认离开原位（{direction}），弹板位移 {spring_shift} 像素，灰墙位移 {wall_shift} 像素")
+        if self.terrace_spring_dashes >= 3:
+            self.action_status = "弹板冲刺后仍看到灰墙，已达到重试上限"
+            return False
+        from pyautogui import keyDown, keyUp
+
+        recovery_direction = self._terrace_recovery_direction(initial)
+        tracker = TerraceBounceTracker(self.frame[0], initial)
+        deadline = time.monotonic() + (.65 if recovery_direction else 2.7)
+        approach_started = None
+        moving_left = False
+        boosted = False
+        previous_height = best_height = None
+        nearest_edge = initial.wall[2]
+        target = None
+        latest = None
+        try:
+            while time.monotonic() < deadline and self._terrace_input_ready():
+                # 取帧期间不进入阻塞的暂停卡点，退出时统一释放方向键。
+                frame = Screenshot.take_screenshot(auto.window_title)
+                if not frame or not self._terrace_input_ready():
+                    break
+                reading = tracker.read(frame[0])
+                if reading is None:
+                    break
+                latest = frame
+                now = time.monotonic()
+                edge = reading.wall[2]
+                height = reading.height
+                nearest_edge = max(nearest_edge, edge)
+                if height is not None:
+                    best_height = height if best_height is None else max(best_height, height)
+                    if reading.ready_to_dash:
+                        target = (frame, reading)
+                        break
+                    rising = height > previous_height + 6 if previous_height is not None else height >= -50
+                    if (recovery_direction is None and approach_started is None and edge < 1014
+                            and height >= -185 and rising
+                            and self.terrace_bounce_approaches < 3 and self._terrace_input_ready()):
+                        keyDown("a", _pause=False)
+                        moving_left = True
+                        approach_started = now
+                        self.terrace_bounce_approaches += 1
+                        log.info(f"识别到弹板上升（高度差 {height}、灰墙右缘 {edge}），开始向左贴近")
+                    if approach_started is not None and not boosted and edge >= 975 and -158 <= height < 126:
+                        if moving_left:
+                            keyUp("a", _pause=False)
+                            moving_left = False
+                        self.frame = frame
+                        boosted = True
+                        if self._terrace_input_ready() and self._click(self._relative_box(.878, .701, .032, .034)):
+                            log.info(f"向左贴近后已发送空中补跳（高度差 {height}、灰墙右缘 {edge}）")
+                        if edge < 1040 and self._terrace_input_ready():
+                            keyDown("a", _pause=False)
+                            moving_left = True
+                if moving_left and (edge >= 1040 or now - approach_started >= .70):
+                    keyUp("a", _pause=False)
+                    moving_left = False
+                if approach_started is not None and now - approach_started >= 1.31:
+                    break
+                previous_height = height
+                time.sleep(.021)
+        finally:
+            if moving_left:
+                keyUp("a", _pause=False)
+        if target is not None:
+            return self._terrace_dash_from_bounce(*target)
+        if recovery_direction and latest is not None and self._terrace_input_ready():
+            current = terrace_spring_wall(latest[0], recovering=True)
+            if current is not None and self._terrace_recovery_direction(current) == recovery_direction:
+                self.frame = latest
+                return self._terrace_return_to_spring(current, recovery_direction, stalled=stalled)
+        self.action_status = f"弹板 {initial.spring}，实测最高高度差 {best_height}，最靠近时灰墙右缘 {nearest_edge}"
+        if approach_started is not None:
+            log.info(f"贴墙后仍未达到冲刺条件。{self.action_status}")
+        return approach_started is not None
+
+    def _terrace_jump_from_wall(self):
+        if self.terrace_wall_jumps >= 2 or self.terrace_spring_dashes >= 3:
+            self.action_status = "墙沿起跳后仍未确认可冲刺高度"
+            return False
+        if not self._terrace_input_ready() or not self._terrace_leap("a", .02):
+            return False
+        self.terrace_wall_jumps += 1
+        deadline = time.monotonic() + 1.05
+        highest = None
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            frame = Screenshot.take_screenshot(auto.window_title)
+            reading = terrace_air_wall(frame[0]) if frame else None
+            if reading is not None and reading.height is not None:
+                highest = reading.height if highest is None else max(highest, reading.height)
+                if reading.ready_to_dash:
+                    log.info(f"墙沿接续起跳后已确认冲刺高度（{reading.height}）")
+                    return self._terrace_dash_from_bounce(frame, reading)
+            time.sleep(.026)
+        log.info(f"墙沿接续起跳未到冲刺位置，实测最高高度差 {highest}")
+        return True
+
+    def _terrace_dash_from_bounce(self, frame, reading):
+        if self.terrace_spring_dashes >= 3:
+            self.action_status = "弹板冲刺后仍看到灰墙，已达到重试上限"
+            return False
+        if not reading.ready_to_dash or not self._terrace_input_ready():
+            return False
+        self.frame = frame
+        if not self._tap_terrace_dash("a"):
+            return False
+        self.terrace_spring_dashes += 1
+        log.info(f"在平台上方 {reading.height}、墙边 {reading.wall[2]} 向左短按冲刺，等待验收")
+        self._record_terrace_dash(frame[0], "wall", self.terrace_spring_dashes)
+        return True
+
+    def _terrace_clear_roof(self):
+        if self.terrace_roof_dashes >= 2 or not self._terrace_input_ready():
+            self.action_status = "灰石横梁仍在，等待确认新位置"
+            return False
+        if self.terrace_roof_dashes == 0:
+            log.info("已验收穿过露台灰墙，角色在灰石横梁下方的蓝色平台")
+        else:
+            if not self._click(self._relative_box(.878, .701, .032, .034)):
+                return False
+            time.sleep(.12)
+            if not self._terrace_input_ready():
+                return False
+            frame = Screenshot.take_screenshot(auto.window_title)
+            if not frame or terrace_roof_channel(frame[0]) is None:
+                return False
+            self.frame = frame
+        if not self._tap_terrace_dash("w"):
+            return False
+        self.terrace_roof_dashes += 1
+        log.info(f"已向上短按冲刺，等待验收灰石横梁，第 {self.terrace_roof_dashes} 次")
+        self._record_terrace_dash(self.frame[0], "roof", self.terrace_roof_dashes)
+        return True
+
+    def _terrace_enter_arc(self, base):
+        if self.terrace_arc_attempts >= 2 or not self._terrace_input_ready():
+            self.action_status = "等待确认彩虹弧面后的落点"
+            return False
+        if self.terrace_arc_attempts == 0:
+            log.info("已确认越过灰石横梁，角色在彩虹弧面下端的黄色平台")
+            sent = self._terrace_hold_direction("a", min(.76, max(.36, (1240 - base) / 426)))
+        else:
+            sent = self._tap_terrace_dash("a")
+        if not sent:
+            return False
+        self.terrace_arc_attempts += 1
+        log.info(f"正在向左接入彩虹弧面（平台左缘 {base}），等待新的落点")
+        self._record_terrace_dash(self.frame[0], "arc", self.terrace_arc_attempts)
+        return True
+
+    def _terrace_follow_arc(self):
+        if self.terrace_arc_steps >= 5 or not self._terrace_hold_direction("a", .90):
+            self.action_status = "已到彩虹弧面，等待确认上端落点"
+            return False
+        self.terrace_arc_steps += 1
+        log.info(f"已确认角色站在彩虹弧面，向左沿弧面行走，第 {self.terrace_arc_steps} 段")
+        self._record_terrace_dash(self.frame[0], "ramp", self.terrace_arc_steps)
+        return True
+
+    def _terrace_approach_exit_wall(self, edge):
+        if self.terrace_exit_approaches >= 12 or (self.terrace_exit_edge is not None and
+                                                edge <= self.terrace_exit_edge + 12):
+            self.action_status = "蓝灰墙距离未缩短，暂停走位"
+            return False
+        seconds = min(.74, max(.12, (988 - edge) / 426))
+        if not self._terrace_hold_direction("a", seconds):
+            return False
+        self.terrace_exit_edge = edge
+        self.terrace_exit_approaches += 1
+        log.info(f"已在木地板确认蓝灰墙，向左靠近（墙边缘 {edge}）")
+        self._record_terrace_dash(self.frame[0], "exit-wall", self.terrace_exit_approaches, left=.004)
+        return True
+
+    def _terrace_jump_exit_wall(self, wall):
+        if self.terrace_exit_jumps >= 4:
+            self.action_status = "木地板蓝灰墙的跳跃尝试已用完"
+            return False
+        tracker = TerraceBounceTracker(self.frame[0], wall)
+        if not self._terrace_input_ready() or not self._terrace_leap("a", .02, count=2):
+            return False
+        self.terrace_exit_jumps += 1
+        deadline = time.monotonic() + 1.15
+        highest = None
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            frame = Screenshot.take_screenshot(auto.window_title)
+            reading = tracker.read(frame[0]) if frame else None
+            if reading is not None and reading.height is not None:
+                height = reading.height
+                highest = height if highest is None else max(highest, height)
+                if 982 <= reading.wall[2] <= 1100 and height >= 52:
+                    self.frame = frame
+                    if self._tap_terrace_dash("a"):
+                        self.terrace_exit_edge = None
+                        log.info(f"二段跳到灰石高度（与底座相差 {height}），向左短按冲刺")
+                        self._record_terrace_dash(frame[0], "exit-dash", self.terrace_exit_jumps, left=.004)
+                        return True
+                    break
+            time.sleep(.026)
+        log.info(f"蓝灰墙前二段跳后未确认可冲刺站位，已读到的最大高度差 {highest}")
+        return True
+
+    def _terrace_reach_orb(self, reading):
+        left, top, right, _ = reading.platform
+        height = top - reading.trail_y
+        if right < 1008 and -220 <= height <= -44:
+            phase = "approach"
+            operation = "向左靠近橙色起跳平台"
+            sent = lambda: self._terrace_hold_direction("a", min(.75, max(.12, (1025 - right) / 426)))
+        elif 1008 <= right <= 1310 and -220 <= height <= -44:
+            phase = "platform"
+            operation = "向左跳上橙色起跳平台"
+            sent = lambda: self._terrace_leap("a", .38)
+        elif left <= 1120 <= right and 34 <= height <= 123:
+            phase = "orb"
+            operation = "从橙色平台跳向首个冲刺球"
+            seconds = min(1.10, max(.20, (1100 - reading.orb[0]) / 426 - .20))
+            sent = lambda: self._terrace_leap("a", seconds, count=2)
+        else:
+            self.action_status = f"等待橙色平台或冲刺球前的稳定落点（高度差 {height}）"
+            return False
+        if self.terrace_orb_moves >= 8 or (self.terrace_orb_last is not None and phase == self.terrace_orb_last[0]
+                                          and abs(right - self.terrace_orb_last[1]) < 11):
+            self.action_status = f"{operation}后位置未更新，等待重新确认"
+            return False
+        if not self._terrace_input_ready() or not sent():
+            return False
+        self.terrace_orb_moves += 1
+        self.terrace_orb_last = (phase, right)
+        log.info(f"{operation}（平台右缘 {right}，高度差 {height}，冲刺球 {reading.orb}）")
+        self._record_terrace_dash(self.frame[0], phase, self.terrace_orb_moves, left=.004)
+        return True
+
+    def _terrace_dash_orb_wall(self, reading):
+        wall = reading.wall
+        previous = self.terrace_orb_wall_pending
+        self.terrace_orb_wall_pending = wall
+        if previous is None or max(abs(a - b) for a, b in zip(wall, previous)) > 18:
+            self.action_status = "正在确认冲刺球之间的灰墙"
+            return False
+
+        attempts = 0
+        if self.terrace_orb_wall_attempt is not None:
+            last_wall, last_attempts = self.terrace_orb_wall_attempt
+            if max(abs(a - b) for a, b in zip(wall, last_wall)) <= 24:
+                attempts = last_attempts
+        if attempts >= 2 or self.terrace_orb_wall_dashes >= 9:
+            self.action_status = "冲刺球之间的灰墙仍在，等待新的站位"
+            return False
+        if not self._tap_terrace_dash("a"):
+            return False
+        self.terrace_orb_wall_pending = None
+        self.terrace_orb_wall_attempt = (wall, attempts + 1)
+        self.terrace_orb_wall_dashes += 1
+        log.info(f"已确认角色悬在冲刺球之间（灰墙右缘 {wall[2]}），向左短按冲刺")
+        self._record_terrace_dash(self.frame[0], "orb-wall", self.terrace_orb_wall_dashes, left=.004)
+        return True
+
+    def _terrace_launch_from_springs(self, reading):
+        dx = reading.orb[0] - 1098
+        if abs(dx) > 28:
+            self.action_status = f"正在对准弹板上方的冲刺球（横向差 {dx}）"
+            if self.terrace_lift_walks >= 7 or not self._terrace_hold_direction(
+                    "a" if dx < 0 else "d", min(.47, max(.09, abs(dx) / 426))):
+                return False
+            self.terrace_lift_walks += 1
+            log.info(self.action_status)
+            self._record_terrace_dash(self.frame[0], "lift-align", self.terrace_lift_walks, left=.004)
+            return True
+        if self.terrace_lift_launches >= 3:
+            self.action_status = "弹板上冲后仍在同一区域，已达到尝试上限"
+            return False
+        deadline = time.monotonic() + 2.0
+        frame = self.frame
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            if reading is not None and abs(reading.orb[0] - 1098) <= 36 and reading.trail_y is not None:
+                if reading.spring_y - reading.trail_y >= 350:
+                    self.frame = frame
+                    aimed = self._hold_terrace_dash_up()
+                    if aimed is None:
+                        return False
+                    self.terrace_lift_launches += 1
+                    log.info(f"从弹板高点向上蓄力冲刺（球 {reading.orb}，高度 {reading.trail_y}）")
+                    self._record_terrace_dash(frame[0], "lift-dash", self.terrace_lift_launches, left=.004, aimed=aimed[0])
+                    return True
+            time.sleep(.028)
+            frame = Screenshot.take_screenshot(auto.window_title)
+            reading = terrace_orb_lift(frame[0]) if frame else None
+        self.action_status = "等待弹板将角色弹到可上冲的高度"
+        return False
+
+    def _hold_terrace_dash_up(self):
+        from pyautogui import keyDown, keyUp, mouseDown, mouseUp, moveTo
+
+        if not self._terrace_input_ready():
+            return None
+        box = self._relative_box(.791, .779, .025, .033)
+        x, y = auto.calculate_click_position(box, (random.randint(-3, 3), random.randint(-3, 3)))
+        moveTo(x, y, duration=.09, _pause=False)
+        if not self._terrace_input_ready():
+            return None
+        keyDown("w", _pause=False)
+        try:
+            mouseDown(button="right", _pause=False)
+            try:
+                start = time.monotonic()
+                aimed = None
+                while self._terrace_input_ready():
+                    elapsed = time.monotonic() - start
+                    if elapsed >= .62:
+                        return (aimed,)
+                    if aimed is None and elapsed >= .40:
+                        shot = Screenshot.take_screenshot(auto.window_title)
+                        aimed = shot[0] if shot else None
+                    time.sleep(.024)
+                return None
+            finally:
+                mouseUp(button="right", _pause=False)
+        finally:
+            keyUp("w", _pause=False)
+
+    @staticmethod
+    def _terrace_recovery_direction(reading):
+        if reading.spring[0] > 1215 and reading.wall[2] >= 1014:
+            return "d"
+        if reading.spring[0] < 1015:
+            return "a"
+        return None
+
+    def _terrace_return_to_spring(self, reading, direction, *, stalled):
+        spring_x = int(reading.spring[0])
+        if self.terrace_spring_returns >= 4:
+            self.action_status = f"回弹板未确认，已用完走位和脱困尝试（弹板 {spring_x}）"
+            return False
+        if not self._terrace_input_ready():
+            return False
+        seconds = min(.54, abs(spring_x - 1110) / 426)
+        if stalled and direction == "d":
+            sent = self._terrace_leap(direction, min(.12, seconds))
+            action = "向右跳离墙沿"
+        else:
+            sent = self._terrace_hold_direction(direction, seconds)
+            action = "向右回到弹板" if direction == "d" else "向左回到弹板"
+        if not sent:
+            return False
+        self.terrace_spring_returns += 1
+        self.terrace_return_probe = (spring_x, reading.wall[2], direction)
+        self.action_status = f"已发送{action}，等待弹板及灰墙位移（弹板 {spring_x}）"
+        log.info(self.action_status)
+        return True
+
+    def _terrace_hold_direction(self, direction, seconds):
+        from pyautogui import keyDown, keyUp
+
+        if not self._terrace_input_ready():
+            return False
+        deadline = time.monotonic() + seconds
+        keyDown(direction, _pause=False)
+        try:
+            while self._terrace_input_ready():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                time.sleep(min(.025, remaining))
+            return False
+        finally:
+            keyUp(direction, _pause=False)
+
+    def _terrace_input_ready(self):
+        pause_ctl.check_stop()
+        return not pause_ctl.is_paused() and self._has_focus()
+
+    def _tap_terrace_dash(self, direction):
+        from pyautogui import keyDown, keyUp, mouseDown, mouseUp, moveTo
+
+        box = self._relative_box(.791, .779, .025, .033)
+        x, y = auto.calculate_click_position(box, (random.randint(-3, 3), random.randint(-3, 3)))
+        if not self._terrace_input_ready():
+            return False
+        moveTo(x, y, duration=.09, _pause=False)
+        if not self._terrace_input_ready():
+            return False
+        # PC 版短按冲刺根据方向键确定方向。
+        keyDown(direction, _pause=False)
+        try:
+            time.sleep(.10)
+            if not self._terrace_input_ready():
+                return False
+            mouseDown(button="right", _pause=False)
+            try:
+                time.sleep(.07)
+            finally:
+                mouseUp(button="right", _pause=False)
+            return self._terrace_input_ready()
+        finally:
+            keyUp(direction, _pause=False)
+
+    def _relative_box(self, x, y, width, height):
+        image, bounds, scale = self.frame
+
+        def point(px, py):
+            return bounds[0] + round(px * image.width / scale), bounds[1] + round(py * image.height / scale)
+
+        return point(x, y), point(x + width, y + height)
+
+    def _record_terrace_dash(self, before, section, attempt, *, left=.18, right=.81, aimed=None, flight=(), landing=False):
+        trace = [("before", before)]
+        if aimed is not None:
+            trace.append(("aimed", aimed))
+        trace.extend(flight)
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{section}-{attempt}"
+        timings = [("released", .11), ("settled", .36)]
+        if landing:
+            timings.append(("landing", 1.10))
+        for phase, delay in timings:
+            time.sleep(delay)
+            if not self._terrace_input_ready():
+                break
+            shot = Screenshot.take_screenshot(auto.window_title)
+            if shot:
+                trace.append((phase, shot[0]))
+        trace_dir = Path(error_screenshots_dir())
+        try:
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            for phase, image in trace:
+                width, height = image.size
+                image.crop((round(left * width), round(.09 * height), round(right * width),
+                            round(.86 * height))).save(trace_dir / f"terrace-{stamp}-{phase}.png")
+        except OSError as error:
+            log.warning(f"露台冲刺诊断图保存失败：{error}")
 
     def return_from_jump(self):
         """仅在识别出游戏手机的专用按钮后离开二次元。"""
@@ -369,13 +2034,66 @@ class WindowsRouteDriver:
         y = bounds[1] + int(TOOLBAR_Y * image.height / (1080 * scale))
         return (x - 10, y - 6), (x + 10, y + 6)
 
+    def _phone_reply(self):
+        if not phone_reply_row(self.frame[0], Crop.PHONE_MSG) or not self._match(PHONE_THREAD):
+            return None
+        previous = auto.ocr_result
+        try:
+            with self._crop(Crop.PHONE_MSG):
+                auto.perform_ocr()
+                label = "".join(text.strip() for _, (text, confidence) in auto.ocr_result if confidence >= .75)
+                if not label:
+                    return None
+                x, y, _, _ = auto.screenshot_pos
+                scale = auto.screenshot_scale_factor
+                target = (x, y), (x + round(auto.screenshot.width / scale), y + round(auto.screenshot.height / scale))
+                return label, target
+        finally:
+            auto.ocr_result = previous
+
+    def _watch_field_report(self, close_phone, now):
+        self.movie_present = now
+        complete = bool(self._match(FIELD_REPORT_TAIL))
+        candidate = "close-field-report" if complete else "scroll-field-report"
+        if self.movie_pending is None or self.movie_pending[0] != candidate:
+            self.movie_pending = candidate, now
+            return
+        if now - self.movie_pending[1] < (3.0 if complete else 2.0):
+            return
+        if complete:
+            if candidate not in self.movie_acted and self._click(close_phone):
+                self.movie_acted.add(candidate)
+                self.action_status = "已读完外勤专员短信，继续播放剧情"
+                log.info(self.action_status)
+            return
+        if self.field_report_scrolls >= 2:
+            self.action_status = "等待识别外勤专员短信的末条消息"
+            return
+        pane = self._match(FIELD_REPORT_LINK) or self._relative_box(*FIELD_REPORT_LINK.crop)
+        (left, top), (right, bottom) = pane
+        if auto.mouse_move((left + right) // 2, (top + bottom) // 2) is False or not self._has_focus():
+            return
+        if auto.mouse_scroll(2, direction=-1) is not False:
+            self.field_report_scrolls += 1
+            self.movie_pending = None
+            self.action_status = "已翻阅外勤专员短信，等待末条消息"
+            log.info(self.action_status)
+
     def play_story(self):
         """让游戏自动播完语音和过场。仅对已识别的控件或对话选项发送输入。"""
         if self.frame is None or not self._has_focus():
             self.movie_pending = None
             return
         now = time.monotonic()
-        if (close_phone := self._match(PHONE_CLOSE)) and self._match(PHONE_FINISHED):
+        close_phone = self._match(PHONE_CLOSE)
+        if not close_phone:
+            self.field_report_active = False
+            self.field_report_scrolls = 0
+        elif self.field_report_active or self._match(FIELD_REPORT_PHONE_SCENE):
+            self.field_report_active = True
+            self._watch_field_report(close_phone, now)
+            return
+        if close_phone and self._match(PHONE_FINISHED):
             self.movie_present = now
             if self.movie_pending is None or self.movie_pending[0] != "close-phone":
                 self.movie_pending = "close-phone", now
@@ -383,6 +2101,18 @@ class WindowsRouteDriver:
                   and self._click(close_phone)):
                 self.movie_acted.add("close-phone")
                 log.info("短信已显示对话结束，关闭短信并继续播放剧情")
+            return
+        if reply := self._phone_reply():
+            label, target = reply
+            candidate = "phone-reply", label
+            self.movie_present = now
+            if self.movie_pending is None or self.movie_pending[0] != candidate:
+                self.movie_pending = candidate, now
+            elif (now - self.movie_pending[1] >= CHOICE_DELAY and candidate not in self.movie_acted
+                  and self._click(target)):
+                self.movie_acted.add(candidate)
+                self.action_status = "已选择剧情短信回复"
+                log.info(self.action_status)
             return
         battle_off = self._match(AUTO_BATTLE_OFF)
         if battle_off:
@@ -486,16 +2216,6 @@ class WindowsChestDriver(WindowsRouteDriver):
                 return True
             time.sleep(.25)
         return False
-
-    def _labels(self, crop, minimum=.73):
-        previous = auto.ocr_result
-        try:
-            with self._crop(crop):
-                auto.perform_ocr()
-                return [text.strip() for _, (text, confidence) in auto.ocr_result
-                        if confidence >= minimum and text.strip()]
-        finally:
-            auto.ocr_result = previous
 
     def _jump_reward(self):
         labels = self._labels(CHEST_REWARD_SIDE, minimum=.69)
@@ -851,12 +2571,6 @@ class WindowsChestDriver(WindowsRouteDriver):
         if board in ("rotate", "tanuki", "pyxis"):
             return self._solve_world_puzzle(board, check=check, clock=clock)
         return False
-
-    def _relative_box(self, x, y, width, height):
-        image, bounds, scale = self.frame
-        def point(px, py):
-            return bounds[0] + round(px * image.width / scale), bounds[1] + round(py * image.height / scale)
-        return point(x, y), point(x + width, y + height)
 
     def act_chest(self, command):
         if not self._has_focus() or self.frame is None:

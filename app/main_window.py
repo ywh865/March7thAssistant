@@ -38,9 +38,11 @@ from .components.evey_animation import EveyAnimation
 
 from .card.messagebox_custom import MessageBoxSupport
 from .tools.check_update import checkUpdate
+from .tools.network_check import NetworkCheckThread
 from .tools.check_theme_change import checkThemeChange, applyTheme
 from .tools.announcement import checkAnnouncement
 from .tools.disclaimer import disclaimer
+from module.setup.state import disclaimer_accepted
 
 from module.config import cfg
 from app.tools.adb_service import display_connection
@@ -50,7 +52,6 @@ from module.game import get_game_controller
 from module.localization import tr
 from module.screen import screen
 from tasks.tool import stop_plot
-import base64
 import os
 import sys
 
@@ -272,6 +273,7 @@ class MainWindow(FluentWindow):
         self._config_reload_timer = QTimer(self)
         self._config_reload_timer.setSingleShot(True)
         self._config_reload_timer.timeout.connect(self._on_config_file_changed)
+        self._quitting = False
         self._startup_checks_timer = QTimer(self)
         self._startup_checks_timer.setSingleShot(True)
         self._startup_checks_timer.timeout.connect(self._runStartupChecks)
@@ -345,9 +347,12 @@ class MainWindow(FluentWindow):
         推迟一拍不影响用户看到界面，提示出现也只是晚了一瞬。用可取消的定时器，
         首次配置向导打开期间要取消，避免向导还没结束就弹出更新提示。
         """
-        self._startup_checks_timer.start(delay)
+        if not self._quitting:
+            self._startup_checks_timer.start(delay)
 
     def _runStartupChecks(self):
+        if self._quitting:
+            return
         try:
             checkUpdate(self, flag=True)
             checkAnnouncement(self)
@@ -868,7 +873,7 @@ class MainWindow(FluentWindow):
         self.splashScreen.finish()
 
         # 免责声明可能退出进程，要先于后台线程：线程运行时退出会触发 Qt Fatal 中止
-        if not cfg.get_value(base64.b64decode("YXV0b191cGRhdGU=").decode("utf-8")):
+        if not disclaimer_accepted(cfg):
             disclaimer(self)
 
         self.themeListener = checkThemeChange(self)
@@ -1564,11 +1569,20 @@ class MainWindow(FluentWindow):
         """执行退出前的清理并退出程序
         e: 可选的 QCloseEvent，用于调用 e.accept()
         """
+        if self._quitting:
+            if e is not None:
+                e.accept()
+            return
         close_twin = getattr(self.builtPage('toolsInterface'), "closeDesktopTwin", None)
         if close_twin and not close_twin():
             if e is not None:
                 e.ignore()
             return
+        # 保存窗口和清理任务期间会处理 Qt 事件，先停止定时器并拦住已排队的回调。
+        self._quitting = True
+        self._startup_checks_timer.stop()
+        for check in self.findChildren(NetworkCheckThread):
+            check.cancelAndWait()
         self._cancelTaskExit()
         # 保存窗口尺寸和最大化状态
         log.info(f"[config-save] 主程序退出，保存窗口状态 PID={os.getpid()}（更新期间此处会与更新器并发写配置）")

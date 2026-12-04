@@ -6942,7 +6942,9 @@ msgstr "Sign in on the Android device or emulator, then try again."
 
 #: module/game/adb_transport.py:496
 msgid "未能唤醒 Android 设备，请检查设备电源状态后重试"
-msgstr "Could not wake the Android device. Check that it is powered on, then try again."
+msgstr ""
+"Could not wake the Android device. Check that it is powered on, then try "
+"again."
 
 #: module/game/adb.py:152
 msgid "Android 游戏进程已退出，请检查游戏与设备的后台设置后重试"
@@ -8187,8 +8189,8 @@ msgstr "Long Night"
 #: module/game/adb_ready.py:118
 msgid "等待列车补给弹窗关闭并返回主界面超时，请在游戏中检查领取状态"
 msgstr ""
-"Timed out waiting for the Express Supply pop-up to close and the main "
-"screen to return. Check in-game whether you received the reward."
+"Timed out waiting for the Express Supply pop-up to close and the main screen"
+" to return. Check in-game whether you received the reward."
 
 #: app/sub_interfaces/hotkey_interface.py:58
 msgid "自动识别游戏按键"
@@ -8303,7 +8305,9 @@ msgstr "Couldn’t change the Desktop Twin password. Try again shortly."
 
 #: app/tools/desktop_twin_password_dialog.py:114
 msgid "分身凭据已在其他位置更改，请核对后再操作。"
-msgstr "The saved credentials changed elsewhere. Check the account before continuing."
+msgstr ""
+"The saved credentials changed elsewhere. Check the account before "
+"continuing."
 
 #: app/data_settings.py:30
 msgid "数据已移到 userdata 文件夹"
@@ -8311,7 +8315,9 @@ msgstr "Your data has moved to the userdata folder"
 
 #: app/data_settings.py:31
 msgid "设置、账号、流程编排和记录现在都保存在这个文件夹里，迁移前的副本在 userdata\\backup。"
-msgstr "Settings, accounts, workflows and records are now in this folder. The original backup is in userdata\\backup."
+msgstr ""
+"Settings, accounts, workflows and records are now in this folder. The "
+"original backup is in userdata\\backup."
 
 #: app/data_settings.py:32 app/data_settings.py:62
 msgid "打开文件夹"
@@ -8335,7 +8341,9 @@ msgstr "Back up data"
 
 #: app/data_settings.py:64
 msgid "把设置、账号、流程编排和各种记录打包成一个 zip 文件，不含日志和云游戏浏览器数据"
-msgstr "Save settings, accounts, workflows and records in a ZIP file. Logs and cloud gaming browser data are excluded."
+msgstr ""
+"Save settings, accounts, workflows and records in a ZIP file. Logs and cloud"
+" gaming browser data are excluded."
 
 #: app/data_settings.py:105 app/data_settings.py:65
 msgid "选择备份文件"
@@ -8347,7 +8355,9 @@ msgstr "Restore from backup"
 
 #: app/data_settings.py:66
 msgid "恢复前会自动备份当前数据，恢复后需要重启小助手"
-msgstr "Your current data is backed up before restoring. Restart the assistant afterward."
+msgstr ""
+"Your current data is backed up before restoring. Restart the assistant "
+"afterward."
 
 #: app/data_settings.py:67
 msgid "选择文件夹"
@@ -8359,7 +8369,9 @@ msgstr "Import from an older installation"
 
 #: app/data_settings.py:68
 msgid "选择以前的小助手文件夹，把其中的设置、账号、流程编排和记录复制过来，导入前会自动备份当前数据"
-msgstr "Choose a previous installation to copy its settings, accounts, workflows and records. Your current data is backed up first."
+msgstr ""
+"Choose a previous installation to copy its settings, accounts, workflows and"
+" records. Your current data is backed up first."
 
 #: app/data_settings.py:69 app/data_settings.py:85
 msgid "导出排查包"
@@ -8367,7 +8379,9 @@ msgstr "Export diagnostic bundle"
 
 #: app/data_settings.py:70
 msgid "隐藏 Token、密码、Cookie 和推送密钥后，导出设置和最近一次运行的日志，可以直接发到群里或 Issue"
-msgstr "Export settings and the latest run log with tokens, passwords, cookies and notification keys masked for sharing in a group or issue."
+msgstr ""
+"Export settings and the latest run log with tokens, passwords, cookies and "
+"notification keys masked for sharing in a group or issue."
 
 #: app/data_settings.py:37
 msgid "截图"
@@ -8419,7 +8433,9 @@ msgstr "Data restored"
 
 #: app/data_settings.py:39
 msgid "{items}暂时沿用原位置，下次启动会再试。"
-msgstr "{items} will use their original location for now. Migration will be retried on the next launch."
+msgstr ""
+"{items} will use their original location for now. Migration will be retried "
+"on the next launch."
 
 #: app/data_settings.py:92
 msgid "文件保存失败"
@@ -8427,7 +8443,9 @@ msgstr "Could not save file"
 
 #: app/data_settings.py:51
 msgid "这次继续使用原来的位置，下次启动会再试。原因：{reason}"
-msgstr "The assistant will use the original location and try again on the next launch. Reason: {reason}"
+msgstr ""
+"The assistant will use the original location and try again on the next "
+"launch. Reason: {reason}"
 
 #: utils/data_backup.py:106
 msgid "请选择 ZIP 文件"
@@ -8499,7 +8517,9 @@ msgstr "The settings file does not contain a valid YAML configuration."
 
 #: utils/data_migration.py:25
 msgid "userdata 与原数据目录重叠，无法安全移动文件"
-msgstr "The userdata folder overlaps the original data folder, so the files cannot be moved safely."
+msgstr ""
+"The userdata folder overlaps the original data folder, so the files cannot "
+"be moved safely."
 
 #: utils/data_migration.py:26
 msgid "迁移记录格式无效"
@@ -8535,7 +8555,9 @@ msgstr "A file name conflicts with an existing folder: {path}"
 
 #: utils/data_migration.py:33
 msgid "上次还原尚未完成，请在设置的「数据」标签重新选择备份文件或导入文件夹。"
-msgstr "The previous restore did not finish. In Settings, open the Data tab and select the backup file or import folder again."
+msgstr ""
+"The previous restore did not finish. In Settings, open the Data tab and "
+"select the backup file or import folder again."
 
 #: module/overview/snapshot.py
 msgid "{name}没有完成"
@@ -8835,7 +8857,9 @@ msgstr "Completed tasks will be checked again when the run starts."
 
 #: module/overview/cards.py
 msgid "要在其他设备收到任务通知，请开启推送并设置渠道。"
-msgstr "Enable notifications and set up a channel to receive task updates on another device."
+msgstr ""
+"Enable notifications and set up a channel to receive task updates on another"
+" device."
 
 #: module/overview/cards.py:15
 msgid "读取培养目标"
@@ -8859,7 +8883,9 @@ msgstr "In progress"
 
 #: module/overview/samples.py
 msgid "连续几次未能识别副本结算画面，已保存日志供检查。"
-msgstr "The challenge results screen could not be recognized after several attempts. The log is available for review."
+msgstr ""
+"The challenge results screen could not be recognized after several attempts."
+" The log is available for review."
 
 #: module/overview/cards.py
 msgid "选择游戏的可执行文件后即可开始。"
@@ -8895,7 +8921,9 @@ msgstr "Claim enabled rewards"
 
 #: module/overview/cards.py
 msgid "上次启动时游戏要求重新登录，请打开本地客户端登录。"
-msgstr "The game requested sign-in on its last launch. Open the local client and sign in."
+msgstr ""
+"The game requested sign-in on its last launch. Open the local client and "
+"sign in."
 
 #: module/overview/cards.py
 msgid "上次运行需要登录"
@@ -8903,7 +8931,9 @@ msgstr "Sign-in was required on the last run"
 
 #: module/overview/cards.py
 msgid "云游戏等待登录超时，请打开云游戏完成登录。"
-msgstr "Cloud gaming timed out waiting for sign-in. Open the cloud client and sign in."
+msgstr ""
+"Cloud gaming timed out waiting for sign-in. Open the cloud client and sign "
+"in."
 
 #: module/overview/cards.py:24
 msgid "合成材料"
@@ -10735,11 +10765,15 @@ msgstr "Updating warp records from the game is available only on Windows."
 
 #: utils/gacha_transaction.py:33
 msgid "导入中断后文件又发生了变化，请核对原件与备份：{path}"
-msgstr "The file changed after the import was interrupted. Check it against its backup: {path}"
+msgstr ""
+"The file changed after the import was interrupted. Check it against its "
+"backup: {path}"
 
 #: module/gacha/transfer.py:31
 msgid "导入文件中有重复的星铁 UID，请核对文件。"
-msgstr "The file lists the same Star Rail UID more than once. Check the file and try again."
+msgstr ""
+"The file lists the same Star Rail UID more than once. Check the file and try"
+" again."
 
 #: app/content/gacha_dialogs.py:45
 msgid "导入方式：保留已有记录，补充新记录，自动跳过重复内容。"
@@ -10755,7 +10789,8 @@ msgstr "The warp import backup has an invalid name: {path}"
 
 #: module/gacha/store.py:115
 msgid "抽卡导入尚未完成，请在正常启动小助手后重试。"
-msgstr "A warp import is unfinished. Start the assistant normally and try again."
+msgstr ""
+"A warp import is unfinished. Start the assistant normally and try again."
 
 #: utils/gacha_transaction.py:28
 msgid "抽卡导入恢复记录无效：{path}"
@@ -10779,7 +10814,9 @@ msgstr "The file was exported, but its folder could not be opened."
 
 #: module/gacha/store.py:131
 msgid "旧抽卡记录尚未合并，请先在抽卡页查看文件：{path}"
-msgstr "The old warp records have not been merged. Check the file on the warp records page: {path}"
+msgstr ""
+"The old warp records have not been merged. Check the file on the warp "
+"records page: {path}"
 
 #: module/gacha/update.py:50
 msgid "未知的更新方式。"
@@ -10787,11 +10824,15 @@ msgstr "Unknown update mode."
 
 #: module/gacha/fetch.py:220
 msgid "本页记录的账号、语言或卡池不一致，已停止更新。"
-msgstr "The account, language, or warp type differs on this page. The update stopped."
+msgstr ""
+"The account, language, or warp type differs on this page. The update "
+"stopped."
 
 #: app/content/gacha_dialogs.py:44
 msgid "此操作会用导入文件中的记录替换目前保存的全部记录。原有记录不会保留在当前列表中。"
-msgstr "Importing will replace all saved records for the listed accounts. Their previous records will be removed from the current list."
+msgstr ""
+"Importing will replace all saved records for the listed accounts. Their "
+"previous records will be removed from the current list."
 
 #: module/gacha/transfer.py:155
 msgid "没有可导出的抽卡记录。"
@@ -10803,7 +10844,9 @@ msgstr "The game returned no warp records with a UID."
 
 #: module/gacha/fetch.py:214
 msgid "记录分页没有前进，请重新打开游戏抽卡记录后重试。"
-msgstr "The next page of records could not be reached. Reopen the in-game warp history and try again."
+msgstr ""
+"The next page of records could not be reached. Reopen the in-game warp "
+"history and try again."
 
 #: module/gacha/transfer.py:28
 msgid "请选择 UIGF v4 格式的文件。"
@@ -10826,8 +10869,20 @@ msgid "账号 UID：{uid}"
 msgstr "Account UID: {uid}"
 
 #: app/content/gacha_dialogs.py:36
-msgid "账号 UID：{uid}\n现有记录：{existing} 条\n文件记录：{incoming} 条\n新增记录：{added} 条\n重复记录：{duplicates} 条\n导入后：{total} 条"
-msgstr "Account UID: {uid}\nExisting records: {existing}\nRecords in file: {incoming}\nNew records: {added}\nDuplicates: {duplicates}\nTotal after import: {total}"
+msgid ""
+"账号 UID：{uid}\n"
+"现有记录：{existing} 条\n"
+"文件记录：{incoming} 条\n"
+"新增记录：{added} 条\n"
+"重复记录：{duplicates} 条\n"
+"导入后：{total} 条"
+msgstr ""
+"Account UID: {uid}\n"
+"Existing records: {existing}\n"
+"Records in file: {incoming}\n"
+"New records: {added}\n"
+"Duplicates: {duplicates}\n"
+"Total after import: {total}"
 
 #: app/content/gacha_update.py:71
 msgid "还没有成功更新过抽卡记录。"
@@ -10835,15 +10890,20 @@ msgstr "Warp records have not been updated successfully yet."
 
 #: module/gacha/store.py:83
 msgid "抽卡记录文件无法解析，请检查文件或从备份恢复。"
-msgstr "The warp records file could not be read. Check the file or restore a backup."
+msgstr ""
+"The warp records file could not be read. Check the file or restore a backup."
 
 #: module/gacha/update.py:70
 msgid "游戏返回的抽卡记录不完整，请重新打开跃迁记录后重试。"
-msgstr "The game returned incomplete warp records. Reopen the in-game warp history and try again."
+msgstr ""
+"The game returned incomplete warp records. Reopen the in-game warp history "
+"and try again."
 
 #: utils/data_backup.py:151
 msgid "所选目录的抽卡导入尚未完成，请先在原安装中打开抽卡页。"
-msgstr "A warp import is unfinished in the selected folder. Open the warp records page in the original installation first."
+msgstr ""
+"A warp import is unfinished in the selected folder. Open the warp records "
+"page in the original installation first."
 
 #: app/gacha/cards.py:135
 msgid "当前保底"
@@ -10891,7 +10951,8 @@ msgstr "Warps per 5★"
 
 #: app/gacha/cards.py:189
 msgid "另有 {count} 个五星超过 {limit} 抽，可能是记录不完整"
-msgstr "5★ results beyond {limit} warps: {count}. Some records may be missing."
+msgstr ""
+"5★ results beyond {limit} warps: {count}. Some records may be missing."
 
 #: app/gacha/cards.py:218
 msgid "五星记录"
@@ -11063,23 +11124,33 @@ msgstr "No Warp records yet"
 
 #: app/gacha/empty.py:113
 msgid "小助手读取的是游戏里的跃迁记录页，不会改动游戏数据。三步就好："
-msgstr "The assistant reads your in-game Warp history without changing game data. Follow these three steps."
+msgstr ""
+"The assistant reads your in-game Warp history without changing game data. "
+"Follow these three steps."
 
 #: app/gacha/empty.py:115
 msgid "这台电脑上不能从游戏更新抽卡记录，可以导入其他工具导出的文件。"
-msgstr "This computer cannot update Warp records from the game. You can import a file from another tool."
+msgstr ""
+"This computer cannot update Warp records from the game. You can import a "
+"file from another tool."
 
 #: app/gacha/empty.py:116
 msgid "在游戏里打开「跃迁」→「查看详情」→「跃迁记录」，等记录页加载出来"
-msgstr "In the game, open Warp → View Details → Records and wait for your history to load."
+msgstr ""
+"In the game, open Warp → View Details → Records and wait for your history to"
+" load."
 
 #: app/gacha/empty.py:117
 msgid "回到这里点「更新记录」，第一次会读取全部历史，可能需要一两分钟"
-msgstr "Return here and select Update records. The first update reads your full history and may take a minute or two."
+msgstr ""
+"Return here and select Update records. The first update reads your full "
+"history and may take a minute or two."
 
 #: app/gacha/empty.py:118
 msgid "换过电脑？也可以导入其他工具导出的 UIGF / SRGF 文件"
-msgstr "Changed computers? You can also import a UIGF or SRGF file from another tool."
+msgstr ""
+"Changed computers? You can also import a UIGF or SRGF file from another "
+"tool."
 
 #: app/gacha/empty.py:122
 msgid "更新记录"
@@ -11107,7 +11178,8 @@ msgstr "No data yet"
 
 #: app/warp_interface.py:199
 msgid "有 {count} 个抽卡记录文件没能读取，记录暂时不会显示："
-msgstr "Unreadable Warp files: {count}. Their records are unavailable for now."
+msgstr ""
+"Unreadable Warp files: {count}. Their records are unavailable for now."
 
 #: app/warp_interface.py:202
 msgid "还有 {count} 个"
@@ -11207,7 +11279,8 @@ msgstr "Records cleared"
 
 #: app/warp_interface.py:340
 msgid "UID {uid} 的记录已清空，原文件的备份留在数据文件夹里"
-msgstr "Records for UID {uid} have been cleared. A backup is in the data folder."
+msgstr ""
+"Records for UID {uid} have been cleared. A backup is in the data folder."
 
 #: app/warp_interface.py:342
 msgid "清空失败"
@@ -11223,7 +11296,9 @@ msgstr "Warp history link copied"
 
 #: app/warp_interface.py:350
 msgid "链接里有临时登录凭据，只发给你信任的工具"
-msgstr "This link contains temporary sign-in credentials. Share it only with tools you trust."
+msgstr ""
+"This link contains temporary sign-in credentials. Share it only with tools "
+"you trust."
 
 #: app/run/history.py:83
 msgid "{count} 个账号"
@@ -12281,11 +12356,15 @@ msgstr ". Updates after each run."
 
 #: module/accounts/store.py:22
 msgid "账号列表曾经损坏，已按登录快照重建，损坏的副本留在账号文件夹里"
-msgstr "The account list was damaged and has been rebuilt from login snapshots. The damaged copy is in the account folder."
+msgstr ""
+"The account list was damaged and has been rebuilt from login snapshots. The "
+"damaged copy is in the account folder."
 
 #: module/accounts/store.py:23
 msgid "{account} 的 {name} 曾经损坏，已从空数据开始，损坏的副本留在账号文件夹里"
-msgstr "{name} for {account} was damaged and now starts empty. The damaged copy is in the account folder."
+msgstr ""
+"{name} for {account} was damaged and now starts empty. The damaged copy is "
+"in the account folder."
 
 #: module/accounts/store.py:24
 msgid "旧账号名称无法读取，可重新命名"
@@ -12293,7 +12372,9 @@ msgstr "The old account name could not be read. Rename the account."
 
 #: module/accounts/store.py:25
 msgid "部分登录快照无法校验，请在客户端重新保存"
-msgstr "Some login snapshots could not be verified. Save them again from the game client."
+msgstr ""
+"Some login snapshots could not be verified. Save them again from the game "
+"client."
 
 #: module/accounts/store.py:26
 msgid "旧快照损坏，已保留此前可用的备份"
@@ -12301,11 +12382,14 @@ msgstr "The old snapshot is damaged. The last working backup has been kept."
 
 #: module/accounts/store.py:27
 msgid "暂时无法整理账号目录，本次按只读方式显示资料"
-msgstr "The account folder can't be updated right now. Showing it as read-only."
+msgstr ""
+"The account folder can't be updated right now. Showing it as read-only."
 
 #: module/accounts/store.py:28
 msgid "部分旧账号文件尚未转换，原件已保留，下次打开时重试"
-msgstr "Some old account files weren't converted. The originals are kept and will be retried next time."
+msgstr ""
+"Some old account files weren't converted. The originals are kept and will be"
+" retried next time."
 
 #: module/accounts/store.py:29
 msgid "旧账号缺少登录快照，相关文件已保留"
@@ -12385,7 +12469,9 @@ msgstr "You can change this in Settings › Run mode."
 
 #: app/setup/steps.py:703
 msgid "任务完成或失败时告诉你。可以跳过，以后在「设置 › 消息推送」添加。"
-msgstr "Get notified when tasks finish or fail. You can skip this and add a channel in Settings › Push Notification later."
+msgstr ""
+"Get notified when tasks finish or fail. You can skip this and add a channel "
+"in Settings › Push Notification later."
 
 #: app/setup/steps.py:702
 msgid "做完了怎么通知你？"
@@ -12401,7 +12487,9 @@ msgstr "Select all"
 
 #: app/setup/steps.py:210
 msgid "关闭 HDR、N 卡滤镜、帧率显示和微星小飞机等悬浮窗"
-msgstr "Turn off HDR, NVIDIA filters, FPS counters and overlays such as MSI Afterburner."
+msgstr ""
+"Turn off HDR, NVIDIA filters, FPS counters and overlays such as MSI "
+"Afterburner."
 
 #: app/setup/steps.py:412
 msgid "准备云游戏"
@@ -12429,7 +12517,9 @@ msgstr "Dailies only"
 
 #: app/setup/steps.py:29
 msgid "只支持清体力、每日实训、领取奖励和历战余响"
-msgstr "Supports Spend Power, Daily Training, reward collection and Echo of War only."
+msgstr ""
+"Supports Spend Power, Daily Training, reward collection and Echo of War "
+"only."
 
 #: app/content/setup_model.py:382
 msgid "只有 Windows 通知"
@@ -12457,11 +12547,15 @@ msgstr "Wizard"
 
 #: app/setup/steps.py:614
 msgid "国际服各服务器不同，请换算成电脑时间，用来判断今天做没做完"
-msgstr "Enter the server reset hour in your PC's local time so daily progress resets correctly."
+msgstr ""
+"Enter the server reset hour in your PC's local time so daily progress resets"
+" correctly."
 
 #: app/setup/steps.py:335
 msgid "在后台运行，看不到画面；锄大地和模拟宇宙不支持"
-msgstr "Runs without a window. Fhoe-Rail and Simulated Universe need a visible window."
+msgstr ""
+"Runs without a window. Fhoe-Rail and Simulated Universe need a visible "
+"window."
 
 #: app/setup/steps.py:25
 msgid "在浏览器里运行，不占显卡，也可以无窗口运行"
@@ -12497,11 +12591,15 @@ msgstr "Schedule and finish action"
 
 #: app/setup/steps.py:651
 msgid "定时运行需要小助手保持打开，可以最小化到托盘；电脑不能睡眠。"
-msgstr "Keep the assistant open and your PC awake. You can minimize it to the system tray."
+msgstr ""
+"Keep the assistant open and your PC awake. You can minimize it to the system"
+" tray."
 
 #: app/setup/steps.py:338
 msgid "小助手会打开浏览器，请在里面登录米哈游账号，之后会记住登录"
-msgstr "Sign in to your HoYoverse account in the browser that opens. Your login is saved."
+msgstr ""
+"Sign in to your HoYoverse account in the browser that opens. Your login is "
+"saved."
 
 #: app/setup/steps.py:421
 msgid "小助手需要知道 StarRail.exe 的位置，才能替你启动游戏。"
@@ -12537,7 +12635,9 @@ msgstr "Start menu"
 
 #: module/setup/run_plan.py:210
 msgid "开机启动设置失败，请检查 Windows 计划任务权限后重试。"
-msgstr "Could not change startup settings. Check Windows Task Scheduler permissions and try again."
+msgstr ""
+"Could not change startup settings. Check Windows Task Scheduler permissions "
+"and try again."
 
 #: module/search/terms.py:7
 msgid "引导"
@@ -12565,7 +12665,9 @@ msgstr "Selected manually"
 
 #: app/setup/steps.py:384
 msgid "手机：在开发者选项打开 USB 调试，用数据线连接后允许调试"
-msgstr "Phone: enable USB debugging in Developer options, connect by cable and allow debugging."
+msgstr ""
+"Phone: enable USB debugging in Developer options, connect by cable and allow"
+" debugging."
 
 #: app/content/settings/advanced.py:25
 msgid "打开向导"
@@ -12577,7 +12679,9 @@ msgstr "Open Overview and select Start full run."
 
 #: app/setup/steps.py:493
 msgid "打开的项目会加入「完整运行」，已经做完的会自动跳过。之后可以在「任务」页细调。"
-msgstr "Selected tasks join Full Run. Completed tasks are skipped. You can change these on the Task page."
+msgstr ""
+"Selected tasks join Full Run. Completed tasks are skipped. You can change "
+"these on the Task page."
 
 #: app/content/setup_model.py:413
 msgid "找到游戏"
@@ -12597,11 +12701,14 @@ msgstr "About {daily} a day, plus {weekly} a week on a typical setup."
 
 #: app/setup/steps.py:756
 msgid "接下来点「开始完整运行」就可以，以后改主意随时再调。"
-msgstr "Select Start full run when you’re ready. You can change these settings anytime."
+msgstr ""
+"Select Start full run when you’re ready. You can change these settings "
+"anytime."
 
 #: app/setup/steps.py:22
 msgid "支持全部任务，可以在前台运行，也可以设成后台运行，边挂机边用电脑"
-msgstr "All tasks are supported. Use background mode to keep working on your PC."
+msgstr ""
+"All tasks are supported. Use background mode to keep working on your PC."
 
 #: module/search/terms.py:7
 msgid "新手"
@@ -12641,11 +12748,15 @@ msgstr "Windowed"
 
 #: app/content/setup_model.py:134
 msgid "桌面分身正在使用设置，请回到主桌面并结束托管后打开向导。"
-msgstr "Desktop Twin is using these settings. Return to the main desktop and end hosting to open the wizard."
+msgstr ""
+"Desktop Twin is using these settings. Return to the main desktop and end "
+"hosting to open the wizard."
 
 #: app/setup/steps.py:385
 msgid "模拟器：填地址后点「连接」，MuMu 默认是 127.0.0.1:16384"
-msgstr "Emulator: enter its address and select Connect. MuMu’s default is 127.0.0.1:16384."
+msgstr ""
+"Emulator: enter its address and select Connect. MuMu’s default is "
+"127.0.0.1:16384."
 
 #: app/setup/dialog.py:119
 msgid "欢迎使用三月七小助手"
@@ -12701,7 +12812,9 @@ msgstr "Open the assistant and start Full Run at sign-in."
 
 #: app/setup/steps.py:261
 msgid "没有自动找到游戏，请选择安装目录里的 StarRail.exe。也可以先跳过，以后在「设置 › 运行方式」设置。"
-msgstr "Game not found. Choose StarRail.exe in the install folder, or skip and set it later in Settings › Run mode."
+msgstr ""
+"Game not found. Choose StarRail.exe in the install folder, or skip and set "
+"it later in Settings › Run mode."
 
 #: app/content/setup_model.py:382
 msgid "没有通知"
@@ -12745,11 +12858,15 @@ msgstr "Game language is set to Simplified Chinese."
 
 #: module/setup/run_plan.py:160
 msgid "现有定时计划无法读取，请到「运行」检查后再设置。"
-msgstr "Couldn’t read existing schedules. Check them on the Run page, then try again."
+msgstr ""
+"Couldn’t read existing schedules. Check them on the Run page, then try "
+"again."
 
 #: app/setup/steps.py:28
 msgid "用数据线或网络连接手机、模拟器，手机屏幕可以照常使用"
-msgstr "Connect a phone or emulator by USB or network. You can still use the phone screen."
+msgstr ""
+"Connect a phone or emulator by USB or network. You can still use the phone "
+"screen."
 
 #: app/setup/dialog.py:235
 msgid "电脑、云游戏或安卓设备"
@@ -12773,7 +12890,9 @@ msgstr "At Windows sign-in"
 
 #: app/setup/steps.py:652
 msgid "登录后大约半分钟开始，小助手会最小化到托盘。今天已经做完的任务会自动跳过。"
-msgstr "Starts about 30 seconds after sign-in, minimized to the tray. Tasks already done today are skipped."
+msgstr ""
+"Starts about 30 seconds after sign-in, minimized to the tray. Tasks already "
+"done today are skipped."
 
 #: app/setup/dialog.py:248
 msgid "第 {index} 步，共 {total} 步"
@@ -12905,7 +13024,9 @@ msgstr "Recommended. The built-in browser downloads on first use."
 
 #: app/setup/steps.py:27
 msgid "需要云游戏时长；锄大地和模拟宇宙要有窗口才能运行"
-msgstr "Requires cloud playtime. Fhoe-Rail and Simulated Universe need a visible window."
+msgstr ""
+"Requires cloud playtime. Fhoe-Rail and Simulated Universe need a visible "
+"window."
 
 #: module/setup/tasks.py:49
 msgid "需要前台全屏，通常超过 1 小时"
@@ -12929,7 +13050,8 @@ msgstr "Setup wizard"
 
 #: app/setup/steps.py:24
 msgid "默认在前台运行，任务期间会操作鼠标和键盘，先别用电脑"
-msgstr "Foreground mode uses your mouse and keyboard. Leave the PC idle during runs."
+msgstr ""
+"Foreground mode uses your mouse and keyboard. Leave the PC idle during runs."
 
 #: app/content/setup_model.py:52
 msgid "默认安装位置"
@@ -13534,7 +13656,10 @@ msgstr "Bustling Kitchen"
 
 #: app/tools_interface.py:136
 msgid "自动完成「剧场版绒绒号：欢闹厨房」：升级店铺、营业到终局，再到神的甜品店营业一轮。"
-msgstr "Automatically plays the Bustling Kitchen event: upgrades the shop, runs every shift through the finale, then runs one shift at the God's Dessert Shop."
+msgstr ""
+"Automatically plays the Bustling Kitchen event: upgrades the shop, runs "
+"every shift through the finale, then runs one shift at the God's Dessert "
+"Shop."
 
 #: module/docs/catalog.py:19
 msgid "功能与设置详解"
@@ -13544,23 +13669,26 @@ msgstr "Features and Settings"
 msgid "按界面位置查找每个页面和设置的说明。"
 msgstr "Find notes on every page and setting, arranged as in the app."
 
-#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+#: module/search/setting_text.py:190
+#: tasks/weekly/currency_wars_strategy.py:152
 msgid "那刻夏（A820）"
 msgstr "Anaxa (A820)"
 
-#: app/content/tasks/currencywars.py:57
+#: app/content/tasks/currencywars.py:56
 msgid "启用局内自动推荐攻略阵容"
-msgstr "Use the recommended in-game guide lineup"
+msgstr "Enable in-match auto-recommended lineup"
 
-#: module/search/setting_text.py:3
+#: module/search/setting_text.py:83
 msgid "启用局内自动推荐攻略阵容，失败时回退到所选货币战争策略阵容"
 msgstr ""
-"Use the recommended in-game guide lineup; fall back to the selected Currency"
-" Wars strategy if it cannot be read"
+"Enable in-match auto-recommended lineup; falls back to the selected Currency"
+" Wars strategy on failure"
 
 #: app/content/tasks/currencywars.py:58
 msgid "当自动读取推荐阵容失败时，会用你上面选的货币战争策略阵容"
-msgstr "If auto-reading the recommended lineup fails, the Currency Wars strategy selected above will be used"
+msgstr ""
+"If auto-reading the recommended lineup fails, the Currency Wars strategy "
+"selected above will be used"
 
 #: app/components/window_sidebar.py:47
 msgid "展开侧边栏"
@@ -13806,8 +13934,10 @@ msgid "还没领完"
 msgstr "Not claimed yet"
 
 #: module/special_catalog.py:53
-msgid "1 号位放远程普攻角色"
-msgstr "Put a character with a ranged basic attack in slot 1"
+msgid "推荐1号位放少女体型远程普攻角色"
+msgstr ""
+"We recommend placing a character with a young female body type and ranged "
+"basic attacks in slot 1"
 
 #: app/content/special_model.py:17
 msgid "上次完成"
@@ -14042,11 +14172,223 @@ msgstr "Track a nearby chest and verify that it opens."
 msgid "请先关闭工具箱里的自动对话。"
 msgstr "Turn off Auto Dialogue in the Toolbox first."
 
+#: module/game/adb.py:397
+msgid "Android 设备未安装 {game}"
+msgstr "The Android device does not have {game} installed"
+
+#: module/game/adb.py:399
+msgid "启动云·星穹铁道 App 需要新版设备端服务，请更新 adb_service_jar"
+msgstr ""
+"Starting the Cloud Star Rail app requires a newer device service. Please "
+"update adb_service_jar"
+
+#: module/game/adb_cloud.py:93
+msgid "云 App 页面持续未响应，已停止本次启动，请检查设备上的云游戏提示"
+msgstr ""
+"The Cloud app remained unresponsive. Startup has stopped. Please check the "
+"cloud gaming messages on the device"
+
+#: module/game/adb_cloud.py:139
+msgid "云 App 需要登录或安全验证，本次任务已中断，请先在设备上完成登录"
+msgstr ""
+"The Cloud app requires login or security verification. This task has "
+"stopped. Please complete login on the device first"
+
+#: module/game/adb_cloud.py:146
+msgid "云 App 要求使用星云币时长，当前未允许付费时长，本次任务已中断"
+msgstr ""
+"The Cloud app requires Nebula Coin playtime, but paid playtime is not "
+"enabled. This task has stopped"
+
+#: module/game/adb_cloud.py:152
+msgid "云 App 可用时长不足，本次任务已中断，请在云·星穹铁道 App 中检查剩余时长"
+msgstr ""
+"The Cloud app has insufficient playtime. This task has stopped. Please check"
+" the remaining time in the Cloud Star Rail app"
+
+#: module/game/adb_cloud.py:188
+msgid "cloud_game_max_queue_time 必须是有限的非负分钟数"
+msgstr ""
+"cloud_game_max_queue_time must be a finite, non-negative number of minutes"
+
+#: module/game/adb_cloud.py:225
+msgid "暂时无法确认云 App 的免费时长，本次启动已中断，请检查云游戏大厅"
+msgstr ""
+"The Cloud app's free playtime could not be confirmed. Startup has stopped. "
+"Please check the cloud gaming lobby"
+
+#: module/game/adb_cloud.py:229
+msgid "云 App 的免费时长已用完；允许使用星云币时长时，请设置 cloud_game_use_paid_time: true"
+msgstr ""
+"The Cloud app's free playtime has run out. To allow Nebula Coin playtime, "
+"set cloud_game_use_paid_time: true"
+
+#: module/game/adb_cloud.py:231
+msgid "云 App 的免费时长和星云币时长均已用完，本次任务已中断"
+msgstr ""
+"The Cloud app's free and Nebula Coin playtime have both run out. This task "
+"has stopped"
+
+#: module/game/adb_cloud.py:238
+msgid "云 App 排队超时，本次任务已中断，已保留当前排队现场"
+msgstr ""
+"The Cloud app queue timed out. This task has stopped, and the current queue "
+"has been preserved"
+
+#: module/game/adb_cloud.py:239
+msgid "云 App 启动超时，本次任务已中断，请在设备上检查登录、网络或云游戏提示"
+msgstr ""
+"The Cloud app startup timed out. This task has stopped. Please check login, "
+"network, or cloud gaming messages on the device"
+
+#: module/game/adb_transport.py:86
+msgid "adb_game_client 必须为 cn（国服原生 App）或 cloud（国服云·星穹铁道 App）"
+msgstr ""
+"adb_game_client must be cn (Chinese native app) or cloud (Chinese Cloud Star"
+" Rail app)"
+
+#: app/card/adb_setting_cards.py:461
+msgid "选设备上安装的那一个。云·星穹铁道不用下载游戏，但可能要排队，会用掉云游戏时长"
+msgstr ""
+"Choose the one installed on the device. Cloud StarRail doesn't need the game"
+" downloaded, but it may have a queue and uses cloud gaming time"
+
+#: app/card/adb_setting_cards.py:464
+msgid "{name}（暂不支持）"
+msgstr "{name} (not supported yet)"
+
+#: app/content/settings/run_mode.py:155
+msgid "允许使用移动数据"
+msgstr "Allow mobile data"
+
+#: app/content/settings/run_mode.py:156
+msgid "设备没连 Wi-Fi 时，云·星穹铁道会提示正在用流量。关闭时小助手会停止本次任务，打开后继续用流量玩"
+msgstr ""
+"When the device isn't on Wi-Fi, Cloud StarRail warns that it is using mobile"
+" data. When this is off, the assistant stops the current run; when on, it "
+"keeps playing over mobile data"
+
+#: app/setup/steps.py:407
+msgid "请先在设备上安装上面选的游戏，并手动登录一次"
+msgstr ""
+"Install the game selected above on the device and sign in once manually."
+
+#: app/tools/adb_service.py:254
+msgid "在设备上安装{game}，并先手动登录一次账号。"
+msgstr "Install {game} on the device and sign in once manually."
+
+#: app/tools/adb_service.py:285
+msgid "请在“游戏客户端”里重新选择设备上安装的游戏。"
+msgstr "Under \"Game client\", choose the game that is installed on the device."
+
+#: app/tools/adb_service.py:286
+msgid "云·星穹铁道的可用时长不够了。等有新的免费时长后再运行；有星云币时长又想用的话，在本页“云·星穹铁道”里打开“使用付费时长”。"
+msgstr ""
+"Cloud StarRail has run out of playtime. Run again once new free playtime is "
+"available. If you have Nebula Coin playtime and want to use it, turn on "
+"\"Use Paid Time\" under \"Cloud StarRail\" on this page."
+
+#: app/tools/adb_service.py:288
+msgid "云·星穹铁道要求用星云币时长才能进入游戏。确定要用的话，在本页“云·星穹铁道”里打开“使用付费时长”。"
+msgstr ""
+"Cloud StarRail requires Nebula Coin playtime to enter the game. If you want "
+"to use it, turn on \"Use Paid Time\" under \"Cloud StarRail\" on this page."
+
+#: app/tools/adb_service.py:290
+msgid "在设备上打开云·星穹铁道，确认大厅能正常显示免费时长，然后重新运行。"
+msgstr ""
+"Open Cloud StarRail on the device, make sure the lobby shows your free "
+"playtime, then run again."
+
+#: app/tools/adb_service.py:291
+msgid "排队超过了“最大排队等待时间”。可以错开高峰再运行，或在本页“云·星穹铁道”里调大这个时间。"
+msgstr ""
+"The queue took longer than \"Max Queue Wait Time\". Run again outside peak "
+"hours, or raise this time under \"Cloud StarRail\" on this page."
+
+#: app/tools/adb_service.py:292
+msgid "在本页“云·星穹铁道”里重新设置“最大排队等待时间”。"
+msgstr "Set \"Max Queue Wait Time\" again under \"Cloud StarRail\" on this page."
+
+#: app/tools/adb_service.py:293
+msgid "在设备上打开云·星穹铁道，看看是否需要登录、网络是否正常、有没有弹窗挡住，然后重新运行。"
+msgstr ""
+"Open Cloud StarRail on the device and check whether you need to sign in, "
+"whether the network works, and whether a pop-up is in the way, then run "
+"again."
+
+#: app/tools/adb_service.py:294
+msgid "云·星穹铁道的页面一直没有响应点按。在设备上打开它，关掉弹窗后重新运行。"
+msgstr ""
+"Cloud StarRail kept ignoring taps. Open it on the device, close any pop-ups,"
+" then run again."
+
+#: app/tools/adb_service.py:295
+msgid "让设备连上 Wi-Fi 后重新运行。确定要用流量的话，在本页“云·星穹铁道”里打开“允许使用移动数据”。"
+msgstr ""
+"Connect the device to Wi-Fi and run again. If you do want to use mobile "
+"data, turn on \"Allow mobile data\" under \"Cloud StarRail\" on this page."
+
+#: app/tools/adb_service.py:445
+msgid "已安装{game}"
+msgstr "{game} is installed"
+
+#: app/tools/adb_service.py:448
+msgid "设备上装的是{game}，可以在上方“游戏客户端”里改选。"
+msgstr ""
+"The device has {game} installed. You can switch to it under \"Game client\" "
+"above."
+
+#: app/tools/adb_service.py:450
+msgid "设备上没有安装{game}"
+msgstr "{game} is not installed on the device"
+
+#: module/game/adb_cloud.py:191
+msgid "云 App 提示正在使用移动数据，当前设置不允许用流量玩云游戏，本次任务已中断。连上 Wi-Fi 后重试，或在设置里打开「允许使用移动数据」"
+msgstr ""
+"The Cloud app says the device is on mobile data, and the current settings "
+"don't allow cloud gaming over mobile data, so this task has stopped. Connect"
+" to Wi-Fi and try again, or turn on \"Allow mobile data\" in Settings"
+
+#: module/game/adb_cloud.py:261
+msgid "云 App 的免费时长已用完。要用星云币时长继续，请在设置里打开「使用付费时长」"
+msgstr ""
+"The Cloud app's free playtime has run out. To continue with Nebula Coin "
+"playtime, turn on \"Use Paid Time\" in Settings"
+
+#: module/game/adb_cloud.py:270
+msgid "云 App 排队超时，本次任务已中断"
+msgstr "The Cloud app queue timed out. This task has stopped"
+
+#: module/search/setting_text.py:195
+msgid "B 服"
+msgstr "Mainland China (Bilibili)"
+
+#: module/game_clients.py:42
+msgid "《云·星穹铁道》"
+msgstr "Cloud StarRail"
+
+#: module/game_clients.py:46
+msgid "《崩坏：星穹铁道》B 服"
+msgstr "Honkai: Star Rail (mainland China, Bilibili)"
+
+#: module/game_clients.py:47
+msgid "《崩坏：星穹铁道》国际服"
+msgstr "Honkai: Star Rail (Global)"
+
+#: module/game_clients.py:40
+msgid "《崩坏：星穹铁道》官服"
+msgstr "Honkai: Star Rail (mainland China, official)"
+
+#: module/search/setting_text.py:195
+msgid "官服"
+msgstr "Mainland China (official)"
+
 #: module/overview/run_data.py:174
 msgid "与任务目标交互"
 msgstr "Interacting with the quest target"
 
-#: module/overview/run_data.py:254
+#: module/overview/run_data.py:234
 msgid "地图战利品 · {count}"
 msgstr "Area treasure · {count}"
 
@@ -14178,41 +14520,45 @@ msgstr "Moving the computing modules onto their matching bases"
 msgid "兆算玉璃已解开，等待机巧鸟战利品"
 msgstr "Circuit solved. Waiting for the Cycrane treasure"
 
-#: app/toolbox/field_ai.py:12
+#: app/toolbox/field_ai.py:13
 msgid "寻宝 AI 辅助"
 msgstr "Treasure Hunt AI"
 
-#: app/toolbox/field_ai.py:13
+#: app/toolbox/field_ai.py:14
 msgid "启用后，寻宝卡住时会把去除常见 UID 区域的游戏截图发送给所选服务。"
-msgstr "When stuck, send the selected service a game screenshot with the usual UID area masked."
+msgstr ""
+"When stuck, send the selected service a game screenshot with the usual UID "
+"area masked."
 
-#: app/toolbox/field_ai.py:16
+#: app/toolbox/field_ai.py:19
 msgid "卡住时向云端 AI 请求路线建议"
 msgstr "Ask cloud AI for directions when stuck"
 
-#: app/toolbox/field_ai.py:18
+#: app/toolbox/field_ai.py:21
 msgid "允许复核追踪标记后短距离移动一次"
 msgstr "Allow one short move after checking the marker"
 
-#: app/toolbox/field_ai.py:27
+#: app/toolbox/field_ai.py:30
 msgid "留空沿用此服务已保存的密钥"
 msgstr "Leave blank to keep this service’s saved key"
 
-#: app/toolbox/field_ai.py:28
+#: app/toolbox/field_ai.py:31
 msgid "兼容 Chat Completions 的 HTTPS 接口"
 msgstr "Chat Completions–compatible HTTPS endpoint"
 
-#: app/toolbox/field_ai.py:29
+#: app/toolbox/field_ai.py:32
 msgid "支持图片输入的模型名"
 msgstr "Model name with image input support"
 
-#: app/toolbox/field_ai.py:29
+#: app/toolbox/field_ai.py:32
 msgid "API 密钥"
 msgstr "API key"
 
-#: app/toolbox/field_ai.py:54
+#: app/toolbox/field_ai.py:58
 msgid "请核对 HTTPS 接口、模型名和 API 密钥。更换服务时需重新填写密钥。"
-msgstr "Check the HTTPS endpoint, model name, and API key. Enter a new key when changing services."
+msgstr ""
+"Check the HTTPS endpoint, model name, and API key. Enter a new key when "
+"changing services."
 
 #: app/tools_interface.py:129
 msgid "AI 辅助"
@@ -14270,46 +14616,52 @@ msgstr "Waiting to wake the Dream Ticker"
 msgid "等待游戏显示怪梦积木"
 msgstr "Waiting for the Eerie Building Blocks reward"
 
-#: module/overview/run_data.py:232
+#: module/overview/run_data.py:245
 msgid "正在请云端 AI 分析卡关画面"
 msgstr "Cloud AI is analyzing the game screen"
 
-#: module/overview/run_data.py:233
+#: module/overview/run_data.py:246
 msgid "AI 路线建议"
 msgstr "AI Route Suggestions"
 
-#: module/overview/run_data.py:234
+#: module/overview/run_data.py:247
 msgid "正在复核 AI 建议的移动"
 msgstr "Checking the move suggested by AI"
 
-#: module/overview/run_data.py:235
+#: module/overview/run_data.py:248
 msgid "已确认移动有效，继续寻宝"
 msgstr "Move verified. Resuming the hunt."
 
-#: module/overview/run_data.py:236
+#: module/overview/run_data.py:249
 msgid "移动未确认有效，请查看 AI 路线建议"
 msgstr "Move unverified. See the AI route suggestions."
 
-#: module/overview/run_data.py:237
+#: module/overview/run_data.py:250
 msgid "云端 AI 响应超时"
 msgstr "Cloud AI timed out"
 
-#: module/overview/run_data.py:238
+#: module/overview/run_data.py:251
 msgid "请核对寻宝 AI 的接口、模型和密钥"
 msgstr "Check the AI endpoint, model, and key"
 
-#: module/overview/run_data.py:239
+#: module/overview/run_data.py:252
 msgid "当前游戏画面无法提交给云端 AI"
 msgstr "The current game screen could not be sent to cloud AI"
 
-#: module/overview/run_data.py:240
+#: module/overview/run_data.py:253
 msgid "云端 AI 返回了无法读取的路线"
 msgstr "Cloud AI returned an unreadable route"
 
-#: module/overview/run_data.py:241
+#: module/overview/run_data.py:254
 msgid "无法连接云端 AI"
 msgstr "Could not reach cloud AI"
 
-#: module/overview/run_data.py:244
+#: module/overview/run_data.py:257
 msgid "云端 AI 请求失败（{code}）"
 msgstr "Cloud AI request failed ({code})"
+
+#: app.py:297
+msgid "赞助图片缺失或校验失败。请使用完整程序包修复安装后重试。"
+msgstr ""
+"The sponsor image is missing or failed verification. Repair the installation"
+" with the complete package and try again."

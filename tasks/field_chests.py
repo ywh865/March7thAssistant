@@ -107,6 +107,8 @@ def run_hunt(
     stage = "baseline"
     attempted_tool = False
     tool_search_until = None
+    tool_selection_attempts = 0
+    retry_tool_at = 0.0
     tracking = False
     in_jump = False
     crossed_jump = False
@@ -200,9 +202,9 @@ def run_hunt(
                     command = "use-tool"
                 elif frame.scene == "bag":
                     command = "consumables"
-                elif frame.tool == "available":
+                elif frame.tool == "available" and tool_selection_attempts < 3 and clock() >= retry_tool_at:
                     command = "select-tool"
-                elif frame.tool is None and (stage, frame.scene, "select-tool") not in submitted:
+                elif frame.tool is None and tool_selection_attempts < 3 and clock() >= retry_tool_at:
                     reset_sent = (stage, frame.scene, "reset-tool-list") in submitted
                     command = "scroll-tool" if reset_sent else "reset-tool-list"
         elif frame.scene == "field" and frame.area and (area is None or frame.area == area):
@@ -277,7 +279,10 @@ def run_hunt(
 
         repeatable = command in ("move", "approach-jump", "advance-jump", "approach-jump-chest", "scroll-tool")
         action_key = (frame.scene, command) if command in ("teleport", "track", "use-tool") else (stage, frame.scene, command)
-        if command and (repeatable or action_key not in submitted):
+        if command and (repeatable or command == "select-tool" or action_key not in submitted):
+            if command == "select-tool":
+                tool_selection_attempts += 1
+                retry_tool_at = clock() + 1.5
             if driver.act_chest(command):
                 submitted.add(action_key)
                 if not repeatable:
@@ -344,6 +349,8 @@ def run_hunt(
             return HuntResult(False, f"未能进入或识别「{name}」盘面。请打开机关界面后重新启动跑图寻宝。",
                               before, manual_puzzle=name)
     if tool_search_until is not None:
+        if tool_selection_attempts:
+            return HuntResult(False, "已找到「气气狸狸」的图标，但未能确认道具选中且可使用。请在消耗品背包中核对。", before)
         return HuntResult(False, "未能在消耗品背包中确认可用的「气气狸狸」。请确认已获得道具，且背包筛选未隐藏它。", before)
     if before:
         return HuntResult(False, "未找到可确认的普通宝箱，或未能读到可行走的寻宝标记。", before)

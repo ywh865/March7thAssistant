@@ -1,5 +1,39 @@
-"""首次打开向导的条件。通过原始配置区分首次安装和已有设置。"""
+"""首次启动资源检查、免责声明确认和首次配置向导状态。"""
+import hashlib
+import os
+from pathlib import Path
+import sys
+
 from module.settings_registry import SETTINGS, Scope
+
+
+def disclaimer_accepted(config):
+    accepted = config.get_value("disclaimer_accepted")
+    if isinstance(accepted, bool):
+        return accepted
+    # 旧版把确认状态存在 auto_update 中，Windows 还要求系统级标记。
+    if config.get_value("auto_update") is not True:
+        return False
+    if sys.platform != "win32":
+        return True
+    program_data = os.environ.get("ProgramData")
+    if not program_data:
+        return False
+    marker = Path(program_data) / "March7thAssistant" / "disclaimer"
+    try:
+        return marker.is_file()
+    except OSError:
+        return False
+
+
+def sponsor_resource_valid(install):
+    sponsor = install / "assets" / "app" / "images" / "sponsor.jpg"
+    try:
+        with sponsor.open("rb") as image:
+            digest = hashlib.file_digest(image, lambda: hashlib.md5(usedforsecurity=False))
+    except OSError:
+        return False
+    return digest.hexdigest() == "34681acdeb55ebe4c8b3b247aa7384f3"
 
 
 def untouched(config):
@@ -13,11 +47,11 @@ def pending(config):
     return bool(config.get_value("setup_wizard_pending", False))
 
 
-def save_confirmation(config, key, value):
+def save_confirmation(config):
     if untouched(config):
-        config.set_values({key: value, "setup_wizard_pending": True})
+        config.set_values({"disclaimer_accepted": True, "setup_wizard_pending": True})
     else:
-        config.set_value(key, value)
+        config.set_value("disclaimer_accepted", True)
 
 
 def clear_pending(config):
