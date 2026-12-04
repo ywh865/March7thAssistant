@@ -79,3 +79,11 @@ def test_ai_suggestions_show_alongside_the_manual_handoff(qtbot):
     assert "AI 路线建议" in card.routeDetail.text()
     assert "检查最左侧承接器的朝向" in card.routeDetail.text()
     assert route.steps[2].status == "failed"
+
+
+def test_stopped_history_clears_in_flight_ai_status():
+    for status in ("waiting", "checking_move", "cancelled"):
+        data = {"kind": "hunt", "phase": "track", "ai_status": status, "ai_steps": ["查看前方路口"]}
+        route = field_route_display({"field_route": data}, "chest-route", "stopped")
+        assert "已停止云端 AI 辅助" in route.detail
+        assert "查看前方路口" in route.detail

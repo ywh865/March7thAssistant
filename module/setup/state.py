@@ -1,8 +1,5 @@
 """首次启动资源检查、免责声明确认和首次配置向导状态。"""
 import hashlib
-import os
-from pathlib import Path
-import sys
 
 from module.settings_registry import SETTINGS, Scope
 
@@ -11,19 +8,8 @@ def disclaimer_accepted(config):
     accepted = config.get_value("disclaimer_accepted")
     if isinstance(accepted, bool):
         return accepted
-    # 旧版把确认状态存在 auto_update 中，Windows 还要求系统级标记。
-    if config.get_value("auto_update") is not True:
-        return False
-    if sys.platform != "win32":
-        return True
-    program_data = os.environ.get("ProgramData")
-    if not program_data:
-        return False
-    marker = Path(program_data) / "March7thAssistant" / "disclaimer"
-    try:
-        return marker.is_file()
-    except OSError:
-        return False
+    # 旧版先保存 auto_update 作为确认状态，系统级标记写入失败时仍可运行。
+    return config.get_value("auto_update") is True
 
 
 def sponsor_resource_valid(install):

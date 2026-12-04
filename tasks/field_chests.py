@@ -147,10 +147,11 @@ def run_hunt(
             continue
 
         command = None
-        if stage == "verify-jump":
-            if frame.scene == "jump" and frame.reward:
-                return HuntResult(True, "已开箱。游戏显示二次元 JUMP 战利品奖励。", before,
-                                  receipt="jump_reward")
+        if stage == "verify-jump" and frame.scene == "jump":
+            if frame.reward:
+                return HuntResult(True, "已开箱。游戏显示关内战利品奖励。", before, receipt="jump_reward")
+            if before and clock() >= reward_until and frame.jump_command == "exit-jump":
+                command = "exit-jump"
         elif stage == "verify-ticker":
             if frame.scene == "ticker-reward" and frame.reward:
                 return HuntResult(True, "已领取梦境迷钟的奖励。游戏显示怪梦积木。", before,
@@ -209,7 +210,7 @@ def run_hunt(
                     command = "scroll-tool" if reset_sent else "reset-tool-list"
         elif frame.scene == "field" and frame.area and (area is None or frame.area == area):
             area = frame.area
-            if in_jump:
+            if in_jump and stage in ("baseline", "seek"):
                 in_jump = False
                 crossed_jump = tracking = True
                 deadline = clock() + 55
@@ -217,7 +218,7 @@ def run_hunt(
                 report(f"已返回「{area}」，重新确认战利品位置")
             if completed_board == "ticker" and frame.reward_prompt:
                 command = "claim-ticker"
-            elif stage == "baseline" or (stage == "verify" and before and clock() >= reward_until):
+            elif stage == "baseline" or (stage in ("verify", "verify-jump") and before and clock() >= reward_until):
                 command = "open-map"
             elif stage == "seek":
                 if frame.prompt:
@@ -269,7 +270,7 @@ def run_hunt(
                 elif frame.tool == "tracking":
                     tracking = True
                     command = "close-marker-map"
-            elif stage == "verify" and before and frame.count and frame.count.confirms(before):
+            elif stage in ("verify", "verify-jump") and before and frame.count and frame.count.confirms(before):
                 after = frame.count
                 return HuntResult(True, f"已开箱。{after.area}战利品 {before.opened}/{before.total} → {after.opened}/{after.total}。",
                                   before, after)
@@ -307,10 +308,13 @@ def run_hunt(
                     report(f"已在交互键旁确认「{frame.prompt}」，等待地图计数回执")
                 if command == "open-jump-chest":
                     stage = "verify-jump"
+                    reward_until = clock() + 5
                     deadline = clock() + 12
                     progress(phase="verify", puzzle=BOARD_NAMES[completed_board] if completed_board == "chord"
                              else JUMP_PUZZLE, activity="receipt")
                     report(f"已在关内交互键旁确认「{frame.prompt}」，检查游戏奖励")
+                if command in ("exit-jump", "open-map") and stage == "verify-jump":
+                    deadline = clock() + 25
                 if command == "claim-ticker":
                     stage = "verify-ticker"
                     deadline = clock() + 12
@@ -328,7 +332,7 @@ def run_hunt(
         sleep(.35)
 
     if stage == "verify-jump":
-        return HuntResult(False, "已交互，未读到关内战利品奖励。请核对地图计数。", before)
+        return HuntResult(False, "已交互，未确认关内战利品奖励或同地图计数增加。请在游戏中核对。", before)
     if stage == "verify":
         return HuntResult(False, "已尝试开箱，未读到同地图的计数增加，已保留现场。", before)
     if stage == "verify-ticker":

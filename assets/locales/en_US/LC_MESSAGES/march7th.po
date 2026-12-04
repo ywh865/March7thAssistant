@@ -14620,6 +14620,10 @@ msgstr "Waiting for the Eerie Building Blocks reward"
 msgid "正在请云端 AI 分析卡关画面"
 msgstr "Cloud AI is analyzing the game screen"
 
+#: module/overview/run_data.py:248
+msgid "已停止云端 AI 辅助"
+msgstr "Cloud AI assistance stopped"
+
 #: module/overview/run_data.py:246
 msgid "AI 路线建议"
 msgstr "AI Route Suggestions"

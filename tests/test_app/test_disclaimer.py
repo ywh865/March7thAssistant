@@ -97,16 +97,20 @@ def test_unused_config_saves_pending_with_confirmation_once(marker_root, ui, fai
     assert ui.info_bar.error.called == fails
 
 
-def test_existing_windows_confirmation_is_read_without_writing(marker_root, ui, monkeypatch):
+@pytest.mark.parametrize("has_marker", [False, True])
+def test_existing_windows_confirmation_is_read_without_writing(marker_root, ui, monkeypatch, has_marker):
     monkeypatch.setattr(sys, "platform", "win32")
     values = {"auto_update": True, DISCLAIMER_KEY: None}
     ui.cfg.get_value.side_effect = values.get
-    assert not disclaimer_accepted(ui.cfg)
-
-    folder = marker_dir(marker_root)
-    folder.mkdir()
-    (folder / "disclaimer").touch()
+    if has_marker:
+        folder = marker_dir(marker_root)
+        folder.mkdir()
+        (folder / "disclaimer").touch()
     assert disclaimer_accepted(ui.cfg)
+    values.update({DISCLAIMER_KEY: False})
+    assert not disclaimer_accepted(ui.cfg)
+    values.update({"auto_update": False, DISCLAIMER_KEY: None})
+    assert not disclaimer_accepted(ui.cfg)
     values.update({"auto_update": False, DISCLAIMER_KEY: True})
     assert disclaimer_accepted(ui.cfg)
     ui.cfg.set_value.assert_not_called()

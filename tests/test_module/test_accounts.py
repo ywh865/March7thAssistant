@@ -298,6 +298,7 @@ def test_manual_snapshot_publish_and_backup(store, monkeypatch):
 
 def test_every_template_key_has_scope(config):
     assert set(config.config) <= layers.SCOPES.keys()
+    assert layers.SCOPES["field_route_ai"] == Scope.SECRET
     assert layers.SCOPES["redemption_code"] == Scope.GLOBAL
     assert layers.SCOPES["already_used_codes"] == Scope.STATE
 
@@ -339,6 +340,13 @@ def test_binding_isolation_plan_and_notifications(config, store, monkeypatch):
     assert config.shared_value("notify_level") == "error"
     config.set_value("github_token", "fictional-value")
     assert "github_token" not in store.read(B, "plan.yaml")
+    ai_settings = {"enabled": True, "key": "fictional-encrypted-key"}
+    config.set_value("field_route_ai", ai_settings)
+    assert config.shared_value("field_route_ai") == ai_settings
+    assert "field_route_ai" not in store.read(B, "plan.yaml")
+    config.bind_account(A, store=store)
+    assert config.get_value("field_route_ai") == ai_settings
+    config.bind_account(B, store=store)
     with config.standalone_switches(["power_enable"]):
         assert config.power_enable
     monkeypatch.setenv("MARCH7TH_AFTER_FINISH", "Exit")

@@ -154,13 +154,13 @@ def field_route_display(record, task, status):
     if data.get("kind") == "hunt" or (data.get("kind") is None and task == "chest-route" and "before" in data):
         return _hunt_display(data, status, message)
     if type(total) is not int or not 1 <= total <= 80 or type(confirmed) is not int or not 0 <= confirmed <= total:
-        return FieldRouteDisplay(route, _with_ai_advice(data, message))
+        return FieldRouteDisplay(route, _with_ai_advice(data, message, status))
     if not message and status == "running":
         message = _route_action(_field_text(data, "action"))
         if not message and (anchor := _field_text(data, "anchor")):
             message = tr("起点参考 · {place}").format(place=anchor)
     count = tr("已到达 {current} / {total} 个检查点").format(current=confirmed, total=total)
-    return FieldRouteDisplay(route, _with_ai_advice(data, message), count, (confirmed, total))
+    return FieldRouteDisplay(route, _with_ai_advice(data, message, status), count, (confirmed, total))
 
 
 def _field_text(data, key):
@@ -234,15 +234,18 @@ def _hunt_display(data, status, message):
         count = tr("地图战利品 · {count}").format(count=count)
     steps = tuple(Step(key, label, state, (manual or puzzle) if key == "puzzle" else "")
                   for key, label, state in zip(keys, labels, states))
-    return FieldRouteDisplay(heading, _with_ai_advice(data, message), count, steps=steps)
+    return FieldRouteDisplay(heading, _with_ai_advice(data, message, status), count, steps=steps)
 
 
-def _with_ai_advice(data, message):
+def _with_ai_advice(data, message, run_status):
     status = _field_text(data, "ai_status")
     if not status:
         return message
+    if run_status in ("stopped", "aborted", "interrupted") and status in ("waiting", "checking_move"):
+        status = "cancelled"
     hint = {
         "waiting": tr("正在请云端 AI 分析卡关画面"),
+        "cancelled": tr("已停止云端 AI 辅助"),
         "ready": tr("AI 路线建议"),
         "checking_move": tr("正在复核 AI 建议的移动"),
         "resumed": tr("已确认移动有效，继续寻宝"),

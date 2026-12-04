@@ -13777,6 +13777,10 @@ msgstr "等待遊戲顯示怪夢積木"
 msgid "正在请云端 AI 分析卡关画面"
 msgstr "正在請雲端 AI 分析卡關畫面"
 
+#: module/overview/run_data.py:248
+msgid "已停止云端 AI 辅助"
+msgstr "已停止雲端 AI 輔助"
+
 #: module/overview/run_data.py:246
 msgid "AI 路线建议"
 msgstr "AI 路線建議"

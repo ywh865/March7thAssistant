@@ -17,7 +17,7 @@ _EXTRA = {
         "calyx_golden_preference fuel_ticket_batch_enable daily_tasks "
         "divergent_team_type currencywars_remembrance_trailblazer_name full_run_order"
     ),
-    Scope.SECRET: "telemetry_secret",
+    Scope.SECRET: "telemetry_secret field_route_ai",
     Scope.GLOBAL: (
         "no_run_immediately ocr_slow_threshold window_y universe_requirements python_exe_path "
         "scheduled_chain_continue_on_failure setup_wizard_pending disclaimer_accepted redemption_code window_maximized log_overlay_enable "

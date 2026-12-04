@@ -13899,6 +13899,10 @@ msgstr "奇妙な夢のブロック報酬を待機中"
 msgid "正在请云端 AI 分析卡关画面"
 msgstr "クラウドAIがゲーム画面を分析中"
 
+#: module/overview/run_data.py:248
+msgid "已停止云端 AI 辅助"
+msgstr "クラウドAIの補助を停止しました"
+
 #: module/overview/run_data.py:246
 msgid "AI 路线建议"
 msgstr "AIの経路提案"

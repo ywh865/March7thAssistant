@@ -52,7 +52,7 @@ from tasks.field_routes import (
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.game_key_templates import key_prompt_path
 from utils.paths import data_dir, error_screenshots_dir
-from utils.pause import pause_ctl
+from utils.pause import RunStopRequested, pause_ctl
 
 
 FIELD = Landmark("image", "./assets/images/screen/main.png", (0, 0.025, 0.067, 0.095), threshold=0.83)
@@ -120,7 +120,8 @@ JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
 JUMP_ARROW_BUTTON = Landmark("text", "射箭", (.757, .818, .080, .075))
 TERRACE_DASH_BUTTON = Landmark("text", "冲刺", (.759, .821, .086, .065))
 JUMP_HUD = frozenset((JUMP_TITLE, JUMP_BUTTON, JUMP_ARROW_BUTTON))
-JUMP_EXIT_PROMPTS = ("离开二次元", "退出二次元", "返回三次元", "离开", "出去")
+JUMP_RETURN_PROMPTS = ("离开二次元", "退出二次元", "返回三次元")
+JUMP_EXIT_PROMPTS = JUMP_RETURN_PROMPTS + ("离开", "出去")
 TERRACE_PORTAL_PROMPTS = ("传送",)
 TERRACE_RETURN_CONSOLE_PROMPT = ("进入视窗操作",)
 TERRACE_RETURN_TREASURE_PROMPT = ("普通战利品", "普通的战利品")
@@ -176,6 +177,8 @@ class WindowsRouteDriver:
         self.spoken_to = set()
         self.scrolled_to = set()
         self.interaction_pending = None
+        self.entrance_attempts = 0
+        self.entrance_retry_at = 0.0
         self.terrace_walks = 0
         self.terrace_dashes = 0
         self.terrace_dash_wall = None
@@ -420,6 +423,8 @@ class WindowsRouteDriver:
                 self.spoken_to.clear()
                 self.scrolled_to.clear()
                 self.interaction_pending = None
+                self.entrance_attempts = 0
+                self.entrance_retry_at = 0.0
                 self.exit_marker_pending = None
                 self.exit_gate_pending = None
                 self.search_area_steering = None
@@ -506,7 +511,9 @@ class WindowsRouteDriver:
 
     def _approach(self, action):
         ordinary_exit = action.exit_marker and action.gate_level is None
-        if (ordinary_exit or action.gate_level is not None) and self.spoken_to:
+        entrance = ordinary_exit or action.gate_level is not None
+        if entrance and self.entrance_attempts and (
+                self.entrance_attempts >= 2 or time.monotonic() < self.entrance_retry_at):
             self.action_status = "已发送入口交互，等待确认进入后的画面"
             return False
         if action.gate_level is None:
@@ -519,15 +526,24 @@ class WindowsRouteDriver:
             adjacent = (name, row) if row in (-1, 1) else None
             if row is not None:
                 self.exit_gate_pending = None
-        if contact and contact not in self.spoken_to:
+        if entrance and self.spoken_to and contact not in self.spoken_to:
+            self.interaction_pending = None
+            self.action_status = "已发送入口交互，等待确认进入后的画面"
+            return False
+        if contact and (entrance or contact not in self.spoken_to):
             self.exit_marker_pending = None
             if self.interaction_pending != contact:
                 self.interaction_pending = contact
                 self.action_status = f"已停步，等待再次确认「{contact}」的交互键提示"
                 return False
-            if self._has_focus() and auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False:
+            if not self._has_focus():
+                return False
+            self.interaction_pending = None
+            if entrance:
+                self.entrance_attempts += 1
+                self.entrance_retry_at = time.monotonic() + 4.0
+            if auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is not False:
                 self.spoken_to.add(contact)
-                self.interaction_pending = None
                 self.steering = QuestSteering()
                 log.info(f"已确认交互键旁的目标「{contact}」，已发送交互")
                 return True
@@ -2280,10 +2296,14 @@ class WindowsChestDriver(WindowsRouteDriver):
     def observe_chest(self, region):
         self.observe(())
         self.treasure_tool_box = None
+        jump_reward = self.frame is not None and self.jump_claimed and self._jump_reward()
         if self.frame is None:
             frame = ChestFrame("unknown")
-        elif self.jump_claimed:
-            frame = ChestFrame("jump", reward=self._jump_reward())
+        elif jump_reward:
+            frame = ChestFrame("jump", reward=True)
+        elif self.jump_claimed and self._match(JUMP_TITLE) and self._match(JUMP_BUTTON):
+            exit_prompt = self._nearby_interaction(JUMP_RETURN_PROMPTS, exact=True)
+            frame = ChestFrame("jump", jump_command="exit-jump" if exit_prompt else None)
         elif self.ticker_claimed:
             frame = ChestFrame("ticker-reward", reward=self._ticker_reward())
         elif self.chest_submitted and self.chest_receipt_clear and self._jump_reward():
@@ -2727,15 +2747,27 @@ def _ask_chest_ai(driver, settings, fallback, progress, *, expected=None, allow_
         return None
     pause_ctl.checkpoint()
     frame = driver.observe_chest(expected.area if expected else fallback.get("area"))
-    if driver.frame is None or frame.scene not in (*BOARD_NAMES, "field", "jump", "map", "treasure-map", "manual-puzzle"):
+    if driver.frame is None or frame.scene not in (
+            *BOARD_NAMES, "field", "jump", "map", "treasure-map", "manual-puzzle", "bag", "consumables"):
         progress(ai_status="no_frame")
         return None
     if expected and (frame.scene != "field" or frame.area != expected.area or not frame.marker):
         progress(ai_status="no_frame")
         return None
+    image = driver.frame[0]
+    if frame.scene in ("bag", "consumables"):
+        # 保留物品网格和详情，裁掉顶部与底部的账号信息区域。
+        width, height = image.size
+        image = image.crop((round(width * .05), round(height * .09), round(width * .985), int(height * .95)))
+        fallback = dict(fallback, scene=frame.scene)
+        allow_move = False
     progress(ai_status="waiting")
-    status, advice = ask_vision(endpoint, key, model, driver.frame[0], fallback,
-                                allow_move=allow_move, check=pause_ctl.checkpoint)
+    try:
+        status, advice = ask_vision(endpoint, key, model, image, fallback,
+                                    allow_move=allow_move, check=pause_ctl.checkpoint)
+    except RunStopRequested:
+        progress(ai_status="cancelled")
+        raise
     progress(ai_status=status, ai_steps=list(advice.steps) if advice else [])
     return advice
 
@@ -2785,7 +2817,11 @@ def run(mode, run_session):
                                    progress, expected=frame, allow_move=can_move)
             if advice and advice.move:
                 progress(ai_status="checking_move")
-                moved = driver.ai_detour(frame, advice.move, check=pause_ctl.checkpoint, clock=active_clock)
+                try:
+                    moved = driver.ai_detour(frame, advice.move, check=pause_ctl.checkpoint, clock=active_clock)
+                except RunStopRequested:
+                    progress(ai_status="cancelled")
+                    raise
                 progress(ai_status="resumed" if moved else "move_unverified")
                 return moved
             return False

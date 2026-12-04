@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import tasks
+from module.field_route_ai import Advice
 from tasks.field_chests import COMPASS_PUZZLE, JUMP_PUZZLE, ChestCount, ChestFrame, run_hunt
 from tasks.field_route_vision import (
     QuestSteering, SideScrollSteering, TerraceBounce, TerraceBounceTracker, TerraceSpringWall, chest_reading, fraction_label, interaction_row, phone_reply_row, quest_reading,
@@ -31,7 +32,7 @@ from tasks.field_routes import (
     Action, FIELD_REPORT_PHONE_SCENE, Landmark, Result, RouteError, TERRACE_RETURN_SCENE, load_route, run_route,
     select_puzzle_route,
 )
-from utils.pause import PauseController
+from utils.pause import PauseController, RunStopRequested
 
 
 def load_windows_route_entry(game, directory=None):
@@ -458,6 +459,40 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(result.receipt, "jump_reward")
         self.assertEqual(playback.actions, ["open-jump-chest"])
 
+    def test_jump_map_fallback_checks_the_same_area_and_never_reopens_the_chest(self):
+        field = ChestFrame("field", area="寂灭空飨妖都")
+        before = ChestFrame("map", count=ChestCount(field.area, 23, 30))
+        prompt = ChestFrame("jump", prompt="普通战利品")
+        exit_frame = ChestFrame("jump", jump_command="exit-jump")
+        for confirmed_count in (ChestCount(field.area, 24, 30), ChestCount("其他区", 24, 30), before.count):
+            with self.subTest(count=confirmed_count):
+                after = ChestFrame("map", count=confirmed_count)
+                playback = ChestPlayback([field] * 2 + [before] * 2 + [prompt] * 2 + [exit_frame] * 18
+                                         + [field] * 4 + [after] * 2)
+                result = playback.run()
+                self.assertEqual(result.ok, confirmed_count.confirms(before.count))
+                self.assertEqual(playback.actions, ["open-map", "close-map", "open-jump-chest", "exit-jump", "open-map"])
+                if result.ok:
+                    self.assertEqual(result.after, after.count)
+
+    def test_windows_jump_can_recognize_the_exit_and_map_after_opening_the_chest(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsChestDriver(Mock())
+        driver.jump_claimed = True
+        driver.frame = object(), None, 1
+        driver.observe = Mock()
+        driver._jump_reward = Mock(return_value=False)
+        visible = {entry.JUMP_TITLE, entry.JUMP_BUTTON}
+        driver._match = Mock(side_effect=visible.__contains__)
+        driver._nearby_interaction = Mock(return_value="离开二次元")
+        self.assertEqual(driver.observe_chest("妖都").jump_command, "exit-jump")
+        driver._nearby_interaction.assert_called_once_with(entry.JUMP_RETURN_PROMPTS, exact=True)
+
+        visible.clear()
+        visible.update((entry.NAVIGATION, entry.STAR_MAP))
+        driver._map_count = Mock(return_value=ChestCount("妖都", 24, 30))
+        self.assertEqual(driver.observe_chest("妖都"), ChestFrame("map", count=ChestCount("妖都", 24, 30)))
+
     def test_jump_reports_puzzle_and_verifies_before_success(self):
         frames = [ChestFrame("jump", jump_command="advance-jump")] * 2
         frames += [ChestFrame("jump", prompt="普通战利品")] * 2
@@ -517,6 +552,40 @@ class FieldRouteTest(unittest.TestCase):
                           sleep=playback.sleep, detour=detour)
         self.assertFalse(result.ok)
         detour.assert_called_once_with(marker)
+
+    def test_bag_ai_sends_only_the_inventory_crop_without_enabling_movement(self):
+        entry = load_windows_route_entry(Mock())
+        entry.unprotect_key = Mock(return_value="test-key")
+        entry.ask_vision = Mock(return_value=("ready", Advice(("查看物品筛选",))))
+        image = Image.new("RGB", (1000, 600), "white")
+        ImageDraw.Draw(image).rectangle((0, 570, 260, 599), fill="red")
+        driver = Mock(frame=(image, None, 1))
+        driver.observe_chest.return_value = ChestFrame("consumables", tool="available")
+        settings = {"enabled": True, "endpoint": "https://example.com/v1", "model": "vision", "key": "encrypted"}
+        progress = Mock()
+
+        advice = entry._ask_chest_ai(driver, settings, {"problem": "道具未选中"}, progress, allow_move=True)
+
+        self.assertEqual(advice.steps, ("查看物品筛选",))
+        args, kwargs = entry.ask_vision.call_args
+        self.assertEqual(args[3].size, (935, 516))
+        self.assertEqual(args[3].getextrema(), ((255, 255),) * 3)
+        self.assertEqual(image.getpixel((100, 590)), (255, 0, 0))
+        self.assertEqual(args[4]["scene"], "consumables")
+        self.assertFalse(kwargs["allow_move"])
+        progress.assert_called_with(ai_status="ready", ai_steps=["查看物品筛选"])
+
+    def test_stopping_an_ai_request_records_cancellation_and_propagates_stop(self):
+        entry = load_windows_route_entry(Mock())
+        entry.unprotect_key = Mock(return_value="test-key")
+        entry.ask_vision = Mock(side_effect=RunStopRequested)
+        driver = Mock(frame=(Image.new("RGB", (192, 108)), None, 1))
+        driver.observe_chest.return_value = ChestFrame("field")
+        settings = {"enabled": True, "endpoint": "https://example.com/v1", "model": "vision", "key": "encrypted"}
+        progress = Mock()
+        with self.assertRaises(RunStopRequested):
+            entry._ask_chest_ai(driver, settings, {}, progress)
+        self.assertEqual(progress.call_args_list, [call(ai_status="waiting"), call(ai_status="cancelled")])
 
     def test_jade_board_completion_without_chest_is_reported_as_unverified(self):
         field = ChestFrame("field", area="丹鼎司")
@@ -706,6 +775,33 @@ class FieldRouteTest(unittest.TestCase):
         entry.quest_reading.return_value = (980, 520), 12
         self.assertTrue(driver.act(Action("approach", "d")))
         driver._move_camera_or_character.assert_called_once_with("w", .50)
+
+    def test_ordinary_exit_retries_once_after_two_fresh_confirmations_of_the_same_prompt(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(return_value=True)
+        driver._nearby_interaction = Mock(return_value="倒悬餐厅")
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.cfg.get_game_hotkey.return_value = "f"
+        action = Action("approach", "d", exit_marker=True, interact_with=("倒悬餐厅",))
+        self.assertFalse(driver.act(action))
+        self.assertTrue(driver.act(action))
+
+        clock.return_value = 5
+        self.assertFalse(driver.act(action))
+        driver._nearby_interaction.return_value = None
+        self.assertFalse(driver.act(action))
+        driver._nearby_interaction.return_value = "倒悬餐厅"
+        self.assertFalse(driver.act(action))
+        self.assertTrue(driver.act(action))
+        clock.return_value = 20
+        self.assertFalse(driver.act(action))
+        self.assertEqual(entry.auto.press_key.call_args_list, [call("f", .12), call("f", .12)])
+        driver._move_camera_or_character.assert_not_called()
 
     def test_stair_approach_moves_to_side_before_following_elevated_marker(self):
         steering = QuestSteering()
