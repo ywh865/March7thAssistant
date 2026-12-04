@@ -428,6 +428,31 @@ class FieldRouteTest(unittest.TestCase):
         with patch("tasks.field_route_vision._world_markers", return_value=[candidate, (1, (1040, 650), False)]):
             self.assertEqual(quest_reading(None, lambda _: None, primary=True, exit_marker=True), (None, None))
 
+    def test_stable_centered_exit_skips_wide_ocr_until_the_current_view_is_ambiguous(self):
+        candidate = (0, (930, 522), False)
+        alternate = (1, (1040, 650), False)
+        read_local = Mock(return_value=None)
+        read_wide = Mock(return_value=[((1040, 685), 12)])
+
+        def read(previous):
+            return quest_reading(None, read_local, primary=True, exit_marker=True, ordinary_exit=True,
+                                 distance_labels=read_wide, previous_exit=previous)
+
+        with (patch("tasks.field_route_vision._exit_beacon", return_value=None),
+              patch("tasks.field_route_vision.quest_marker_above_distance", return_value=alternate[1]),
+              patch("tasks.field_route_vision._world_markers", return_value=[candidate]) as markers):
+            self.assertEqual(read((935, 524)), (candidate[1], None))
+            read_local.assert_called_once_with(candidate[1])
+            read_wide.assert_not_called()
+
+            self.assertEqual(read(None), (alternate[1], 12))
+            read_wide.assert_called_once()
+            read_wide.reset_mock()
+
+            markers.side_effect = [[candidate], [candidate, alternate]]
+            self.assertEqual(read((935, 524)), (alternate[1], 12))
+            read_wide.assert_called_once()
+
     def test_exit_route_reconfirms_no_distance_marker_and_keeps_forward_step_short(self):
         entry = load_windows_route_entry(Mock())
         driver = entry.WindowsRouteDriver(Mock())
@@ -569,6 +594,56 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(steering.choose((888, 172), 12, "a", stairs=True), ("a", 1.15))
         self.assertEqual(steering.choose((1250, 176), 12, "a", stairs=True), ("w", 1.42))
         self.assertEqual(steering.choose((888, 172), 12, "a", stairs=True), ("w", .50))
+
+    def test_smooth_approach_lengthens_a_confirmed_walk_and_shortens_the_final_step(self):
+        steering = QuestSteering()
+        for point, distance, expected in (
+            ((980, 540), 26, ("w", .85)),
+            ((986, 544), 24, ("w", .98)),
+            ((998, 552), 20, ("w", .68)),
+            ((1004, 559), 5, ("w", .34)),
+        ):
+            with self.subTest(distance=distance):
+                self.assertEqual(steering.choose(point, distance, "d", smooth=True), expected)
+
+    def test_smooth_approach_does_not_keep_speeding_up_on_an_oscillating_distance(self):
+        steering = QuestSteering()
+        commands = [steering.choose((980, 530), distance, "d", smooth=True) for distance in (12, 11, 12, 11)]
+        self.assertEqual(commands, [("w", .50), ("w", .68), ("w", .50), ("d", 1.12)])
+
+    def test_smooth_approach_rechecks_the_frame_before_turning_after_a_missing_marker(self):
+        steering = QuestSteering()
+        self.assertEqual(steering.choose((980, 530), 12, "d", smooth=True, search=True), ("w", .50))
+        self.assertIsNone(steering.choose(None, None, "d", smooth=True, search=True))
+        self.assertEqual(steering.choose((982, 532), 11, "d", smooth=True, search=True), ("w", .50))
+        self.assertIsNone(steering.choose(None, None, "d", smooth=True, search=True))
+        self.assertEqual(steering.choose(None, None, "d", smooth=True, search=True), ("turn", 135))
+
+    def test_smooth_approach_turns_if_a_short_sidestep_did_not_help(self):
+        steering = QuestSteering()
+        self.assertEqual(steering.choose((1110, 525), 12, "d", smooth=True), ("d", .23))
+        self.assertEqual(steering.choose((1120, 523), 12, "d", smooth=True), ("turn", 67))
+        self.assertEqual(steering.choose((994, 525), 11, "d", smooth=True), ("w", .50))
+        self.assertEqual(steering.choose((1100, 532), 9, "d", smooth=True), ("d", .23))
+        self.assertEqual(QuestSteering().choose((1110, 174), 12, "d", smooth=True), ("turn", 63))
+
+    def test_unsent_approach_input_does_not_use_the_sidestep_or_report_movement(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda mark: mark == entry.TRACKED)
+        driver._move_camera_or_character = Mock(side_effect=[False, True])
+        entry.quest_reading = Mock(return_value=((1110, 525), 12))
+        action = Action("approach", "d")
+
+        self.assertFalse(driver.act(action))
+        self.assertIsNone(driver.steering.strafe_at)
+        entry.log.info.assert_not_called()
+        self.assertTrue(driver.act(action))
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("d", .23), call("d", .23)])
+        self.assertEqual(driver.steering.strafe_at, 12)
+        entry.log.info.assert_called_once()
 
     def test_long_route_renews_detours_only_after_consistent_distance_progress(self):
         steering = QuestSteering(detours=6, stalled=2)

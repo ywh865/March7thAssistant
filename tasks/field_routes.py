@@ -498,11 +498,11 @@ def run_route(
         acted = False
         following = step.action.kind in ("approach", "jump")
         plays_story = step.play_after or step.action.kind in ("approach", "interact", "jump", "watch")
-        scan = positions[index] | positions[index + 1] | guards(index) | guards(index + 1)
         active_tutorials = tuple(dict.fromkeys(
             tutorial for candidate in route.steps[index:index + 2] for tutorial in candidate.tutorials
         ))
-        scan |= tutorial_landmarks(active_tutorials)
+        tutorial_scan = tutorial_landmarks(active_tutorials)
+        scan = positions[index] | positions[index + 1] | guards(index) | guards(index + 1) | tutorial_scan
         unchanged = step.unchanged_to
         unchanged_hits = 0
         if unchanged is not None:
@@ -515,7 +515,9 @@ def run_route(
         while clock() < deadline:
             scan_later = acted and bool(later) and clock() >= next_scan
             previous_pause = observed_pause
-            if scan_later:
+            if step.action.kind == "approach":
+                visible = observe_checkpoints(current_pair, tutorial_scan, lookahead=later_groups if scan_later else ())
+            elif scan_later:
                 visible = observe_checkpoints(current_pair, scan, lookahead=later_groups)
             else:
                 visible = observe(scan)

@@ -377,7 +377,7 @@ def _exit_beacon(image):
 
 
 def quest_reading(image, read_distance, *, nearest=False, primary=False, distance_labels=None, exit_marker=False,
-                  ordinary_exit=False):
+                  ordinary_exit=False, previous_exit=None):
     """结合黄色标记和正下方的米数。只把真正的游戏距离当作移动进度。"""
     strict = _world_markers(image, primary=primary)
     if ordinary_exit and primary and exit_marker:
@@ -390,12 +390,14 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
     checked = []
     confirmed = []
     pointers = []
+    crowded = False
     for candidates in (strict, None):
         if candidates is None:
             if confirmed:
                 break
             candidates = _world_markers(image, relaxed=True, primary=primary)
         if len(candidates) > 7:
+            crowded = True
             continue
         for _, point, pointer in candidates:
             if pointer and not any(hypot(point[0] - x, point[1] - y) < 10 for x, y in pointers):
@@ -409,6 +411,17 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
     if len(confirmed) == 1:
         return confirmed[0]
     if primary:
+        exit_point = None
+        if not confirmed and exit_marker and len(strict) == 1:
+            _, point, pointer = strict[0]
+            if not pointer and 305 <= point[0] <= 1605 and 110 <= point[1] <= 840:
+                exit_point = point
+        if (ordinary_exit and exit_point is not None and previous_exit is not None
+                and not crowded and len(checked) == 1
+                and abs(exit_point[0] - 960) <= 145
+                and max(abs(exit_point[0] - previous_exit[0]), abs(exit_point[1] - previous_exit[1])) <= 24):
+            # 仍然识别本帧的标记和局部米数。入口居中且未变化时，可等下一轮大范围补查。
+            return exit_point, None
         if not confirmed and distance_labels is not None:
             outlined = [(point, meters) for center, meters in distance_labels()
                         if (point := quest_marker_above_distance(image, center)) is not None]
@@ -416,10 +429,8 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
                 return outlined[0]
         if not confirmed and len(pointers) == 1:
             return pointers[0], None
-        if not confirmed and exit_marker and len(strict) == 1:
-            _, point, pointer = strict[0]
-            if not pointer and 305 <= point[0] <= 1605 and 110 <= point[1] <= 840:
-                return point, None
+        if exit_point is not None:
+            return exit_point, None
         if not confirmed and len(strict) == 1 and abs(strict[0][1][0] - 960) > 145:
             return strict[0][1], None  # 没有距离的侧向标记只用于转动视角。
         return None, None
@@ -2180,6 +2191,8 @@ class QuestSteering:
     map_turns: int = 0
     progress_distance: float | None = None
     progress_candidate: float | None = None
+    walk_best: float | None = None
+    strafe_at: float | None = None
 
     def renew_detours_after_progress(self, distance):
         """长路线每走过一段可确认的距离，就为下一个障碍恢复绕行次数。"""
@@ -2242,9 +2255,13 @@ class QuestSteering:
         self.search_direction = 1 if bearing > 0 else -1
         return self._scan(side, round(min(235, abs(bearing) * 2.15)))
 
-    def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False):
+    def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False, smooth=False):
+        previous_best, self.walk_best = self.walk_best, None
         if world is None:
             self.detour_path = ()
+            if smooth and self.last_move == "w" and self.last_distance is not None:
+                self.last_move = None
+                return None  # 行进中丢一帧时，先重新找标记再转视角。
             if self.edge_turns or search:
                 self.edge_turns = max(0, self.edge_turns - 1)
                 return self._scan(side, 90 if ordinary_exit else 135)
@@ -2257,8 +2274,20 @@ class QuestSteering:
             self.last_point = world
             return command
         offset = world[0] - 960
+        previous_point = self.last_point
+        same_target = (previous_point is not None and abs(world[0] - previous_point[0]) <= 72
+                       and abs(world[1] - previous_point[1]) <= 100)
+        forward_progress = False
         if self.last_move == "w":
-            if (self.last_distance is not None and distance is not None
+            if smooth and self.last_distance is not None and distance is not None:
+                if same_target:
+                    best = self.last_distance if previous_best is None else previous_best
+                    forward_progress = distance < best
+                    self.stalled = 0 if forward_progress else self.stalled + 1
+                else:
+                    previous_best = None
+                    self.stalled = 0
+            elif (self.last_distance is not None and distance is not None
                     and abs(distance - self.last_distance) < 1.2):
                 self.stalled += 1
             elif (self.last_point is not None and (distance is None or self.last_distance is None)
@@ -2293,7 +2322,14 @@ class QuestSteering:
             self.detour_path = ((direction, 1.46), ("w", 1.16))
             return "s", .55
         turn_threshold = 64 if near else 90 if distance is not None and distance < 32 else 145
+        if forward_progress and not near:
+            turn_threshold = max(turn_threshold, 124)
         if abs(offset) > turn_threshold:
+            if (smooth and distance is not None and 3 <= distance <= 14 and 240 <= world[1] <= 730
+                    and abs(offset) <= 230 and (self.strafe_at is None or distance <= self.strafe_at - 2)):
+                # 近处的小偏移先短横移一次。确认继续接近后，才允许下一次横移。
+                self.strafe_at = distance
+                return "a" if offset < 0 else "d", .23
             direction = 1 if offset > 0 else -1
             if distance is None and ordinary_exit:
                 # 调用方已连续确认入口标记。以实际所在地修正方向，沿用本轮搜索次数。
@@ -2311,6 +2347,10 @@ class QuestSteering:
         self.edge_turns = 0
         self.search_turns = 0
         self.last_move = "w"
+        if smooth and distance is not None:
+            self.walk_best = distance if previous_best is None else min(distance, previous_best)
+            if forward_progress and abs(offset) <= 90 and distance >= 9:
+                return "w", .68 if distance < 22 else .98
         if near:
             return "w", .21 if distance <= 2 else .34
         return "w", .50 if distance is not None and distance < 22 else .85
