@@ -392,6 +392,40 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(result.after.opened, 24)
         self.assertEqual(playback.actions, ["open-map", "close-map", "move", "open-chest", "open-map"])
 
+    def test_research_academy_map_reads_full_title_and_selected_loot_count(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsChestDriver(Mock())
+        image = Image.new("RGB", (1920, 1080), "white")
+        ImageDraw.Draw(image).rectangle((1423, 591, 1884, 687), fill="#242424")
+        driver.frame = (image, (0, 0, 1920, 1080), 1)
+        driver.observe = Mock()
+        entry.auto.screenshot = image
+        entry.auto.screenshot_pos = (0, 0, 1920, 1080)
+        labels = {
+            "导航": ((106, 43), (145, 63)),
+            "星轨航图": ((1595, 147), (1696, 173)),
+            "生研院": ((1487, 627), (1572, 652)),
+            "0 / 22": ((241, 146), (315, 171)),
+        }
+
+        def recognize_crop():
+            x, y, width, height = entry.auto.screenshot_pos
+            entry.auto.ocr_result = [
+                (box, (label, .99)) for label, box in labels.items()
+                if x <= box[0][0] and y <= box[0][1] and box[1][0] <= x + width and box[1][1] <= y + height
+            ]
+
+        def find_label(target, kind, *args, **kwargs):
+            if kind == "text":
+                return next((box for box, (label, _) in entry.auto.ocr_result if label == target), None)
+            return None
+
+        entry.auto.perform_ocr.side_effect = recognize_crop
+        entry.auto.find_element.side_effect = find_label
+
+        self.assertEqual(driver.observe_chest("生研院"),
+                         ChestFrame("map", count=ChestCount("生研院", 0, 22)))
+
     def test_jump_does_not_reopen_a_chest_if_its_reward_is_missing(self):
         prompt = ChestFrame("jump", prompt="普通战利品")
         playback = ChestPlayback([prompt] * 2)
