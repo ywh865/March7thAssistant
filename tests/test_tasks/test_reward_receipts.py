@@ -149,7 +149,7 @@ def test_touch_srpass_keeps_the_claim_when_the_popup_is_only_read_once(monkeypat
 
     claim_button.assert_called_once()
     auto.click_element_with_pos.assert_called_once_with(BUTTON)
-    auto.click_element.assert_any_call(daily.REWARD_CLOSE_CROP, "crop")
+    rewards.screen.close_item_reward.assert_called_once_with()
     rewards.screen.change_to.assert_any_call("pass1", max_recursion=1)
 
 
@@ -176,7 +176,7 @@ def test_touch_sms_counts_reward_from_the_first_detected_popup(monkeypatch):
     rewards.claim_messages()
 
     assert popup.call_count == 3  # 到账一次，点关闭后确认已离开弹窗。
-    auto.click_element.assert_called_once_with(daily.REWARD_CLOSE_CROP, "crop")
+    rewards.screen.close_item_reward.assert_called_once_with()
     notify.assert_called_once_with(auto, "处理了 1 个短信会话，领取 1 次奖励")
 
 
@@ -189,8 +189,9 @@ def test_sms_does_not_count_an_unclosed_popup_again(monkeypatch, touch):
     monkeypatch.setattr(module, "screen", Mock())
     monkeypatch.setattr(module, "notify_reward", notify)
     if touch:
+        module.screen.close_item_reward.return_value = False
         rewards.claim_messages()
-        auto.click_element.assert_called_once_with(daily.REWARD_CLOSE_CROP, "crop")
+        rewards.screen.close_item_reward.assert_called_once_with()
     else:
         close = Mock(return_value=False)
         monkeypatch.setattr(message, "close_item_reward", close)
@@ -566,6 +567,7 @@ def test_redemption_keeps_confirmed_success_when_mail_fails(monkeypatch):
     monkeypatch.setattr(redemption, "get_game_controller", Mock())
     monkeypatch.setattr(redemption, "screen", Mock())
     monkeypatch.setattr(redemption, "time", SimpleNamespace(sleep=Mock()))
+    monkeypatch.setattr(redemption, "_resolve_redemption_server", lambda: "cn")
     monkeypatch.setattr("tasks.reward.start_specific", Mock(side_effect=receipt.RewardError("邮件待领取")))
 
     assert redemption.Redemption.start(codes=["TEST_REDEMPTION"])

@@ -215,16 +215,24 @@ class TaskModelTest {
     }
 
     @Test
+    fun globalSettingsSurviveAPreferenceRoundTrip() {
+        val settings = custom.copy(gameClient = GameClient.GLOBAL)
+        val decoded = decodeTaskConfig(settings.encode())
+
+        assertEquals(settings, decoded)
+        assertTrue(decoded.isValid)
+        assertEquals("global", decoded.toSettings(catalog)["adb_game_client"])
+    }
+
+    @Test
     fun unsupportedClientsAndQueueLimitsFallBackToDefaults() {
-        // 国际服暂不支持：存了也按官服读，界面校验也不放行。
-        val stored = custom.encode().replace("\"CLOUD\"", "\"GLOBAL\"").replace("\"cloudQueueMinutes\":90", "\"cloudQueueMinutes\":600")
+        val stored = custom.encode().replace("\"CLOUD\"", "\"UNKNOWN_CLIENT\"").replace("\"cloudQueueMinutes\":90", "\"cloudQueueMinutes\":600")
         val decoded = decodeTaskConfig(stored)
 
         assertEquals(GameClient.CN, decoded.gameClient)
         assertEquals(TaskConfig.DEFAULT_QUEUE_MINUTES, decoded.cloudQueueMinutes)
         assertTrue(decoded.cloudPaidTime)
         assertTrue(decoded.cloudMobileData)
-        assertFalse(custom.copy(gameClient = GameClient.GLOBAL).isValid)
         assertFalse(custom.copy(cloudQueueMinutes = 0).isValid)
         assertTrue(custom.isValid)
     }
@@ -308,6 +316,35 @@ class TaskModelTest {
         )
         assertEquals(TaskConfig.MAX_CODES, TaskConfig().withFetchedCodes(List(30) { "NEW$it" }).redemptionCodes.size)
         assertTrue(config.withFetchedCodes(listOf("NEW1")).isValid)
+
+        val globalConfig = TaskConfig(
+            gameClient = GameClient.GLOBAL,
+            usedCodes = listOf("SHARED", "global:GLOBALUSED"),
+        )
+        assertEquals(
+            listOf("SHARED", "GLOBALNEW"),
+            globalConfig.withFetchedCodes(listOf("SHARED", "GLOBALUSED", "GLOBALNEW")).redemptionCodes,
+        )
+
+        val cnWithCodes = TaskConfig(gameClient = GameClient.CN, redemptionCodes = listOf("SR8888"))
+        assertEquals(listOf("SR8888"), cnWithCodes.withGameClient(GameClient.BILIBILI).redemptionCodes)
+        assertEquals(emptyList<String>(), cnWithCodes.withGameClient(GameClient.GLOBAL).redemptionCodes)
+    }
+
+    @Test
+    fun usedCodesDisplayAndClearStayScopedToCurrentServer() {
+        val mixed = listOf("CN1", "global:STARRAILGIFT", "CN2", "global:GLOBAL2")
+        val cnConfig = TaskConfig(gameClient = GameClient.CN, usedCodes = mixed)
+        val globalConfig = TaskConfig(gameClient = GameClient.GLOBAL, usedCodes = mixed)
+
+        assertTrue(cnConfig.isValid)
+        assertTrue(globalConfig.isValid)
+        assertEquals(listOf("CN1", "CN2"), cnConfig.usedCodesForCurrentServer())
+        assertEquals(listOf("STARRAILGIFT", "GLOBAL2"), globalConfig.usedCodesForCurrentServer())
+        assertEquals(listOf("global:STARRAILGIFT", "global:GLOBAL2"), cnConfig.withoutCurrentServerUsedCodes().usedCodes)
+        assertEquals(listOf("CN1", "CN2"), globalConfig.withoutCurrentServerUsedCodes().usedCodes)
+        assertTrue(cnConfig.withoutCurrentServerUsedCodes().isValid)
+        assertTrue(globalConfig.withoutCurrentServerUsedCodes().isValid)
     }
 
     @Test

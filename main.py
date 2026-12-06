@@ -2,8 +2,9 @@ import os
 import sys
 import argparse
 from contextlib import contextmanager, nullcontext
+from utils.paths import init_process_paths
 # 将当前工作目录设置为程序所在的目录，确保无论从哪里执行，其工作目录都正确设置为程序本身的位置，避免路径错误。
-os.chdir(os.path.dirname(sys.executable) if getattr(sys, 'frozen', False)else os.path.dirname(os.path.abspath(__file__)))
+init_process_paths(__file__)
 
 from utils.console import ensure_utf8_output
 
@@ -615,11 +616,7 @@ def run_sub_task(action, task_override=None):
     # 不兼容无窗口模式的任务仅覆盖本次启动方式，不修改用户配置。
     visible_cloud_tasks = {"fight", "universe"}
     success = True
-    if action in ("currencywars", "currencywarsloop"):
-        game.start(headless=None, screen_ready=CurrencyWars.game_screen_ready, preserve_cloud_session=True)
-    elif action == "unknowable":
-        game.start(screen_ready=UnknowableDomain.game_screen_ready)
-    elif action not in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
+    if action not in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
         game.start(headless=False if action in visible_cloud_tasks else None)
     else:
         task_power_request.acquire(log)

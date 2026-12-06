@@ -247,11 +247,17 @@ def test_cloud_client_needs_the_newer_device_service(adb):
     assert results["display"].status == service.SKIP
 
 
-@pytest.mark.parametrize("client", ["global", "not-a-client"])
+@pytest.mark.parametrize("client", ["bili", "not-a-client"])
 def test_unusable_client_only_fails_the_game_check(adb, client):
     results = run_checks(FakeConfig(adb_game_client=client))
     assert results["game"].status == service.FAIL
     assert results["device"].status == results["service"].status == service.PASS
+
+
+def test_global_client_passes_game_check_when_installed(adb):
+    results = run_checks(FakeConfig(adb_game_client="global"))
+    assert results["game"].status == service.PASS
+    assert "国际服" in results["game"].detail
 
 
 def test_emulator_resolution_mismatch_depends_on_display_path(adb):
@@ -272,7 +278,7 @@ def test_emulator_resolution_mismatch_depends_on_display_path(adb):
     "service_version", "protocol_mismatch", "emulator_input_unsupported", "desktop_task_unsupported",
     "inject_denied", "manual_action_required", "disconnected", "game_client", "cloud_time_exhausted",
     "cloud_paid_time_disabled", "cloud_time_unreadable", "cloud_queue_timeout", "cloud_queue_time_config",
-    "cloud_app_start_timeout", "cloud_app_input_unconfirmed", "cloud_mobile_data_disabled",
+    "cloud_app_start_timeout", "cloud_app_input_unconfirmed", "cloud_mobile_data_disabled", "cloud_floating_ball",
 ])
 def test_every_documented_error_code_has_its_own_guide(code):
     assert service.error_guide(code) != service.error_guide("not-a-known-code")

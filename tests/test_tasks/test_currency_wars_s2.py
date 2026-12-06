@@ -1680,7 +1680,7 @@ def test_homepage_navigation_and_entry_recovery(monkeypatch, world, start_screen
         return definition is not None and definition["image_path"] == image_path
 
     def get_current_screen(*, autotry, **_kwargs):
-        assert autotry is False
+        assert autotry is (succeeds and not attempted_entries)
         return current_screen in navigation.screen_map and navigation.check_screen(current_screen)
 
     navigation = object.__new__(Screen)
@@ -1904,15 +1904,37 @@ def test_takeover_plays_the_current_match_without_visiting_the_menu(monkeypatch,
 
 
 @pytest.mark.parametrize("weekly", (False, True))
-def test_start_without_takeover_continues_the_active_match(monkeypatch, world, weekly):
-    frame = page(Page.CHOICE, choice="投资环境")
+@pytest.mark.parametrize("active_page", (
+    pytest.param(lambda: page(Page.CHOICE, choice="投资环境"), id="choice"),
+    pytest.param(lambda: page(Page.BOARD, stage="1-1"), id="board"),
+    pytest.param(lambda: active_match_exit_dialog(), id="native_exit_prompt"),
+))
+def test_start_without_takeover_does_not_continue_active_match(monkeypatch, world, weekly, active_page):
+    """非中途接管运行时不检测或接管对局内画面。"""
+    frame = active_page()
     state = drive(monkeypatch, world, frame)
-    lobby = home()
-    play = Mock(side_effect=lambda _: setattr(world.war, "result", True) or lobby)
+    play = Mock()
     monkeypatch.setattr(world.war, "_play", play)
     monkeypatch.setattr(world.war, "get_reward", lambda f: (f, (18000, 18000), False))
-    assert world.war.start(weekly=weekly)
-    play.assert_called_once_with(frame)
+    assert world.war.start(weekly=weekly) is False
+    play.assert_not_called()
+    assert not state.clicks and not state.keys
+
+
+def test_a820_start_without_takeover_does_not_leave_live_board(monkeypatch, world):
+    """即使未完成对局设为继续进度，非中途接管也不应检测或操作对局内棋盘。"""
+    world.cfg.currencywars_strategy = policy.A820_ANAXA
+    world.cfg.currencywars_unfinished_match = "resume"
+    frame = page(Page.BOARD, stage="1-6", capacity=(5, 5))
+    state = drive(monkeypatch, world, frame)
+    live_resume = Mock()
+    play = Mock()
+    monkeypatch.setattr(world.war, "_a820_resume_from_live_board", live_resume)
+    monkeypatch.setattr(world.war, "_play", play)
+
+    assert world.war.start(resume=False) is False
+    live_resume.assert_not_called()
+    play.assert_not_called()
     assert not state.clicks and not state.keys
 
 
@@ -1928,7 +1950,8 @@ def test_start_without_takeover_needs_currency_wars_hud_on_generic_battle_pages(
     assert not state.clicks and not state.keys
 
 
-def test_unreadable_entry_reports_unavailable_after_bounded_observations(monkeypatch, world):
+@pytest.mark.parametrize("resume", (False, True))
+def test_unreadable_entry_reports_unavailable_after_bounded_observations(monkeypatch, world, resume):
     state = drive(monkeypatch, world, page(Page.UNKNOWN))
     navigation = object.__new__(Screen)
     navigation.__init__(config_path="assets/config/screens.json", logger=Mock())
@@ -1938,9 +1961,9 @@ def test_unreadable_entry_reports_unavailable_after_bounded_observations(monkeyp
     monkeypatch.setattr(task, "screen", navigation)
 
     with pytest.raises(task.CurrencyWarsUnavailable, match="多次复核后仍无法确认货币战争入口"):
-        world.war.start()
+        world.war.start(resume=resume)
     assert identify.call_count == task.MAX_ENTRY_ATTEMPTS
-    assert all(call.kwargs["autotry"] is False for call in identify.call_args_list)
+    assert all(call.kwargs["autotry"] is (not resume) for call in identify.call_args_list)
     assert not state.clicks and not state.keys
     world.auto.click_element.assert_not_called()
 
@@ -3975,6 +3998,7 @@ def fuel_ticket_reward(monkeypatch, world):
     monkeypatch.setattr(task, "TASK_SECONDS", 60)
     monkeypatch.setattr(task.screen, "change_to", Mock())
     lobby = home()
+    zero_score = page(Page.WEEKLY, ("0/18000", 273, 740), claim_available=lambda: False)
     pending = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: True)
     credited = page(Page.WEEKLY, ("18000/18000", 273, 740), claim_available=lambda: False)
     receipt = page(Page.REWARD_RECEIPT, ("点击空白处关闭", 960, 910))
@@ -3990,11 +4014,11 @@ def fuel_ticket_reward(monkeypatch, world):
     result = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", 960, 899))
     ready = page(Page.BOARD, stage="3-7")
     scene = SimpleNamespace(flow="auto", fault=None, cleaned=False, confirm=False, confirmed=False,
-                            release=None, misses=0, following=[])
+                            release=None, misses=0, following=[], needs_match=False, played=False)
 
     def click(state, point):
         if state.frame is lobby and point == (381, 961):
-            state.frame = pending
+            state.frame = zero_score if scene.needs_match and not scene.played else pending
         elif state.frame is pending and point == (1640, 728):
             if scene.cleaned:
                 state.frame = pending if scene.fault == "reclaim_stalls" else receipt
@@ -4084,14 +4108,24 @@ def fuel_ticket_reward(monkeypatch, world):
 
     def run(entry="weekly"):
         if entry != "weekly":
-            state.frame = ready
-
             def finish_battle(frame):
                 assert frame is ready
+                scene.played = True
                 state.frame = result
                 return result
 
             monkeypatch.setattr(world.war, "_prepare", finish_battle)
+            if entry == "resume":
+                state.frame = ready
+            else:
+                scene.needs_match = entry == "full"
+
+                def launch(frame, _resume):
+                    assert frame is lobby
+                    state.frame = ready
+                    return ready
+
+                monkeypatch.setattr(world.war, "_launch", launch)
         if entry == "full":
             from tasks.daily import daily
             monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
@@ -6136,6 +6170,182 @@ def test_investment_fallback_avoids_blacklisted_position_when_other_titles_are_u
     assert world.war._choose(frame) is after
     assert [point for _, point in state.clicks] == [left] * 4 + [right, confirm]
     assert all(point != middle for _, point in state.clicks)
+
+
+def unscored_investment(*, title="请选择投资策略", paired=False, blacklisted=0):
+    names = ["未收录投资", "人才大礼包++", "采购专员•金"]
+    effects = ["暂无评分。", "发放26金币的角色，一定有1名5费角色！",
+               "每7次刷新，商店会刷出5张费用相同的角色。"]
+    if blacklisted is not None:
+        names[blacklisted] = "大扩招"
+        effects[blacklisted] = "扣除你的金币，每损失4金币，获得一个随机4费角色。"
+    xs = ui.PAIRED_INVESTMENT_CENTERS if paired else ui.INVESTMENT_CENTERS
+    y = 570 if paired else 393 if title == "投资环境" else 490
+    words = [(title, 960, 100)]
+    if paired:
+        words.extend((("选择一个", 515, 248), ("两个都带走", 1184, 248)))
+    for x, name, effect in zip(xs, names, effects):
+        words.extend(((name, x, y), (effect, x, y + 45)))
+    return page(Page.CHOICE, *words, choice=title, stage="3-2")
+
+
+@pytest.mark.parametrize(("title", "paired", "blacklisted", "column"), (
+    ("请选择投资策略", False, 0, 1),
+    ("投资策略", False, 1, 0),
+    ("投资环境", False, None, 1),
+    ("请选择投资策略", True, 2, 0),
+    ("请选择投资策略", True, 0, 1),
+))
+def test_a820_unscored_investment_uses_available_card_and_records_only_after_confirmation(
+        monkeypatch, world, title, paired, blacklisted, column):
+    world.war.lineup = policy.LINEUPS[policy.A820_ANAXA]
+    frame = unscored_investment(title=title, paired=paired, blacklisted=blacklisted)
+    selected = enable_investment_confirm(unscored_investment(title=title, paired=paired, blacklisted=blacklisted))
+    after = page(Page.BOARD, stage="3-2")
+    point = frame.investment_card_point(column)
+    confirm = frame.investment_confirm().point
+    assert world.war._choice_option(frame) is None
+
+    def click(state, target):
+        assert not world.war.a820_investments
+        if target == point:
+            assert state.frame is frame
+            state.frame = selected
+        else:
+            assert target == confirm and state.frame is selected
+            state.frame = after
+
+    state = drive(monkeypatch, world, frame, click)
+    assert world.war._choose(frame) is after
+    group = next(group for group in frame.investment_groups if column in group)
+    expected = {frame.investment_titles()[index] for index in group} if title != "投资环境" else set()
+    assert world.war.a820_investments == expected
+    assert state.clicks == [(Page.CHOICE, point), (Page.CHOICE, confirm)]
+    assert not state.keys
+
+
+@pytest.mark.parametrize("entry", ("single", "loop", "takeover", "full_run"))
+@pytest.mark.parametrize("fault", (
+    "stable", "screenshot", "ocr", "titles", "page", "late_selection", "late_confirmation", "lost_input",
+    "disabled", "deadline", "stop", "unavailable",
+))
+def test_a820_unscored_investment_recovers_through_task_entries(monkeypatch, world, entry, fault):
+    world.cfg.currencywars_strategy = policy.A820_ANAXA
+    world.cfg.currencywars_unfinished_match = "resume"
+    world.cfg.currencywars_time_limit = 1
+    lobby = home()
+    saved = mode(("继续进度", 1692, 961), ("标准博弈", 670, 155))
+    frame = unscored_investment()
+    selected = enable_investment_confirm(unscored_investment())
+    unreadable = page(Page.CHOICE, ("大扩招", 460, 490), choice=frame.choice, stage="3-2")
+    result = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", 960, 899))
+    routes = {(lobby, (1600, 972)): saved, (saved, (1692, 961)): frame, (result, (960, 899)): lobby}
+    state = SimpleNamespace(frame=saved if entry == "takeover" else lobby, clicks=[], pending=None, failures=0,
+                            reads=0, selections=0)
+
+    def screenshot():
+        if state.pending is not None and world.now[0] >= state.pending[0]:
+            _, state.frame = state.pending
+            state.pending = None
+        if state.frame.page == Page.CHOICE:
+            if fault == "unavailable":
+                return False
+            if fault == "screenshot" and not state.failures:
+                state.failures += 1
+                return False
+        return True
+
+    def ocr(**_):
+        if state.frame.page == Page.CHOICE and fault == "ocr" and not state.failures:
+            state.failures += 1
+            raise RuntimeError("投资卡 OCR 短暂失败")
+
+    def parse(*_):
+        if state.frame.page == Page.CHOICE:
+            state.reads += 1
+            if (fault == "page" and state.reads == 1
+                    or state.pending is not None and fault == "late_confirmation"):
+                return page(Page.UNKNOWN)
+            if fault == "titles" and state.reads <= 3:
+                return unreadable
+        return state.frame
+
+    def locate(target, *_, **__):
+        point = tuple(round(value * scale) for value, scale in zip(target[:2], (1920, 1080)))
+        if state.frame is frame and point == (960, 490) and fault in ("deadline", "stop"):
+            if fault == "deadline":
+                world.now[0] = world.war.deadline
+            else:
+                task.pause_ctl.checkpoint.side_effect = RunStopRequested()
+        return point
+
+    def click(point, **_):
+        current = state.frame
+        state.clicks.append((current.page, point))
+        if current.page != Page.CHOICE:
+            state.frame = routes[current, point]
+        elif point == (960, 490):
+            state.selections += 1
+            if fault == "disabled" or fault == "lost_input" and state.selections == 1:
+                return False
+            if fault == "late_selection":
+                state.pending = world.now[0] + 1.2, selected
+            else:
+                state.frame = selected
+        else:
+            assert point == (960, 984) and current is selected
+            assert not world.war.a820_investments
+            if fault == "late_confirmation":
+                state.pending = world.now[0] + 1.2, result
+            else:
+                state.frame = result
+        return True
+
+    world.auto.take_screenshot.side_effect = screenshot
+    world.auto.perform_ocr.side_effect = ocr
+    world.auto.find_element.side_effect = locate
+    world.auto.click_element_with_pos.side_effect = click
+    monkeypatch.setattr(Frame, "from_ocr", parse)
+    monkeypatch.setattr(world.war, "_check_weekly_reward",
+                        lambda f: (f, (100 if world.war.result is True else 0, 100), False))
+    if entry == "full_run":
+        from tasks.daily import daily
+        monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
+        run = daily.Daily._run_currency_wars
+    else:
+        run = lambda: world.war.start(resume=entry == "takeover", loop=entry == "loop")
+
+    terminal = {"disabled": task.CurrencyWarsPageBlocked, "deadline": task.CurrencyWarsBudgetExceeded,
+                "stop": RunStopRequested, "unavailable": task.CurrencyWarsUnavailable}
+    if fault in terminal:
+        with pytest.raises(terminal[fault]):
+            run()
+        assert world.war.result is None and not world.war.a820_investments
+        assert state.selections == (3 if fault == "disabled" else 0)
+        assert (Page.CHOICE, (960, 984)) not in state.clicks
+    else:
+        assert run() and world.war.result is True and state.frame is lobby
+        assert world.war.a820_investments == {"人才大礼包++"}
+        assert state.selections == (2 if fault in ("lost_input", "titles") else 1)
+        assert state.clicks[-2:] == [(Page.CHOICE, (960, 984)), (Page.MATCH_RESULT, (960, 899))]
+    assert world.now[0] == 60 if fault == "deadline" else world.now[0] < 60
+    assert world.war.deadline is None
+    assert (Page.CHOICE, (460, 490)) not in state.clicks
+    world.auto.press_key.assert_not_called()
+    world.auto.drag_mouse.assert_not_called()
+
+
+def test_a820_unscored_investment_preserves_the_scene_when_every_group_is_blacklisted(monkeypatch, world):
+    world.war.lineup = policy.LINEUPS[policy.A820_ANAXA]
+    frame = page(Page.CHOICE, *((name, x, 490) for name, x in zip(
+        ("大扩招", "全员晋升", "奋斗协议"), ui.INVESTMENT_CENTERS)), choice="请选择投资策略")
+    state = drive(monkeypatch, world, frame)
+
+    with pytest.raises(task.CurrencyWarsPageBlocked, match="未确认可选投资或提交回执"):
+        world.war._choose(frame)
+    assert state.frame is frame and not state.clicks and not state.keys
+    assert not world.war.a820_investments
+    assert world.now[0] < 15
 
 
 @pytest.mark.parametrize("configured", ("strategy", "catalog"))
@@ -8721,7 +8931,7 @@ def test_match_result_with_continue_button_returns_home_and_checks_rewards(monke
                   lambda s, p: setattr(s, "frame", routes[s.frame, p]))
     world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
 
-    assert world.war.start(weekly=True)
+    assert world.war.start(resume=True)
     assert world.war.result is True
     assert state.clicks == [(f.page, p) for f, p in routes if has_next_page or f is not rating]
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
@@ -8744,12 +8954,12 @@ def test_match_result_ignores_continue_when_return_button_is_unreadable(monkeypa
     state = drive(monkeypatch, world, unreadable, lambda s, p: setattr(s, "frame", routes[s.frame, p]), capture)
     world.auto.press_key.side_effect = lambda key: setattr(state, "frame", lobby)
     if return_recovers:
-        assert world.war.start(weekly=True)
+        assert world.war.start(resume=True)
         assert state.clicks == [(f.page, point) for f, point in routes]
         world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
     else:
         with pytest.raises(task.CurrencyWarsUnavailable, match="已确认整局胜利，未识别结算操作，周奖励待核对"):
-            world.war.start(weekly=True)
+            world.war.start(resume=True)
         assert state.frame is unreadable and not state.clicks and not state.keys
         assert world.war.weekly_reward_pending
         world.cfg.save_timestamp.assert_not_called()
@@ -10504,8 +10714,7 @@ def test_observation_preserves_the_first_result_only_for_the_current_match(monke
     assert world.war.result is (True if current_match else None)
 
 
-@pytest.mark.parametrize("readiness", (False, True))
-def test_observation_recaptures_after_screenshot_ocr_and_first_page_failures(monkeypatch, world, readiness):
+def test_observation_recaptures_after_screenshot_ocr_and_first_page_failures(monkeypatch, world):
     class BrokenPage:
         @property
         def page(self):
@@ -10519,10 +10728,7 @@ def test_observation_recaptures_after_screenshot_ocr_and_first_page_failures(mon
     parse = Mock(side_effect=(BrokenPage(), page(Page.UNKNOWN), expected))
     monkeypatch.setattr(ui.Frame, "from_ocr", parse)
 
-    if readiness:
-        assert task.CurrencyWars.game_screen_ready()
-    else:
-        assert world.war._observe() is expected
+    assert world.war._observe() is expected
     assert world.auto.take_screenshot.call_count == task.MAX_CAPTURE_ATTEMPTS
     assert all(call.kwargs == {"raise_on_error": True} for call in world.auto.perform_ocr.call_args_list)
     world.auto.click_element_with_pos.assert_not_called()
@@ -10543,6 +10749,8 @@ def test_entry_can_continue_when_launch_receipt_arrived_after_the_timeout(monkey
     state = drive(monkeypatch, world, lobby)
 
     def launch(*_):
+        world.war._start_match_sent = True
+        world.war.mode_confirmed = True
         state.frame = started
         raise task.CurrencyWarsReceiptTimeout("未确认开局")
 
@@ -10662,7 +10870,7 @@ def test_timestamp_write_failure_keeps_the_confirmed_weekly_score_and_match_resu
     logger = Mock()
     monkeypatch.setattr(task, "log", logger)
 
-    assert world.war.start(weekly=True)
+    assert world.war.start(resume=True)
     assert world.war.result is True
     logger.warning.assert_called_once_with("货币战争周积分与奖励已核对，写入完成时间失败：暂时无法写入配置")
     world.cfg.save_timestamp.assert_called_once_with("currencywars_timestamp")
