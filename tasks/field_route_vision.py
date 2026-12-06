@@ -566,6 +566,19 @@ def jump_gate_prompt_row(key_box, labels, level):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def jump_hud_difficulty(labels):
+    """Read a unique difficulty from the cropped stage heading."""
+    levels = set()
+    for _, (text, confidence) in labels:
+        if confidence < .70:
+            continue
+        text = re.sub(r"\s+", "", normalize("NFKC", text)).upper()
+        if match := re.fullmatch(r"(?:.*次元JUMP[!」:\-]*)?难度([1-3]|I{1,3})", text):
+            token = match[1]
+            levels.add(int(token) if token.isdecimal() else len(token))
+    return levels.pop() if len(levels) == 1 else None
+
+
 def fraction_label(text, target):
     text = re.sub(r"\s+", "", normalize("NFKC", text))
     return bool(re.search(rf"(?<![0-9]){re.escape(target)}(?![0-9])", text))
@@ -4316,9 +4329,9 @@ def jump_large_ghost(image):
                for _, _, width, height, area in regions[1:])
 
 
-def side_scroll_chest(image):
+def side_scroll_chest(image, *, rows=(260, 357), columns=(0, 960)):
     """在关卡地面定位带金色竖条与青灰色金属边框的战利品箱。"""
-    rgb = np.asarray(image.convert("RGB").resize((960, 540)), dtype=np.int16)[260:357]
+    rgb = np.asarray(image.convert("RGB").resize((960, 540)), dtype=np.int16)[rows[0]:rows[1], columns[0]:columns[1]]
     hsv = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2HSV)
     gold = cv2.inRange(hsv, (10, 108, 170), (36, 255, 255))
     linked = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 11), dtype=np.uint8))
@@ -4331,7 +4344,7 @@ def side_scroll_chest(image):
         red, green, blue = np.moveaxis(border, 2, 0)
         metal = (green >= 112) & (blue >= 99) & (green - red >= -6) & (blue - red >= -22)
         if np.mean(metal) >= .11:
-            matches.append((x + width / 2) / 960)
+            matches.append((columns[0] + x + width / 2) / 960)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -4882,6 +4895,584 @@ def _terrace_springs(hsv, *, end=447):
         if np.mean(blue[y + h:y + h + 6, x:x + w] > 0) >= .23:
             springs.append(((2 * x + w, 2 * y + h), x + w // 2, y))
     return springs, blue
+
+
+@dataclass(frozen=True)
+class AcademySpringBank:
+    left: int
+    right: int
+    top: int
+
+    @property
+    def center(self):
+        return (self.left + self.right) // 2
+
+
+def _academy_spring_banks(hsv):
+    left, top = 156, 50
+    patch = hsv[top:505, left:790]
+    green = cv2.inRange(patch, (32, 120, 177), (74, 255, 255))
+    blue = cv2.inRange(patch, (90, 85, 66), (132, 255, 255))
+    coils = cv2.inRange(patch, (18, 117, 160), (40, 255, 255))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(green)
+    springs = []
+    for x, y, width, height, count in regions[1:]:
+        if not (19 <= width <= 116 and 4 <= height <= 24 and width >= 1.45 * height
+                and count >= .58 * width * height and y + height + 15 <= patch.shape[0]):
+            continue
+        rim = blue[y + height:y + height + 5, x:x + width]
+        coil = coils[y + height + 4:y + height + 15, x + width // 5:x + 4 * width // 5]
+        if np.count_nonzero(rim) >= .24 * rim.size and np.count_nonzero(coil) >= .26 * coil.size:
+            # The green caps can touch in a rendered frame. Count the fused span as part of the same bank.
+            springs.append((int(x + left), int(x + width + left), int(y + top), max(1, (width + 4) // 33)))
+
+    rows = []
+    for x0, x1, y, count in sorted(springs, key=lambda spring: spring[0]):
+        for row in rows:
+            if abs(y - row[0][2]) <= 4 and 0 <= x0 - row[-1][1] <= 13:
+                row.append((x0, x1, y, count))
+                break
+        else:
+            rows.append([(x0, x1, y, count)])
+    return tuple(sorted((AcademySpringBank(row[0][0], row[-1][1], row[0][2])
+                         for row in rows if sum(spring[3] for spring in row) >= 2), key=lambda row: row.top))
+
+
+def _academy_player(hsv):
+    hue, saturation, value = np.moveaxis(hsv, 2, 0)
+
+    def density(mask, size):
+        return cv2.boxFilter(mask.astype(np.float32), -1, size)
+
+    # 头盔、亮边、深色衣服和身旁的气流一起确认角色。
+    helmet = density(((hue >= 143) | (hue <= 7)) & (saturation >= 8) & (saturation <= 130)
+                     & (value >= 58) & (value <= 174), (17, 11))[70:452, 176:733]
+    rim = density((saturation <= 78) & (value >= 144) & (value <= 235), (19, 20))[75:457, 176:733]
+    torso = density(value <= 111, (19, 16))[93:475, 176:733]
+    trail = density((hue >= 60) & (hue <= 108) & (saturation >= 20) & (value >= 215), (32, 42))
+    rings = np.maximum(trail[79:461, 148:705], trail[79:461, 204:761])
+    scores = helmet + .35 * rim + .18 * torso + 1.85 * np.minimum(.105, rings)
+    scores[(helmet < .30) | (rim < .11) | (torso < .15) | (rings < .020)] = 0
+    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+    if score < .57:
+        return None
+    scores[max(0, y - 25):y + 26, max(0, x - 25):x + 26] = 0
+    if score - float(scores.max()) < .10:
+        return None
+    return x + 176, y + 70
+
+
+@dataclass(frozen=True)
+class AcademySpringFrame:
+    player: tuple[int, int] | None
+    banks: tuple[AcademySpringBank, ...]
+    bridge: AcademySpringBank | None = None
+    deck: StudioJumpFloor | None = None
+
+    def supported_pair(self):
+        """Find the player's bank and the next bank across the shaft."""
+        if self.player is None:
+            return None
+        x, head = self.player
+        if self.bridge is not None:
+            for bank in self.banks:
+                lift = bank.top - head - 43
+                if (118 <= bank.top - self.bridge.top <= 165 and abs(bank.left - self.bridge.left) <= 28
+                        and bank.left - 15 <= x <= bank.right + 15 and -22 <= lift <= 198):
+                    return bank, self.bridge, lift
+        for index, bank in enumerate(self.banks[1:], 1):
+            lift = bank.top - head - 43
+            if not (bank.left - 15 <= x <= bank.right + 15 and -22 <= lift <= 228):
+                continue
+            for target in reversed(self.banks[:index]):
+                if 140 <= bank.top - target.top <= 198 and 125 <= abs(target.center - bank.center) <= 212:
+                    return bank, target, lift
+        # A spring cap briefly disappears when extended. The two intact rows
+        # above it still provide the vertical spacing and both ends of the shaft.
+        for upper, target in zip(self.banks, self.banks[1:]):
+            spacing = target.top - upper.top
+            if not (150 <= spacing <= 188 and 147 <= abs(target.center - upper.center) <= 195
+                    and upper.left - 13 <= x <= upper.right + 13):
+                continue
+            base_y = target.top + spacing
+            lift = base_y - head - 43
+            if -25 <= lift <= 214:
+                return AcademySpringBank(upper.left, upper.right, base_y), target, lift
+        return None
+
+    def at_entrance(self):
+        if self.player is None or len(self.banks) < 2:
+            return False
+        upper, lower = self.banks[-2:]
+        x, head = self.player
+        return (lower.left - 68 <= x <= lower.left - 19 and 102 <= head - lower.top <= 155
+                and 137 <= lower.center - upper.center <= 199 and 150 <= lower.top - upper.top <= 195)
+
+
+def _academy_bridge(hsv):
+    top = 35
+    stripe = cv2.inRange(hsv[top:507], (20, 148, 187), (66, 255, 255))
+    rail = cv2.morphologyEx(stripe, cv2.MORPH_CLOSE, np.ones((3, 11), dtype=np.uint8))
+    rail = cv2.morphologyEx(rail, cv2.MORPH_OPEN, np.ones((3, 143), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(rail)
+    matches = []
+    for x, y, width, height, area in regions[1:]:
+        y += top
+        if not (180 <= width <= 340 and 5 <= height <= 23 and area >= 5 * width):
+            continue
+        underside = hsv[y + height:y + height + 22, x:x + width]
+        shade = cv2.inRange(underside, (15, 133, 43), (44, 255, 181))
+        if np.count_nonzero(shade) >= .30 * shade.size:
+            matches.append(AcademySpringBank(int(x), int(x + width), int(y)))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _academy_deck(hsv, bridge):
+    if bridge is None or not 225 <= bridge.top <= 435:
+        return None
+    # The pale tiles to the right of the bridge are at the same height.
+    floor_y = bridge.top - 4
+    tiles = cv2.inRange(hsv[bridge.top + 7:bridge.top + 29, bridge.right:], (35, 0, 173), (111, 94, 255))
+    columns = np.mean(tiles > 0, axis=0) >= .54 if tiles.size else ()
+    gaps = np.flatnonzero(np.convolve(~np.asarray(columns, dtype=bool), np.ones(10), "valid") >= 8) if len(columns) >= 10 else ()
+    right = bridge.right + (int(gaps[0]) if len(gaps) else len(columns))
+    player = _studio_jump_player(hsv, bridge.left + 11, right - 8, floor_y, x_range=(180, 790), max_torso_coverage=.91)
+    return StudioJumpFloor(player, bridge.left, right, floor_y) if player is not None else None
+
+
+def academy_spring_frame(image):
+    """Read springs and the player's helmet in one 960×540 conversion."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    bridge = _academy_bridge(hsv)
+    deck = _academy_deck(hsv, bridge)
+    return AcademySpringFrame(None if deck else _academy_player(hsv), _academy_spring_banks(hsv), bridge, deck)
+
+
+@dataclass(frozen=True)
+class AcademyBalanceBoard:
+    left: int
+    right: int
+    height: int
+    slope: float
+
+    def surface(self, x):
+        return self.height + round((x - self.right) * self.slope)
+
+
+@dataclass(frozen=True)
+class AcademyBalanceFrame:
+    weight: tuple[int, int, int, int]
+    ground: StudioJumpFloor | None
+    board: AcademyBalanceBoard
+    rider: StudioJumpFloor | None = None
+    on_weight: bool = False
+    right_lane: bool = False
+
+
+def _academy_balance_board(hsv, weight_right):
+    """Read the long bottom edge of the steel board beside the purple weight."""
+    left, top = max(0, weight_right - 2), 230
+    right = min(817, weight_right + 375)
+    blue = cv2.inRange(hsv[top:516, left:right], (91, 58, 69), (113, 188, 240))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 5), dtype=np.uint8))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((8, 1), dtype=np.uint8))
+    edge = np.zeros_like(blue)
+    edge[:-1] = blue[:-1] & ~blue[1:]
+    found = cv2.HoughLinesP(edge, 1, np.pi / 180, 30, minLineLength=83, maxLineGap=29)
+    if found is None:
+        return None
+    columns = np.arange(blue.shape[1])
+    best = None
+    for x1, y1, x2, y2 in found[:, 0]:
+        span = int(x2 - x1)
+        if span < 83 or abs(y2 - y1) > .51 * span:
+            continue
+        slope = float((y2 - y1) / span)
+        rows = np.rint(y1 + (columns - x1) * slope).astype(int)
+        valid = (rows >= 22) & (rows < blue.shape[0] - 2)
+        inside = np.clip(rows - 10, 0, blue.shape[0] - 1)
+        supported = columns[valid & (blue[inside, columns] != 0)]
+        supported = supported[(supported >= x1 - 145) & (supported <= x2 + 20)]
+        if len(supported) < 103 or supported[-1] - supported[0] < 150:
+            continue
+        # The rim may be interrupted by tile seams or foreground props.
+        end = int(supported[-1])
+        score = len(supported) + span / 2
+        if best is None or score > best[0]:
+            best = score, AcademyBalanceBoard(int(supported[0]) + left, end + left,
+                                              int(rows[end]) + top - 29, slope)
+    return best[1] if best is not None else None
+
+
+def _academy_balance_rider(hsv, weight, purple, board):
+    """Pair the character's mint trail and helmet with their supporting surface."""
+    left, top, right, bottom = weight
+    trail = cv2.inRange(hsv[245:511, :821], (60, 18, 188), (103, 195, 255))
+    # The mint trail separates into thin strokes when facing right.
+    trail = cv2.morphologyEx(trail, cv2.MORPH_CLOSE, np.ones((2, 5), dtype=np.uint8))
+    _, _, regions, centers = cv2.connectedComponentsWithStats(trail, 8)
+    riders = []
+    for (_, _, width, height, area), (cx, cy) in zip(regions[1:], centers[1:]):
+        if not (11 <= width <= 38 and 15 <= height <= 44 and area >= 52):
+            continue
+        y = round(cy) + 245
+        for x in (round(cx) + 19, round(cx) - 19):
+            floors = []
+            if left + 9 <= x <= right - 12:
+                rows = np.flatnonzero(np.count_nonzero(purple[top - 240:bottom - 240, x - 4:x + 5], axis=1) >= 5)
+                if len(rows):
+                    floors.append((top + int(rows[0]) + 2, left, right, True))
+            if board.left - 11 <= x <= board.right + 5:
+                floors.append((board.surface(x), board.left, board.right, False))
+            for floor, edge_left, edge_right, on_weight in floors:
+                if not 12 <= floor - y <= 32:
+                    continue
+                helmet = hsv[floor - 45:floor - 24, x - 7:x + 8]
+                torso = hsv[floor - 23:floor - 5, x - 7:x + 8, 2]
+                shine = np.mean((helmet[..., 1] <= 85) & (helmet[..., 2] >= 120))
+                shadow = np.mean(torso < 140)
+                if shine >= .22 and shadow >= .35:
+                    riders.append((shadow + .4 * shine, StudioJumpFloor(x, edge_left, edge_right, floor), on_weight))
+    if not riders:
+        return None, False
+    riders.sort(key=lambda item: item[0], reverse=True)
+    if len(riders) > 1 and riders[0][0] - riders[1][0] < .12:
+        return None, False
+    return riders[0][1:]
+
+
+def _academy_balance_right_lane(hsv, board):
+    left, right = max(0, board.right - 65), min(820, board.right + 32)
+    top, bottom = board.height + 23, min(501, board.height + 87)
+    if bottom - top < 30:
+        return False
+    sign = cv2.inRange(hsv[top:bottom, left:right], (25, 139, 130), (88, 255, 255))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(sign, 8)
+    return any(31 <= w <= 49 and 31 <= h <= 49 and area >= .40 * w * h
+               for _, _, w, h, area in regions[1:])
+
+
+def academy_balance_frame(image):
+    """Read the counterweight, steel board and the player's current support."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    purple = cv2.inRange(hsv[240:512, :819], (123, 53, 140), (157, 230, 255))
+    purple = cv2.morphologyEx(purple, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(purple, 8)
+    weights = [(int(x), int(y) + 240, int(x + w), int(y + h) + 240)
+               for x, y, w, h, area in regions[1:]
+               if 70 <= w <= 145 and 75 <= h <= 147 and area >= .50 * w * h]
+    if len(weights) != 1:
+        return None
+    weight = weights[0]
+    board = _academy_balance_board(hsv, weight[2])
+    if board is None:
+        return None
+    rider, on_weight = _academy_balance_rider(hsv, weight, purple, board)
+    ground = None
+    tiles = cv2.inRange(hsv[510:525, 190:816], (37, 0, 182), (109, 90, 255))
+    right_lane = _academy_balance_right_lane(hsv, board)
+    if rider is None and np.count_nonzero(tiles) >= .52 * tiles.size:
+        x = _studio_jump_player(hsv, 44, weight[0] - 9, 507, x_range=(44, 809), max_torso_coverage=.88)
+        if x is not None:
+            ground = StudioJumpFloor(x, 0, 833, 507)
+        elif right_lane and board.right + 6 < 788:
+            x = _studio_jump_player(hsv, board.right + 6, 797, 507,
+                                    x_range=(44, 809), max_torso_coverage=.91)
+            if x is not None:
+                ground = StudioJumpFloor(x, board.right, 833, 507)
+    return AcademyBalanceFrame(weight, ground, board, rider, on_weight, right_lane)
+
+
+@dataclass(frozen=True)
+class AcademyShaftFrame:
+    pipe: tuple[int, int] | None
+    roof: tuple[int, int, int]
+    launcher: tuple[int, int] | None
+    orbit_angle: int | None
+    landing: StudioJumpFloor | None = None
+    entry: tuple[int, int] | None = None
+    ground: StudioJumpFloor | None = None
+    roof_lip: tuple[int, int] | None = None
+    roof_switch: tuple[int, int] | None = None
+    roof_exit: tuple[int, int] | None = None
+    roof_switch_locked: bool = False
+
+    def follows_lift(self, previous):
+        if (self.launcher is None or self.orbit_angle is None or self.ground is not None
+                or previous is None or previous.launcher is None or previous.orbit_angle is None
+                or previous.ground is not None):
+            return False
+        travel = self.launcher[1] - previous.launcher[1]
+        angle_change = (self.orbit_angle - previous.orbit_angle + 180) % 360 - 180
+        return (abs(self.pipe[0] - previous.pipe[0]) <= 5 and abs(self.roof[2] - previous.roof[2]) <= 5
+                and 3 <= abs(travel) <= 24 and abs(angle_change) <= 21)
+
+
+_ACADEMY_ORBIT_ANGLES = np.deg2rad(np.arange(-180, 180, 3))
+_ACADEMY_ORBIT_RADII = np.arange(39, 83)[:, None]
+_ACADEMY_ORBIT_X = np.rint(_ACADEMY_ORBIT_RADII * np.cos(_ACADEMY_ORBIT_ANGLES)).astype(int)
+_ACADEMY_ORBIT_Y = np.rint(_ACADEMY_ORBIT_RADII * np.sin(_ACADEMY_ORBIT_ANGLES)).astype(int)
+
+
+def _academy_shaft_angle(hsv, launcher, pipe_left, roof_y):
+    """Locate the rider's dark suit beside the mint trails that follow the rim."""
+    cx, cy = launcher
+    x, y = cx + _ACADEMY_ORBIT_X, cy + _ACADEMY_ORBIT_Y
+    hue, saturation, value = np.moveaxis(hsv[np.clip(y, 0, 539), np.clip(x, 0, 959)], 2, 0)
+    trail = (64 <= hue) & (hue <= 100) & (23 <= saturation) & (saturation <= 165) & (187 <= value)
+    suit = (saturation <= 120) & (29 <= value) & (value <= 150)
+    boots = (saturation <= 125) & (26 <= value) & (value <= 103)
+
+    def spread(mask, start, end, half_width):
+        coverage = mask[start:end].mean(axis=0)
+        return sum(np.roll(coverage, shift) for shift in range(-half_width, half_width + 1)) / (2 * half_width + 1)
+
+    glow = spread(trail, 7, 33, 2)
+    body = spread(suit, 14, 34, 3)
+    feet = spread(boots, 5, 16, 2)
+    tangent = np.maximum(np.roll(glow, -5), np.roll(glow, 5))
+    score = (.5 * glow + 1.5 * tangent) * body * (.65 + .35 * feet)
+    # The pipe hides the east side. The slanted entrance can resemble a rider farther west.
+    visible_x, visible_y = x[25], y[25]
+    blocked = ((visible_x >= pipe_left - 4) | (visible_x < pipe_left - 122)
+               | ((visible_y >= roof_y + 171) & (visible_x < pipe_left - 104)))
+    score[blocked] = 0
+    best = int(np.argmax(score))
+    quality = score[best]
+    score[(best + np.arange(-6, 7)) % score.size] = 0
+    return 3 * best - 180 if quality >= .047 and quality - score.max() >= .024 else None
+
+
+def _academy_shaft_player(hsv, left, right, top=64, bottom=501):
+    """Read the helmet next to the mint trails without assuming a floor height."""
+    if right - left < 18 or bottom - top < 20:
+        return None
+    trails = cv2.inRange(hsv[top:bottom, left:right], (60, 26, 188), (103, 210, 255))
+    trails = cv2.morphologyEx(trails, cv2.MORPH_CLOSE, np.ones((3, 5), dtype=np.uint8))
+    _, _, regions, centers = cv2.connectedComponentsWithStats(trails, 8)
+    choices = []
+    for (_, _, width, height, area), (cx, cy) in zip(regions[1:], centers[1:]):
+        if not (8 <= width <= 37 and 14 <= height <= 42 and 58 <= area <= 450):
+            continue
+        y = top + round(cy)
+        for x in (left + round(cx) + 18, left + round(cx) - 18):
+            if not left + 8 <= x < right - 8:
+                continue
+            helmet = hsv[y - 25:y - 7, x - 8:x + 9]
+            torso = hsv[y - 6:y + 13, x - 7:x + 8, 2]
+            shine = np.mean((helmet[..., 1] <= 87) & (helmet[..., 2] >= 123) & (helmet[..., 2] <= 239))
+            shadow = np.mean(torso < 145)
+            if shine >= .20 and .31 <= shadow <= .92:
+                choices.append((shine + .60 * shadow, int(x), int(y + 18)))
+    choices.sort(reverse=True)
+    if choices and (len(choices) == 1 or choices[0][0] - choices[1][0] >= .10):
+        return choices[0][1:]
+    return None
+
+
+def _academy_shaft_roof(hsv, pipe):
+    left, right = pipe
+    rail = cv2.inRange(hsv[35:267, max(0, left - 228):min(960, right + 211)], (24, 144, 156), (67, 255, 255))
+    rail = cv2.morphologyEx(rail, cv2.MORPH_OPEN, np.ones((2, 55), dtype=np.uint8))
+    _, _, bars, _ = cv2.connectedComponentsWithStats(rail, 8)
+    x0 = max(0, left - 228)
+    rails = [(int(x0 + x), int(x0 + x + w), int(35 + y)) for x, y, w, h, area in bars[1:]
+             if w >= 55 and 4 <= h <= 23 and area >= 3.8 * w]
+    pairs = [(west, east) for east in rails for west in rails
+             if east[1] - east[0] >= 87 and right - 2 <= east[0] <= right + 32 and west[1] <= left + 5
+             and left - 146 <= west[1] and abs(east[2] - west[2]) <= 5]
+    return pairs[0] if len(pairs) == 1 else None
+
+
+def _academy_lift(hsv, left_pipe, roof_y):
+    left, top = max(0, left_pipe - 146), roof_y + 76
+    bottom = min(482, roof_y + 369)
+    blue = cv2.inRange(hsv[top:bottom, left:left_pipe], (96, 96, 179), (113, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(blue, 8)
+    candidates = []
+    for x, y, width, height, pixels in regions[1:]:
+        if not (26 <= width <= 86 and 33 <= height <= 93 and pixels >= max(740, .40 * width * height)):
+            continue
+        # The blue face has a pink border. Balloons and coins may cover it at the top of its arc.
+        cx, cy = int(left + x + 37), int(top + y + height - 37)
+        rim = hsv[max(top, cy - 23):cy + 25, max(left, cx - 48):cx - 29]
+        if not rim.size:
+            continue
+        red = cv2.inRange(rim, (0, 72, 183), (8, 255, 255))
+        pink = cv2.inRange(rim, (156, 72, 183), (179, 255, 255))
+        if np.count_nonzero(red | pink) >= 30:
+            candidates.append((cx, cy))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _academy_roof_lip(hsv, level):
+    orange = cv2.inRange(hsv[level - 27:level + 8], (5, 135, 159), (18, 255, 255))
+    base = (np.mean(orange[24:] > 0, axis=0) >= .70).astype(np.uint8)[None, :]
+    base = cv2.morphologyEx(base, cv2.MORPH_CLOSE, np.ones((1, 7), dtype=np.uint8))
+    _, _, columns, _ = cv2.connectedComponentsWithStats(base, 8)
+    lips = [(int(x), int(x + width)) for x, _, width, _, _ in columns[1:]
+            if 50 <= width <= 135 and .34 <= np.mean(orange[:16, x + width // 3:x + 2 * width // 3] > 0) <= .83]
+    return lips[0] if len(lips) == 1 else None
+
+
+def _academy_roof_switch(hsv, level):
+    top = level - 258
+    cap = cv2.inRange(hsv[top:level - 138], (162, 185, 140), (179, 255, 255))
+    cap = cv2.morphologyEx(cap, cv2.MORPH_CLOSE, np.ones((3, 6), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(cap, 8)
+    switches = []
+    for x, y, width, height, area in regions[1:]:
+        if not (28 <= width <= 57 and 8 <= height <= 23 and area >= .58 * width * height):
+            continue
+        y += top
+        socket = cv2.inRange(hsv[y - 50:y - 14, x:x + width], (106, 116, 76), (141, 255, 227))
+        if np.mean(socket > 0) >= .32:
+            switches.append((int(x + width // 2), int(y + height // 2)))
+    return switches[0] if len(switches) == 1 else None
+
+
+def _academy_roof_exit(hsv, level, switch):
+    """Find the blue outlet left of the switch, with a lit underside."""
+    left = max(0, switch[0] - 310)
+    right = switch[0] - 157
+    if right - left < 28:
+        return None
+    top, bottom = level - 260, level - 174
+    blue = cv2.inRange(hsv[top:bottom, left:right], (105, 110, 75), (137, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 5), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(blue, 8)
+    exits = []
+    for x, y, width, height, area in regions[1:]:
+        if not (28 <= width <= 113 and 23 <= height <= 65 and area >= .38 * width * height):
+            continue
+        center, rim = int(left + x + width // 2), int(top + y + height)
+        if not 179 <= level - rim <= 222 or not 166 <= switch[0] - center <= 290:
+            continue
+        glow = hsv[rim - 12:rim + 10, center - 12:center + 12]
+        hue, _, value = np.moveaxis(glow, 2, 0)
+        bright = (value >= 235) & ((hue <= 35) | (hue >= 148))
+        if np.mean(bright) >= .29:
+            exits.append((center, rim))
+    return exits[0] if len(exits) == 1 else None
+
+
+def _academy_roof_rider(hsv, floor, left, right):
+    """Use the mint cape to separate the rider from similarly shaped rail fixtures."""
+    left, right = max(left, 325), min(right, 670)
+    if right - left < 54:
+        return None
+    top = floor - 61
+    trail = cv2.inRange(hsv[top:floor + 3, left:right], (60, 26, 188), (103, 210, 255))
+    trail = cv2.morphologyEx(trail, cv2.MORPH_CLOSE, np.ones((3, 5), dtype=np.uint8))
+    _, _, regions, centers = cv2.connectedComponentsWithStats(trail, 8)
+    riders = []
+    for (_, _, width, height, area), (cx, cy) in zip(regions[1:], centers[1:]):
+        y = top + round(cy)
+        if not (11 <= width <= 36 and 13 <= height <= 48 and 80 <= area <= 650 and floor - 48 <= y <= floor - 18):
+            continue
+        for direction in (-1, 1):
+            candidates = []
+            for offset in (18, 24):
+                x = left + round(cx) + direction * offset
+                if not left + 8 <= x < right - 8:
+                    continue
+                helmet = hsv[y - 25:y - 7, x - 8:x + 9]
+                torso = hsv[y - 6:y + 13, x - 7:x + 8, 2]
+                shine = np.mean((helmet[..., 1] <= 87) & (helmet[..., 2] >= 123) & (helmet[..., 2] <= 239))
+                shadow = np.mean(torso < 145)
+                if .20 <= shine <= .97 and .35 <= shadow <= .91:
+                    candidates.append((shine + .60 * shadow, x))
+            if candidates:
+                riders.append(max(candidates))
+    riders.sort(reverse=True)
+    if riders and (len(riders) == 1 or riders[0][0] - riders[1][0] >= .10):
+        return riders[0][1]
+    return None
+
+
+def _academy_shaft_upper_deck(hsv):
+    """Recognize the closer view after landing, when the orange pipe is below the player."""
+    rail = cv2.inRange(hsv[280:410], (24, 144, 156), (67, 255, 255))
+    rail = cv2.morphologyEx(rail, cv2.MORPH_OPEN, np.ones((2, 46), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(rail, 8)
+    rails = [(int(x), int(x + w), int(280 + y)) for x, y, w, h, area in regions[1:]
+             if w >= 46 and 4 <= h <= 18 and area >= 3.6 * w]
+    for _, _, y in rails:
+        aligned = [(a, b) for a, b, level in rails if abs(level - y) <= 4]
+        deck_left = min(a for a, _ in aligned)
+        deck_right = max(b for _, b in aligned)
+        # The near camera follows the rider. The deck has dark obstacle tiles above
+        # it and a broad orange wall between the tiles and the lime-colored floor.
+        if sum(b - a for a, b in aligned) < 160 or deck_right < 417 or deck_left > 543:
+            continue
+        tile_mask = cv2.inRange(hsv[y - 260:y - 157], (108, 112, 65), (139, 255, 191))
+        wall_mask = cv2.inRange(hsv[y - 196:y - 79], (5, 127, 127), (30, 255, 255))
+        floor = y - 4
+        switch = _academy_roof_switch(hsv, floor)
+        tiles_block_exit = np.mean(tile_mask > 0) >= .087
+        # Pulling the ceiling switch removes the dark tiles. The switch remains visible.
+        if np.mean(wall_mask > 0) < .23 or (switch is None and not tiles_block_exit):
+            continue
+        exit_portal = _academy_roof_exit(hsv, floor, switch) if switch and not tiles_block_exit else None
+        player = _academy_roof_rider(hsv, floor, deck_left, deck_right)
+        if player is None:
+            # With the camera at either edge, the normal centered lane can contain
+            # static fixtures. Require the cape before using an edge-camera landing.
+            if exit_portal is not None and not 130 <= exit_portal[0] <= 490:
+                continue
+            player = _studio_jump_player(hsv, deck_left + 9, deck_right - 9, floor,
+                                         x_range=(417, 543), max_torso_coverage=.94)
+            if player is None or not any(a <= player <= b for a, b in aligned):
+                continue
+        landing = StudioJumpFloor(player, deck_left, deck_right, floor)
+        return AcademyShaftFrame(None, (deck_left, deck_right, floor), None, None, landing=landing,
+                                 roof_lip=_academy_roof_lip(hsv, floor), roof_switch=switch, roof_exit=exit_portal,
+                                 roof_switch_locked=bool(switch and tiles_block_exit))
+    return None
+
+
+def academy_shaft_frame(image):
+    """Recognize the shaft from fixed scenery even when the lift goes behind the pipe."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    orange = cv2.inRange(hsv[142:451, 205:753], (5, 127, 127), (30, 255, 255))
+    columns = (np.mean(orange > 0, axis=0) >= .74).astype(np.uint8)[None, :]
+    _, _, regions, _ = cv2.connectedComponentsWithStats(columns, 8)
+    for x, _, width, _, _ in regions[1:]:
+        if not 62 <= width <= 129:
+            continue
+        pipe = int(x + 205), int(x + width + 205)
+        if (rails := _academy_shaft_roof(hsv, pipe)) is None:
+            continue
+        west, roof = rails
+        floor = roof[2]
+        launcher = _academy_lift(hsv, pipe[0], floor)
+        angle = _academy_shaft_angle(hsv, launcher, pipe[0], floor) if launcher else None
+        entry = landing = ground = None
+        for left, right, height in (roof, west):
+            if height < 57:
+                continue
+            # The fixed dark window frame above the first tiles of the west deck resembles a suit.
+            min_player = left + (18 if right <= pipe[0] else 7)
+            player = _studio_jump_player(hsv, min_player, right - 10, height,
+                                         x_range=(min_player, right - 10), max_torso_coverage=.91)
+            if player is not None:
+                landing = StudioJumpFloor(player, left, right, height)
+                break
+        if angle is None and floor < 180:
+            entry = _academy_shaft_player(hsv, max(0, pipe[0] - 230), pipe[0] - 102, floor + 219, floor + 274)
+        # A missed leap can land on the brown deck at the bottom of the shaft.
+        base = floor + 425
+        if 456 <= base <= 515:
+            left, right = pipe[0] - 173, pipe[0] - 11
+            hue, saturation, value = np.moveaxis(hsv[base:base + 8, left:right], 2, 0)
+            brown = (6 <= hue) & (hue <= 42) & (saturation >= 48) & (value <= 175)
+            if np.mean(brown) >= .56:
+                player = _studio_jump_player(hsv, left, right, base, x_range=(left + 16, right - 7))
+                if player is not None:
+                    ground = StudioJumpFloor(player, left, right, base)
+        return AcademyShaftFrame(pipe, roof, launcher, angle, landing, entry, ground)
+    return _academy_shaft_upper_deck(hsv)
 
 
 def terrace_spring_course(image):

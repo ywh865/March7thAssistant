@@ -18,12 +18,13 @@ from module.logger import log
 from tasks import game
 from tasks.field_chests import ChestCount, ChestFrame, is_tracking_teleport, parse_count, run_hunt
 from tasks.field_route_vision import (
-    PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
+    PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering,
+    academy_balance_frame, academy_shaft_frame, academy_spring_frame, chest_reading, dialogue_buttons,
     GravityRampSteering, SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate,
     FerryPromenadeSteering, at_ferry_station_stairs, close_exit_beacon, downhill_jump_start, ferry_corridor_floor,
     ferry_hall_floor, ferry_hall_reading, ferry_promenade_reading, ferry_station_stair_reading, ferry_ticket_marker,
     gravity_ramp_entrance, gravity_ramp_path, gravity_waypoint_reading,
-    anonymous_dialogue_prompt, fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall,
+    anonymous_dialogue_prompt, fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall, jump_hud_difficulty,
     jump_landscape, jump_large_ghost, map_quest_pin, minimap_quest_reading, minimap_search_area,
     office_exit_orb, on_ferry_promenade, open_exit_threshold, phone_reply_row, quest_passage_reading,
     quest_reading, quest_vertical_pointer, restaurant_bar_exit, restaurant_doorway, restaurant_motion_clear,
@@ -56,7 +57,9 @@ from tasks.field_route_vision import (
     TERRACE_WINDOW_BOTTOM, TERRACE_WINDOW_TOP_LEFT, world_jump_gate,
 )
 from tasks.field_routes import (
-    Action, COURTYARD_PHONE_SCENE, FERRY_PHONE_SCENE, FIELD_REPORT_PHONE_SCENE, JADE_PEARL_PHONE_SCENE,
+    ACADEMY_BALANCE_SCENE, ACADEMY_JUMP_SCENE, ACADEMY_SHAFT_SCENE, Action, COURTYARD_PHONE_SCENE,
+    FERRY_PHONE_SCENE, FIELD_REPORT_PHONE_SCENE,
+    JADE_PEARL_PHONE_SCENE,
     Landmark, MARCH_PHONE_SCENE, RESTAURANT_XUZHAO_SCENE, SILVER_WOLF_PHONE_SCENE,
     STUDIO_CONTROL_SCENE, STUDIO_HOST_SCENE, STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE, STUDIO_PHONE_SCENE,
     TERRACE_RETURN_SCENE, TOWER_KENNETH_SCENE, TRAIN_RETURN_PHONE_SCENE,
@@ -160,6 +163,8 @@ JUMP_GATE_PROMPTS = ("二次元JUMP", "二次元 JUMP", "进入二次元")
 JUMP_TITLE = Landmark("text", "次元JUMP", (.029, .004, .156, .045), include=True)
 JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
 JUMP_ARROW_BUTTON = Landmark("text", "射箭", (.757, .818, .080, .075))
+ACADEMY_JUMP_OBJECTIVE = Landmark("text", "安抚园区里的尘灵", (.035, .145, .183, .051), include=True)
+ACADEMY_COURSE_SCENES = (ACADEMY_SHAFT_SCENE, ACADEMY_BALANCE_SCENE, ACADEMY_JUMP_SCENE)
 TERRACE_DASH_BUTTON = Landmark("text", "冲刺", (.759, .821, .086, .065))
 STUDIO_ESCAPE_TRACKER = Landmark("text", "逃出演播厅", (.034, .138, .121, .044), include=True)
 STUDIO_MUSIC_BUTTON = Landmark("text", "奇异乐章", (.678, .929, .057, .040))
@@ -247,6 +252,25 @@ class WindowsRouteDriver:
         self.studio_jump_floor = self.studio_jump_last_walk = None
         self.studio_jump_walks = 0
         self.studio_jump_launches = 0
+        self.academy_jump_launches = 0
+        self.academy_jump_retry_at = 0.0
+        self.academy_deck_sample = None
+        self.academy_deck_move = None
+        self.academy_deck_walks = 0
+        self.academy_balance_move = None
+        self.academy_balance_sample = None
+        self.academy_balance_attempts = 0
+        self.academy_balance_stalls = 0
+        self.academy_balance_reading = None
+        self.academy_spring_reading = self.academy_shaft_reading = None
+        self.academy_shaft_sample = self.academy_shaft_move = None
+        self.academy_shaft_attempts = self.academy_shaft_stalls = 0
+        self.academy_shaft_boardings = self.academy_shaft_alignments = 0
+        self.academy_shaft_launches = 0
+        self.academy_shaft_roof_hops = 0
+        self.academy_shaft_switch_jumps = self.academy_shaft_exit_jumps = 0
+        self.academy_shaft_retry_at = 0.0
+        self.academy_exit_sent = False
         self.studio_ring_sample = None
         self.studio_ring_last_dash = None
         self.studio_screen_frame = None
@@ -510,6 +534,10 @@ class WindowsRouteDriver:
                 link = self._match(FIELD_REPORT_LINK)
                 self.matches[landmark] = link if link and self._match(PHONE_CLOSE) else None
                 return self.matches[landmark]
+            if landmark in ACADEMY_COURSE_SCENES:
+                scene = self._academy_scene()
+                self.matches[landmark] = self._match(JUMP_TITLE) if landmark == scene else None
+                return self.matches[landmark]
             if landmark == MARCH_PHONE_SCENE:
                 header = self._match(MARCH_PHONE_HEADER)
                 self.matches[landmark] = header if header and self._match(MARCH_PHONE_MESSAGE) else None
@@ -678,6 +706,7 @@ class WindowsRouteDriver:
         self.studio_window_sample = self.studio_window_contact = None
         self.studio_window_layout_sample = None
         self.studio_treasure_sample = self.studio_treasure_contact = None
+        self.academy_deck_sample = self.academy_balance_sample = self.academy_shaft_sample = None
         self.studio_music_notes = None
         self.summit_platform.forget_frame()
         self.transfer_pending = None
@@ -727,6 +756,7 @@ class WindowsRouteDriver:
 
     def _capture_route_frame(self):
         self.frame = None
+        self.academy_spring_reading = self.academy_balance_reading = self.academy_shaft_reading = None
         self.studio_window_frame = self.studio_window_layout_frame = self.studio_melody_frame = None
         self.studio_treasure_frame = None
         self.matches.clear()
@@ -844,6 +874,12 @@ class WindowsRouteDriver:
             return (-counts[area(landmark)], width * height, y, x, repr(landmark.target))
 
         visible = self.match_current_frame(always)
+        # The Academy side-scroller's objective HUD is exclusive with the
+        # overworld finish checkpoint. Skip its full tracker scan in-course.
+        for scene in ACADEMY_COURSE_SCENES:
+            if any((frozenset((scene,)), frozenset()) in batch for batch in (groups, lookahead)) and self._match(scene):
+                self.route_check_seconds = time.monotonic() - started
+                return visible | {scene}
         if (frozenset((STUDIO_JUMP_SCENE,)), frozenset()) in groups and self._match(STUDIO_JUMP_SCENE) and (
                 self.studio_window_frame is not None or self.studio_window_layout_frame is not None
                 or self.studio_treasure_frame is not None or self.studio_screen_frame is not None
@@ -894,6 +930,12 @@ class WindowsRouteDriver:
         if action.kind == "back":
             return auto.press_key("esc", action.seconds) is not False
         if action.kind == "jump":
+            if action.key == "academy-springs":
+                return self._academy_spring_course()
+            if action.key == "academy-balance":
+                return self._academy_balance_course()
+            if action.key == "academy-shaft":
+                return self._academy_shaft_course()
             if action.key == "studio-escape":
                 return self._studio_escape_jump()
             return self._terrace_leave() if action.key == "terrace-return" else self._terrace_jump()
@@ -1772,11 +1814,382 @@ class WindowsRouteDriver:
         log.info(self.action_status)
         return True
 
+    def _academy_spring_course(self, *, hunt=False):
+        if (not hunt and not self._match(ACADEMY_JUMP_SCENE)) or time.monotonic() < self.academy_jump_retry_at:
+            return False
+        if self.academy_jump_launches >= 12:
+            self.action_status = "生研院弹板跳跃已达到尝试上限"
+            return False
+        current = self._read_academy_springs()
+        if current.deck is not None:
+            return self._academy_walk_deck(current.deck)
+        self.academy_deck_sample = None
+        if current.at_entrance():
+            self.action_status = "已识别地面起点，跳向右侧第一排弹板"
+            return self._academy_jump("d", .48, 3)
+
+        deadline = time.monotonic() + 1.65
+        previous = None
+        best_lift = None
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            shot = Screenshot.take_screenshot(auto.window_title)
+            if not shot or shot[1:] != self.frame[1:] or not self._terrace_input_ready():
+                log.debug(f"生研院弹板取景发生变化：{self.frame[1:]} -> {shot[1:] if shot else None}")
+                break
+            current = academy_spring_frame(shot[0])
+            pair = current.supported_pair()
+            if pair is not None:
+                support, target, lift = pair
+                offset = target.center - current.player[0]
+                best_lift = lift if best_lift is None else max(lift, best_lift)
+                sampled_at = time.monotonic()
+                if previous is not None and abs(offset - previous[0]) <= 26:
+                    self.frame = shot
+                    x = current.player[0]
+                    elapsed = sampled_at - previous[2]
+                    if elapsed <= .86 and -15 <= lift <= 168 and not support.left + 12 <= x <= support.right - 12:
+                        direction = "a" if support.center < x else "d"
+                        return self._academy_jump(direction, min(.24, abs(support.center - x) / 240), 0,
+                                                  f"角色在弹板边缘，向板面中间短移（{x}，{support.left}–{support.right}）")
+                    if elapsed <= .36 and 48 <= lift <= 195 and 7 <= lift - previous[1] <= 146:
+                        if target == current.bridge:
+                            return self._academy_jump("d", .56, 2, f"识别到顶部桥面，向右补跳（高度 {lift}）")
+                        direction = "a" if offset < 0 else "d"
+                        return self._academy_jump(direction, min(.89, max(.49, abs(offset) / 205)), 2,
+                                                  f"弹板上升 {lift} 像素，向{'左' if offset < 0 else '右'}跳到上一排")
+                previous = (offset, lift, sampled_at)
+            time.sleep(.025)
+        self.action_status = f"等待弹板上升，角色 {current.player}，弹板 {current.banks}，最高相对高度 {best_lift}"
+        return False
+
+    def _academy_scene(self):
+        if not self._match(JUMP_TITLE):
+            return None
+        if not self._match(ACADEMY_JUMP_OBJECTIVE):
+            return None
+        shaft = self._read_academy_shaft()
+        # The close roof has several unique structural landmarks. Together with
+        # the stage heading and objective they survive a misread Roman numeral.
+        if shaft is not None and shaft.pipe is None and shaft.roof_switch is not None:
+            return ACADEMY_SHAFT_SCENE
+        if (jump_hud_difficulty(self.ocr_by_crop.get(JUMP_TITLE.crop, ())) not in (2, 3)
+                or not self._match(JUMP_BUTTON)):
+            return None
+        if shaft is not None:
+            return ACADEMY_SHAFT_SCENE
+        if self._read_academy_balance() is not None:
+            return ACADEMY_BALANCE_SCENE
+        springs = self._read_academy_springs()
+        if springs.banks or springs.deck:
+            return ACADEMY_JUMP_SCENE
+        return None
+
+    def _read_academy_springs(self):
+        if self.academy_spring_reading is None:
+            self.academy_spring_reading = academy_spring_frame(self.frame[0])
+        return self.academy_spring_reading
+
+    def _read_academy_shaft(self):
+        if self.academy_shaft_reading is None:
+            self.academy_shaft_reading = (academy_shaft_frame(self.frame[0]),)
+        return self.academy_shaft_reading[0]
+
+    def _read_academy_balance(self):
+        if self.academy_balance_reading is None:
+            self.academy_balance_reading = (academy_balance_frame(self.frame[0]),)
+        return self.academy_balance_reading[0]
+
+    def _academy_shaft_course(self, *, hunt=False):
+        if (not hunt and not self._match(ACADEMY_SHAFT_SCENE)) or self.academy_exit_sent:
+            return False
+        if time.monotonic() < self.academy_shaft_retry_at:
+            return False
+        current = self._read_academy_shaft()
+        if current is None:
+            self.academy_shaft_sample = None
+            return False
+        if current.landing is not None:
+            return self._academy_walk_shaft_roof(current, hunt=hunt)
+
+        previous, self.academy_shaft_sample = self.academy_shaft_sample, current
+        if self.academy_shaft_launches >= 3:
+            self.action_status = "生研院竖井离环尝试达到上限，等待确认落点"
+            return False
+        # Track the moving lift without repeating OCR on its fixed HUD. Any missing frame resets confirmation.
+        deadline = time.monotonic() + 2.2
+        bounds = self.frame[1:]
+        moving = current
+        while time.monotonic() < deadline and self._terrace_input_ready():
+            if moving is not None and moving.follows_lift(previous):
+                _, y = moving.launcher
+                gap = y - moving.roof[2]
+                angle = moving.orbit_angle
+                if -132 <= angle <= -96 and 99 <= gap <= 137 and y < previous.launcher[1]:
+                    # The west side of the roof is directly above the lift. Let each jump gain
+                    # height before the next, then wait for a confirmed roof landing to walk right.
+                    if self._studio_action_input((), .77, count=3, jump_interval=.31):
+                        self.academy_shaft_launches += 1
+                        self.academy_shaft_retry_at = time.monotonic() + .45
+                        self.academy_shaft_sample = None
+                        self.action_status = f"生研院竖井：圆盘升到上缘，由上侧起跳（角度 {angle}，高度差 {gap}）"
+                        log.info(self.action_status)
+                        return True
+                    return False
+                if (self.academy_shaft_alignments < 12 and gap >= 108
+                        and (angle >= 99 or angle < -132)):
+                    # On the west side, Up follows the rim. Underneath the disc, Left brings the rider west.
+                    direction = "a" if 99 <= angle < 143 else "w"
+                    delta = (-116 - angle) % 360
+                    duration = min(.32, max(.10, delta / 210))
+                    if self._terrace_hold_direction(direction, duration):
+                        self.academy_shaft_alignments += 1
+                        self.action_status = f"生研院竖井：沿圆盘调站位（{direction}，角度 {angle}）"
+                        log.info(self.action_status)
+                        self.academy_shaft_sample = None
+                        return True
+                    return False
+            elif (moving is not None and previous is not None
+                  and self.academy_shaft_boardings < 7 and self._academy_board_lift(moving, previous)):
+                self.academy_shaft_boardings += 1
+                self.academy_shaft_retry_at = time.monotonic() + .18
+                self.academy_shaft_sample = None
+                log.info(self.action_status)
+                return True
+            previous = moving
+            time.sleep(.037)
+            shot = Screenshot.take_screenshot(auto.window_title)
+            if not shot or shot[1:] != bounds or not self._terrace_input_ready():
+                self.academy_shaft_sample = None
+                break
+            moving = academy_shaft_frame(shot[0])
+            if moving is not None and moving.landing is not None:
+                break
+        self.action_status = "等待确认生研院竖井的圆盘站位和起跳窗口"
+        return False
+
+    def _academy_board_lift(self, current, previous):
+        if current.launcher is None:
+            return False
+        lift_x, lift_y = current.launcher
+        if current.entry is not None and previous.entry is not None:
+            x, y = current.entry
+            if abs(x - previous.entry[0]) > 8 or abs(y - previous.entry[1]) > 9:
+                return False
+            ledge = current.pipe[0] - 112
+            if x < ledge - 25:
+                self.action_status = "生研院竖井：向左台边缘靠近"
+                return self._terrace_hold_direction("d", min(.30, (ledge - 20 - x) / 163))
+            if current.roof[2] + 145 <= lift_y <= current.roof[2] + 267:
+                self.action_status = "生研院竖井：从左台跳向圆盘"
+                return self._studio_leap("d", .36)
+        if current.ground is None or previous.ground is None or not current.ground.agrees_with(previous.ground):
+            return False
+        floor = current.ground
+        if not 107 <= floor.height - lift_y <= 210 or lift_x - floor.player < 26:
+            return False
+        self.action_status = "生研院竖井：从井底跳回圆盘"
+        return self._studio_leap("d", .30, count=2)
+
+    def _academy_walk_shaft_roof(self, current, *, hunt):
+        floor = current.landing
+        previous, self.academy_shaft_sample = self.academy_shaft_sample, current
+        if previous is None or previous.landing is None or not floor.agrees_with(previous.landing):
+            # Confirm the landing locally instead of waiting through another full HUD OCR pass.
+            time.sleep(.075)
+            if not self._terrace_input_ready():
+                return False
+            shot = Screenshot.take_screenshot(auto.window_title)
+            if not shot or shot[1:] != self.frame[1:] or not self._terrace_input_ready():
+                return False
+            previous = academy_shaft_frame(shot[0])
+            if previous is None or previous.landing is None or not floor.agrees_with(previous.landing):
+                return False
+        x = floor.player
+        target_name = "上层平台"
+        target = current.roof[1] - 15
+        if hunt:
+            scan_height = 44 if current.pipe is None else 33
+            chest_right = min(960, floor.right + 110) if current.pipe is None else floor.right
+            chest_x = side_scroll_chest(self.frame[0], rows=(max(0, floor.height - scan_height), floor.height - 2),
+                                       columns=(floor.left, chest_right))
+            if chest_x is None:
+                self.action_status = "已确认竖井顶部落点，等待可见战利品或交互提示"
+                return False
+            target = round(chest_x * 960)
+            target_name = "战利品"
+        elif current.pipe is None:
+            aiming_at_switch = current.roof_switch_locked and previous.roof_switch_locked
+            goal = current.roof_switch if aiming_at_switch else current.roof_exit
+            prior_goal = previous.roof_switch if aiming_at_switch else previous.roof_exit
+            if goal is None or prior_goal is None or max(abs(a - b) for a, b in zip(goal, prior_goal)) > 13:
+                self.action_status = "等待确认顶部开关或已解锁的发光出口"
+                return False
+            target = max(floor.left + 12, min(floor.right - 12, goal[0]))
+            target_name = "顶层开关" if aiming_at_switch else "发光出口"
+            if not aiming_at_switch and abs(goal[0] - x) <= 55 and self._nearby_interaction(JUMP_EXIT_PROMPTS, exact=True):
+                key = cfg.get_game_hotkey("hotkey_interact", "f")
+                self.academy_exit_sent = self._terrace_hold_direction(key, .13)
+                if self.academy_exit_sent:
+                    log.info("已在竖井顶部确认出口交互，等待下一主线目标")
+                return self.academy_exit_sent
+            if abs(goal[0] - x) <= 24 and 149 <= floor.height - goal[1] <= 245:
+                return self._academy_jump_to_roof_fixture(aiming_at_switch)
+        if self.academy_shaft_move:
+            last_floor, last_target = self.academy_shaft_move
+            if floor.agrees_with(last_floor) and abs(target - last_target) <= 10:
+                self.academy_shaft_stalls += 1
+            else:
+                self.academy_shaft_stalls = 0
+        if self.academy_shaft_stalls >= 3 or self.academy_shaft_attempts >= 14:
+            self.action_status = "竖井顶部走位未确认进展"
+            return False
+        offset = target - x
+        if abs(offset) <= 8:
+            return False
+        crosses_pipe = current.pipe is not None and x < current.pipe[0] and target > current.pipe[1]
+        walk_limit = .80 if current.pipe is None else 1.10 if crosses_pipe else .54
+        speed = 205 if current.pipe is None else 164
+        distance = abs(offset)
+        direction = "a" if offset < 0 else "d"
+        lip = current.roof_lip
+        previous_lip = previous.roof_lip
+        jump_seconds = None
+        if lip and previous_lip and max(abs(a - b) for a, b in zip(lip, previous_lip)) <= 8:
+            near, far = lip if direction == "d" else lip[::-1]
+            sign = 1 if direction == "d" else -1
+            approach = sign * (near - x)
+            if -abs(far - near) * .55 <= approach <= 62 and sign * (target - far) >= 14:
+                if self.academy_shaft_roof_hops >= 2:
+                    self.action_status = "竖井顶部管口越障达到重试上限"
+                    return False
+                jump_seconds = min(.81, (abs(far - x) + 27) / 195)
+            elif approach > 62 and sign * (target - far) >= 14:
+                distance = min(distance, approach - 28)
+        if jump_seconds is not None:
+            if not self._studio_leap(direction, jump_seconds):
+                return False
+            self.academy_shaft_roof_hops += 1
+            self.academy_shaft_retry_at = time.monotonic() + .22
+            motion = "短跳越过顶部橙色管口"
+        else:
+            seconds = min(walk_limit, max(.11, distance / speed))
+            if not self._terrace_hold_direction(direction, seconds):
+                return False
+            motion = f"沿上层平台移动 {seconds:.2f} 秒"
+        self.academy_shaft_move = floor, target
+        self.academy_shaft_sample = None
+        self.academy_shaft_attempts += 1
+        self.action_status = f"生研院竖井：{motion}，前往{target_name}（角色 {x}，目标 {target}）"
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，识别 {self.route_check_seconds:.2f} 秒")
+        return True
+
+    def _academy_jump_to_roof_fixture(self, switch):
+        attempts = self.academy_shaft_switch_jumps if switch else self.academy_shaft_exit_jumps
+        target = "顶层开关" if switch else "发光出口"
+        if attempts >= 2:
+            self.action_status = f"已尝试接触{target}，等待关卡变化"
+            return False
+        if not self._studio_action_input((), .77, count=3, jump_interval=.31):
+            return False
+        if switch:
+            self.academy_shaft_switch_jumps += 1
+        else:
+            self.academy_shaft_exit_jumps += 1
+        self.academy_shaft_sample = None
+        self.academy_shaft_retry_at = time.monotonic() + .32
+        self.action_status = f"生研院竖井：对准{target}向上三段跳"
+        log.info(self.action_status)
+        return True
+
+    def _academy_balance_course(self, *, hunt=False):
+        if not hunt and not self._match(ACADEMY_BALANCE_SCENE):
+            return False
+        reading = self._read_academy_balance()
+        if reading is None:
+            return False
+        floor = reading.rider or reading.ground
+        previous, self.academy_balance_sample = self.academy_balance_sample, floor
+        if floor is None or previous is None or not floor.agrees_with(previous):
+            self.action_status = f"等待平衡板上可确认的落点（{reading}）"
+            return False
+        stalled = self.academy_balance_move is not None and floor.agrees_with(self.academy_balance_move)
+        if self.academy_balance_attempts >= 16 or (stalled and self.academy_balance_stalls >= 2):
+            self.action_status = f"平衡板走位已达尝试上限（角色 {floor.player}）"
+            return False
+        if reading.ground is not None:
+            distance = reading.weight[0] - 42 - floor.player
+            if floor.player > reading.board.right:
+                if not reading.right_lane or floor.player >= 795:
+                    self.action_status = "已确认钢板右下方的落点，等待下一处地标"
+                    return False
+                status = "沿钢板右下方继续前进"
+                sent = self._terrace_hold_direction("d", min(.46, (821 - floor.player) / 158))
+            elif distance >= 24:
+                status = "沿地面靠近平衡板配重"
+                sent = self._terrace_hold_direction("d", min(.48, distance / 210))
+            else:
+                status = "从地面跳上紫色配重"
+                sent = self._studio_leap("d", .66, count=3)
+        elif reading.on_weight:
+            status = "从紫色配重走到右侧钢板"
+            distance = reading.board.left + 28 - floor.player
+            sent = self._terrace_hold_direction("d", min(.94, max(.22, distance / 145)))
+        else:
+            distance = reading.board.right - 31 - floor.player
+            if distance < 19:
+                if not reading.right_lane:
+                    self.action_status = f"已到钢板右端，等待右侧通路提示（角色 {floor.player}）"
+                    return False
+                status = "确认绿色右行提示，走向右侧通路"
+                sent = self._terrace_hold_direction("d", min(.65, (reading.board.right + 49 - floor.player) / 150))
+            else:
+                status = "沿钢板向右走"
+                sent = self._terrace_hold_direction("d", min(.92, distance / 152))
+        if sent:
+            self.action_status = f"{status}（角色 {floor.player}，检查点 {self.route_check_seconds:.2f} 秒）"
+            log.info(self.action_status)
+            self.academy_balance_move = floor
+            self.academy_balance_sample = None
+            self.academy_balance_attempts += 1
+            self.academy_balance_stalls = self.academy_balance_stalls + 1 if stalled else 0
+        return sent
+
+    def _academy_walk_deck(self, deck):
+        previous, self.academy_deck_sample = self.academy_deck_sample, deck
+        if previous is None or not deck.agrees_with(previous):
+            self.action_status = "正在确认生研院顶部桥面的落点"
+            return False
+        if self.academy_deck_walks >= 8 or (self.academy_deck_move and deck.agrees_with(self.academy_deck_move)):
+            self.action_status = "顶部桥面走位后未确认可继续通行"
+            return False
+        advance = deck.right - deck.player - 43
+        if advance < 24:
+            self.action_status = "已到顶部桥面可见边缘，检查前方交互"
+            return False
+        if not self._terrace_hold_direction("d", min(.72, advance / 235)):
+            return False
+        self.academy_deck_move = deck
+        self.academy_deck_sample = None
+        self.academy_deck_walks += 1
+        self.action_status = "已在生研院顶部桥面确认落点并向右走位"
+        log.info(self.action_status)
+        return True
+
+    def _academy_jump(self, direction, seconds, count, status=None):
+        self.academy_jump_launches += 1
+        if status is not None:
+            self.action_status = status
+        log.info(self.action_status)
+        sent = (self._studio_leap(direction, seconds, count=count) if count
+                else self._terrace_hold_direction(direction, seconds))
+        self.academy_jump_retry_at = time.monotonic() + .25
+        return sent
+
     def _studio_leap(self, direction, seconds, *, count=1):
         return self._studio_action_input((direction,), seconds, count=count)
 
     def _studio_action_input(self, directions, seconds, *, count=1, button="left", dash_after=None,
-                             dash_aim=None, dash_hold=None, follow_direction=None):
+                             dash_aim=None, dash_hold=None, follow_direction=None, jump_interval=.18):
         from pyautogui import keyDown, keyUp, mouseDown, mouseUp, moveTo, position
         from module.automation.windows_input import WindowsInputApi
 
@@ -1844,7 +2257,7 @@ class WindowsRouteDriver:
                 return False
             start = time.monotonic()
             for index in range(count):
-                if (index and not hold_until(start + .18 * index)) or not tap(button):
+                if (index and not hold_until(start + jump_interval * index)) or not tap(button):
                     return False
             if dash_after is not None:
                 if not hold_until(start + dash_after - .08):
@@ -4709,6 +5122,8 @@ class WindowsRouteDriver:
             return self.observe(landmarks) == landmarks
 
         visible = self.observe(JUMP_HUD | JUMP_PHONE)
+        if self._match(ACADEMY_JUMP_OBJECTIVE) and self._match(JUMP_TITLE) and self._match(JUMP_BUTTON):
+            return
         if stable(JUMP_HUD, visible) and self.act(Action("back", "esc", .14)):
             time.sleep(.70)
             visible = self.observe(JUMP_PHONE)
@@ -4971,6 +5386,7 @@ class WindowsChestDriver(WindowsRouteDriver):
         self.jump_chest_x = None
         self.jump_approaches = 0
         self.jump_claimed = False
+        self.academy_chest_scene = None
 
     def _jump_reward(self):
         labels = self._labels(CHEST_REWARD_SIDE, minimum=.69)
@@ -5022,10 +5438,16 @@ class WindowsChestDriver(WindowsRouteDriver):
 
     def observe_chest(self, region):
         self.observe(())
+        self.academy_chest_scene = None
         if self.frame is None:
             frame = ChestFrame("unknown")
         elif self.jump_claimed:
             frame = ChestFrame("jump", reward=self._jump_reward())
+        elif (academy_scene := self._academy_scene()) is not None:
+            self.academy_chest_scene = academy_scene
+            prompt = self._nearby_interaction(TREASURE_PROMPTS, exact=True)
+            frame = ChestFrame("jump", prompt=prompt, jump_command="advance-jump",
+                               reward=bool(prompt and self._jump_reward()))
         elif self._match(JUMP_TITLE) and self._match(JUMP_BUTTON) and self._match(JUMP_ARROW_BUTTON):
             image = self.frame[0]
             self.jump_started = self.jump_started or downhill_jump_start(image) or (
@@ -5111,6 +5533,12 @@ class WindowsChestDriver(WindowsRouteDriver):
             self.jump_approaches += 1
             return self._move_camera_or_character("a" if offset < 0 else "d", min(.58, max(.18, 3.2 * abs(offset))))
         if command == "advance-jump" and scene == "jump" and self.chest_frame.jump_command == command:
+            if self.academy_chest_scene == ACADEMY_SHAFT_SCENE:
+                return self._academy_shaft_course(hunt=True)
+            if self.academy_chest_scene == ACADEMY_BALANCE_SCENE:
+                return self._academy_balance_course(hunt=True)
+            if self.academy_chest_scene == ACADEMY_JUMP_SCENE:
+                return self._academy_spring_course(hunt=True)
             image = self.frame[0]
             move = self.jump.choose(jump_landscape(image), wall=jump_ghost_wall(image),
                                     large_ghost=jump_large_ghost(image))

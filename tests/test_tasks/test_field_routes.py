@@ -9,12 +9,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
 import tasks
 from tasks.field_chests import ChestCount, ChestFrame, run_hunt
 from tasks.field_route_vision import (
+    AcademyShaftFrame, academy_shaft_frame,
     FerryPromenadeReading, FerryPromenadeSteering, ferry_promenade_reading, _promenade_lane,
     GravityRamp, GravityRampSteering, ferry_hall_reading, gravity_ramp_path,
     StreetBridgeReading, StreetBridgeSteering, StreetLaneReading, StreetLaneSteering, street_detour_side,
@@ -442,6 +444,111 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertEqual(result.receipt, "jump_reward")
         self.assertEqual(playback.actions, ["open-jump-chest"])
+
+    def test_academy_roof_reads_switch_and_exit_around_a_balloon(self):
+        hsv = np.full((540, 960, 3), (0, 0, 45), dtype=np.uint8)
+        hsv[342:351, 275:884] = (44, 220, 218)  # Near-camera platform rail.
+        hsv[146:263, :] = (16, 200, 225)
+        hsv[111:148, 777:818] = (122, 215, 159)  # Switch socket.
+        hsv[152:172, 777:818] = (172, 222, 215)
+        hsv[107:141, 532:584] = (117, 223, 213)
+        hsv[134:152, 546:570] = (163, 142, 252)  # Glowing underside of the outlet.
+        hsv[195:237, 616:649] = (95, 180, 242)  # Floating balloon.
+        hsv[291:316, 528:544] = (82, 94, 224)  # Rider's mint cape.
+        hsv[280:292, 546:563] = (0, 30, 175)
+        hsv[297:310, 547:562] = (0, 0, 105)
+        hsv[310:318, 547:562] = (0, 0, 178)
+        hsv[280:292, 468:485] = (0, 30, 175)  # Rail fixture without a cape.
+        hsv[296:315, 468:485] = (0, 0, 99)
+
+        def read():
+            return academy_shaft_frame(Image.fromarray(cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)))
+
+        unlocked = read()
+        self.assertIsNotNone(unlocked)
+        self.assertIsNone(unlocked.pipe)
+        self.assertAlmostEqual(unlocked.landing.player, 554, delta=5)
+        self.assertFalse(unlocked.roof_switch_locked)
+        self.assertAlmostEqual(unlocked.roof_exit[0], 558, delta=5)
+
+        hsv[86:146, 200:380] = (124, 185, 151)  # Dark obstacle tiles while the switch is untouched.
+        locked = read()
+        self.assertIsNotNone(locked)
+        self.assertTrue(locked.roof_switch_locked)
+        self.assertIsNone(locked.roof_exit)
+
+        hsv[86:146, 200:380] = (0, 0, 45)
+        hsv[275:325, 525:570] = (0, 0, 45)  # Only the rail fixture remains at the camera edge.
+        self.assertIsNone(read())
+
+    def test_academy_roof_checkpoint_tolerates_a_missing_difficulty_only_with_scene_evidence(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        marks = {entry.JUMP_TITLE, entry.ACADEMY_JUMP_OBJECTIVE}
+        driver._match = Mock(side_effect=lambda mark: mark in marks)
+        landing = StudioJumpFloor(556, 421, 777, 338)
+        roof = AcademyShaftFrame(None, (421, 777, 338), None, None, landing=landing, roof_switch=(797, 141))
+        driver._read_academy_shaft = Mock(return_value=roof)
+        self.assertEqual(driver._academy_scene(), entry.ACADEMY_SHAFT_SCENE)
+        driver._read_academy_shaft.return_value = replace(roof, roof_switch=None)
+        self.assertIsNone(driver._academy_scene())
+        marks.remove(entry.ACADEMY_JUMP_OBJECTIVE)
+        driver._read_academy_shaft.return_value = roof
+        self.assertIsNone(driver._academy_scene())
+
+    def test_academy_roof_requires_a_fresh_landing_before_moving(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), (0, 0, 1920, 1080), 1)
+        driver._terrace_input_ready = Mock(return_value=True)
+        driver._terrace_hold_direction = Mock(return_value=True)
+        landing = StudioJumpFloor(475, 320, 855, 338)
+        roof = AcademyShaftFrame(None, (320, 855, 338), None, None, landing=landing,
+                                 roof_switch=(703, 162), roof_switch_locked=True)
+        entry.Screenshot.take_screenshot.return_value = (object(), *driver.frame[1:])
+        with patch.object(entry.time, "sleep"), patch.object(entry, "academy_shaft_frame") as read:
+            read.return_value = replace(roof, landing=replace(landing, player=504))
+            self.assertFalse(driver._academy_walk_shaft_roof(roof, hunt=False))
+            driver._terrace_hold_direction.assert_not_called()
+            driver.academy_shaft_sample = None
+            read.return_value = roof
+            self.assertTrue(driver._academy_walk_shaft_roof(roof, hunt=False))
+        driver._terrace_hold_direction.assert_called_once_with("d", .80)
+
+    def test_academy_roof_crosses_the_same_pipe_in_both_directions(self):
+        entry = load_windows_route_entry(Mock())
+        for player, locked, direction in ((405, True, "d"), (523, False, "a")):
+            with self.subTest(direction=direction):
+                driver = entry.WindowsRouteDriver(Mock())
+                driver._studio_leap = Mock(return_value=True)
+                driver._terrace_hold_direction = Mock(return_value=True)
+                driver._nearby_interaction = Mock(return_value=None)
+                floor = StudioJumpFloor(player, 100, 825, 338)
+                roof = AcademyShaftFrame(None, (100, 825, 338), None, None, landing=floor, roof_lip=(435, 510),
+                                         roof_switch=(642, 153), roof_exit=None if locked else (320, 143),
+                                         roof_switch_locked=locked)
+                driver.academy_shaft_sample = roof
+                self.assertTrue(driver._academy_walk_shaft_roof(roof, hunt=False))
+                driver._studio_leap.assert_called_once()
+                self.assertEqual(driver._studio_leap.call_args.args[0], direction)
+                driver._terrace_hold_direction.assert_not_called()
+                self.assertEqual(driver.academy_shaft_roof_hops, 1)
+
+    def test_academy_roof_waits_for_unlock_then_triple_jumps_under_the_exit(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._studio_action_input = Mock(return_value=True)
+        driver._nearby_interaction = Mock(return_value=None)
+        landing = StudioJumpFloor(556, 421, 777, 338)
+        roof = AcademyShaftFrame(None, (421, 777, 338), None, None, landing=landing,
+                                 roof_switch=(797, 141), roof_exit=(560, 142))
+        driver.academy_shaft_sample = replace(roof, roof_switch_locked=True, roof_exit=None)
+        self.assertFalse(driver._academy_walk_shaft_roof(roof, hunt=False))
+        driver._studio_action_input.assert_not_called()
+        self.assertTrue(driver._academy_walk_shaft_roof(roof, hunt=False))
+        driver._studio_action_input.assert_called_once_with((), .77, count=3, jump_interval=.31)
+        self.assertEqual(driver.academy_shaft_exit_jumps, 1)
+        self.assertEqual(driver.academy_shaft_switch_jumps, 0)
 
     def test_chest_distance_rejects_a_false_120_meter_reading_near_the_target(self):
         point = (1100, 410)
@@ -3606,7 +3713,16 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual({mark.target for mark in tavern.when}, {"剧场及其复象", "向前台打听线索", "世界尽头"})
         self.assertTrue(tavern.resume and tavern.action.strict_primary and tavern.action.stop_after_interact)
         self.assertEqual(tavern.action.interact_with, ("前台",))
-        self.assertEqual({landmark.target for landmark in route.finish}, {"知识、沉默、擦肩而过"})
+        academy_steps = route.steps[-3:]
+        self.assertTrue(all(step.resume for step in academy_steps))
+        self.assertEqual(
+            [({landmark.target for landmark in step.when}, step.action.key) for step in academy_steps],
+            [({"academy-jump"}, "academy-springs"),
+             ({"academy-balance"}, "academy-balance"),
+             ({"academy-shaft"}, "academy-shaft")],
+        )
+        self.assertEqual({landmark.target for landmark in route.finish},
+                         {"知识、沉默、擦肩而过", "跟随虚照，去见见老朋友"})
 
     def test_compact_tracker_checks_both_rows_before_deferring_a_new_chapter(self):
         entry = load_windows_route_entry(Mock())

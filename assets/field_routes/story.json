@@ -2,8 +2,12 @@
   "schema": 1,
   "title": "千星城主线观影",
   "mode": "story",
-  "anchor": "追踪「为何一切尚未消失？」「世界饥饿剧场」「关于他人的痛苦」「艺术的共谋，图像的肉身」「神话哲学与公正游戏」或「剧场及其复象」，从可识别的任务检查点接续",
+  "anchor": "追踪「为何一切尚未消失？」「世界饥饿剧场」「关于他人的痛苦」「艺术的共谋，图像的肉身」「神话哲学与公正游戏」「剧场及其复象」或「知识、沉默、擦肩而过」，从可识别的任务检查点接续",
   "entry_recovery": [
+    [
+      {"text": "背包", "crop": [0.046, 0.031, 0.066, 0.033]},
+      {"text": "消耗品", "crop": [0.05, 0.058, 0.10, 0.052]}
+    ],
     [
       {"text": "开拓等级", "crop": [0.655, 0.218, 0.11, 0.058], "include": true},
       {"text": "游戏工具", "crop": [0.855, 0.829, 0.085, 0.058], "include": true}
@@ -983,10 +987,40 @@
                  "search": true, "stop_after_interact": true, "interact_with": ["前台"]},
       "settle": 0.25,
       "timeout": 420
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "安抚园区里的尘灵", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "exit_marker": true, "gate_level": 2},
+      "settle": 0.25,
+      "timeout": 120
+    },
+    {
+      "when": [{"scene": "academy-jump"}],
+      "action": {"kind": "jump", "key": "academy-springs"},
+      "settle": 0.25,
+      "timeout": 90
+    },
+    {
+      "when": [{"scene": "academy-balance"}],
+      "action": {"kind": "jump", "key": "academy-balance"},
+      "settle": 0.25,
+      "timeout": 90
+    },
+    {
+      "when": [{"scene": "academy-shaft"}],
+      "action": {"kind": "jump", "key": "academy-shaft"},
+      "settle": 0.25,
+      "timeout": 110
     }
   ],
   "verify": [
-    {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+    {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+    {"text": "跟随虚照，去见见老朋友", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
   ],
-  "evidence": "已通过「剧场及其复象」，任务栏已更新为「知识、沉默、擦肩而过」。"
+  "evidence": "已通过生研院的尘灵关卡，主线已更新为「跟随虚照，去见见老朋友」。"
 }

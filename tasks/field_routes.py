@@ -42,6 +42,9 @@ STUDIO_CONTROL_SCENE = Landmark("scene", "studio-control", (0, 0, 1, 1))
 STUDIO_HOST_SCENE = Landmark("scene", "studio-host", (0, 0, 1, 1))
 STUDIO_JUMP_GATE_SCENE = Landmark("scene", "studio-jump-gate", (0, 0, 1, 1))
 STUDIO_JUMP_SCENE = Landmark("scene", "studio-jump", (0, 0, 1, 1))
+ACADEMY_JUMP_SCENE = Landmark("scene", "academy-jump", (0, 0, 1, 1))
+ACADEMY_BALANCE_SCENE = Landmark("scene", "academy-balance", (0, 0, 1, 1))
+ACADEMY_SHAFT_SCENE = Landmark("scene", "academy-shaft", (0, 0, 1, 1))
 TOWER_KENNETH_SCENE = Landmark("scene", "tower-kenneth-dialogue", (0, 0, 1, 1))
 RESTAURANT_XUZHAO_SCENE = Landmark("scene", "restaurant-xuzhao-dialogue", (0, 0, 1, 1))
 COURTYARD_PHONE_SCENE = Landmark("scene", "courtyard-phone", (0, 0, 1, 1))
@@ -150,7 +153,8 @@ def _landmark(item, root):
     if "scene" in item:
         for scene in (TERRACE_RETURN_SCENE, FIELD_REPORT_PHONE_SCENE, MARCH_PHONE_SCENE,
                       FERRY_PHONE_SCENE, STUDIO_PHONE_SCENE, STUDIO_CONTROL_SCENE, STUDIO_HOST_SCENE,
-                      STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE, TOWER_KENNETH_SCENE, RESTAURANT_XUZHAO_SCENE,
+                      STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE, ACADEMY_JUMP_SCENE, ACADEMY_BALANCE_SCENE, ACADEMY_SHAFT_SCENE,
+                      TOWER_KENNETH_SCENE, RESTAURANT_XUZHAO_SCENE,
                       COURTYARD_PHONE_SCENE, TRAIN_RETURN_PHONE_SCENE, SILVER_WOLF_PHONE_SCENE,
                       JADE_PEARL_PHONE_SCENE):
             if item == {"scene": scene.target}:
@@ -346,6 +350,9 @@ def _action(item, when, mode):
     if kind == "jump" and mode == "story" and (
         (key == "terrace-return" and when == (TERRACE_RETURN_SCENE,))
         or (key == "studio-escape" and when == (STUDIO_JUMP_SCENE,))
+        or (key == "academy-springs" and when == (ACADEMY_JUMP_SCENE,))
+        or (key == "academy-balance" and when == (ACADEMY_BALANCE_SCENE,))
+        or (key == "academy-shaft" and when == (ACADEMY_SHAFT_SCENE,))
     ):
         return Action(kind, key)
     raise RouteError(f"不支持的路线动作 {kind}")
@@ -656,7 +663,7 @@ def run_route(
         while clock() < deadline:
             scan_later = acted and bool(later) and clock() >= next_scan
             previous_pause = observed_pause
-            if step.action.kind == "approach" or step.action.key == "studio-escape":
+            if step.action.kind == "approach" or step.action.kind == "jump":
                 visible = observe_checkpoints(current_pair, tutorial_scan, lookahead=later_groups if scan_later else ())
             elif scan_later:
                 visible = observe_checkpoints(current_pair, scan, lookahead=later_groups)
