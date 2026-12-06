@@ -46,6 +46,7 @@ class ChestFrame:
     gate_exhausted: bool = False
     jump_command: str | None = None
     reward: bool = False
+    tool_slot: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,7 @@ def run_hunt(
     before = None
     stage = "baseline"
     attempted_tool = False
+    blocked_tool = False
     tracking = False
     in_jump = False
     crossed_jump = False
@@ -88,7 +90,7 @@ def run_hunt(
         gate_position = tuple(round(value / 4) for value in frame.gate[0]) if frame.gate else None
         world_gate_position = tuple(round(value / 48) for value in frame.world_gate) if frame.world_gate else None
         signature = (paused, frame.scene, frame.area, frame.count, frame.prompt, bool(frame.marker),
-                     frame.tool, gate_position, world_gate_position, frame.gate_prompt, frame.gate_exhausted,
+                     frame.tool, frame.tool_slot, gate_position, world_gate_position, frame.gate_prompt, frame.gate_exhausted,
                      frame.jump_command, frame.reward)
         stable_marker = frame.marker is None
         if frame.marker is not None and last_marker is not None:
@@ -125,15 +127,26 @@ def run_hunt(
         elif frame.scene == "teleport-confirm" and stage in ("baseline", "seek"):
             # 重启时也可能遇到这个已激活的追踪。传送后仍需读当前地区及计数。
             command = "teleport"
-        elif frame.scene in ("bag", "consumables") and stage in ("baseline", "seek"):
+        elif frame.scene in ("bag", "consumables", "consumables-filter") and stage in ("baseline", "seek"):
             if stage == "baseline":
-                command = "close-bag"
+                command = "close-filter" if frame.scene == "consumables-filter" else "close-bag"
+            elif frame.scene == "consumables-filter":
+                command = frame.tool
             elif frame.tool == "ready":
                 command = "use-tool"
+            elif frame.tool == "filter":
+                command = "filter-consumables"
             elif frame.scene == "bag":
                 command = "consumables"
-            elif frame.tool == "available":
+            elif frame.tool == "inspect":
                 command = "select-tool"
+            elif frame.tool in ("blocked", "unavailable"):
+                attempted_tool = True
+                blocked_tool = frame.tool == "blocked"
+                command = "close-bag"
+                if (stage, frame.scene, command) not in submitted:
+                    report("已找到本区域寻宝道具，游戏未显示可用的使用按钮" if blocked_tool else
+                           "已检查寻宝道具分类，背包没有可确认的本区域道具")
         elif frame.scene == "field" and frame.area and (area is None or frame.area == area):
             area = frame.area
             if in_jump:
@@ -184,7 +197,7 @@ def run_hunt(
                 return HuntResult(True, f"已开箱。{after.area}战利品 {before.opened}/{before.total} → {after.opened}/{after.total}。",
                                   before, after)
 
-        repeatable = command in ("move", "approach-jump", "advance-jump", "approach-jump-chest")
+        repeatable = command in ("move", "approach-jump", "advance-jump", "approach-jump-chest", "select-tool")
         action_key = (frame.scene, command) if command in ("teleport", "track", "use-tool") else (stage, frame.scene, command)
         if command and (repeatable or action_key not in submitted):
             if driver.act_chest(command):
@@ -217,6 +230,8 @@ def run_hunt(
         return HuntResult(False, "已尝试开箱，未读到同地图的计数增加，已保留现场。", before)
     if in_jump:
         return HuntResult(False, "二次元 JUMP 内未能确认到达出口，已保留关卡现场。", before)
+    if blocked_tool:
+        return HuntResult(False, "当前地点无法使用已找到的寻宝道具，也未识别到可接近的战利品。", before)
     if before:
         return HuntResult(False, "未找到可确认的普通宝箱，或未能读到可行走的寻宝标记。", before)
     return HuntResult(False, "未能读取当前地图的战利品计数，请确认角色在可探索区域。")

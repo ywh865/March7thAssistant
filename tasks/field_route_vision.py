@@ -7,6 +7,42 @@ from unicodedata import normalize
 
 import cv2
 import numpy as np
+from PIL import Image
+
+
+def inventory_slot_centers(image):
+    """读取消耗品页前两行实际有道具的栏位，包含当前不能使用的道具。"""
+    width, height = image.size
+    scale_x, scale_y = width / 1920, height / 1080
+    # 卡片数量条独立于图案、稀有度和禁用遮罩。
+    left, top, right, bottom = (round(128 * scale_x), round(239 * scale_y),
+                                round(1248 * scale_x), round(411 * scale_y))
+    gray = np.asarray(image.crop((left, top, right, bottom)).convert("L"))
+    if not gray.size:
+        return ()
+    slots = []
+    for row in range(2):
+        y = 197 + 145 * row
+        band = gray[round((y + 45) * scale_y) - top:round((y + 63) * scale_y) - top]
+        for column in range(9):
+            x = 187 + 125 * column
+            near_left, text_left, text_right, far_right = (
+                round((x + offset) * scale_x) - left for offset in (-48, -16, 16, 48))
+            near = band[:, near_left:text_left]
+            digits = band[:, text_left:text_right]
+            far = band[:, text_right:far_right]
+            if (near.size and digits.size and far.size and (near < 83).mean() >= .84
+                    and (far < 83).mean() >= .84 and (digits >= 86).mean() >= .045):
+                slots.append((x / 1920, y / 1080))
+    return tuple(slots)
+
+
+def inventory_use_enabled(image):
+    width, height = image.size
+    # 使用按钮亮起时左半边是浅色实底，取样区域避开文字和鼠标。
+    sample = image.crop((round(.752 * width), round(.899 * height),
+                         round(.797 * width), round(.924 * height))).convert("L")
+    return bool(sample.width and sample.height and (np.asarray(sample) >= 173).mean() >= .72)
 
 
 def _edge_pointer(mask, x, y):
@@ -1206,6 +1242,142 @@ def open_exit_threshold(image):
     return True
 
 
+def academy_open_threshold(image):
+    """Confirm the carpet, paving and outdoor opening of the production-area door."""
+    rgb = np.asarray(image.resize((320, 180)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    carpet = cv2.inRange(hsv[130:170, 48:272], (0, 110, 42), (13, 255, 205))
+    if np.count_nonzero(carpet) < .12 * carpet.size:
+        return False
+    outside = cv2.inRange(hsv[20:69, 76:244], (84, 76, 142), (110, 255, 255))
+    hedge = cv2.inRange(hsv[66:102, 76:244], (35, 70, 26), (87, 255, 178))
+    if np.count_nonzero(outside) < .12 * outside.size or np.count_nonzero(hedge) < .20 * hedge.size:
+        return False
+    # The avatar can hide the center. Look for paving on either side of it.
+    for columns in (slice(86, 122), slice(176, 198)):
+        pavement = cv2.inRange(hsv[101:126, columns], (75, 16, 54), (124, 123, 173))
+        if np.count_nonzero(pavement) < .54 * pavement.size:
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class AcademyProductionDoor:
+    x: int
+    y: int
+    lamp_width: int
+
+
+def academy_production_door_reading(image):
+    """Pair the door's orange indicator with its nearby overhead lamp."""
+    rgb = np.asarray(image.resize((960, 540)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    left, top = 105, 114
+    orange = cv2.inRange(hsv[top:409, left:855], (4, 150, 188), (32, 255, 255))
+    linked = cv2.morphologyEx(orange, cv2.MORPH_CLOSE, np.ones((4, 5), np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(linked, 8)
+    doors = []
+    for x, y, width, height, _ in regions[1:]:
+        if not (42 <= width <= 188 and 8 <= height <= 113 and 1.3 <= width / height <= 5.4):
+            continue
+        peak = y + int(np.argmax(np.count_nonzero(orange[y:y + height, x:x + width], axis=1)))
+        wings = orange[peak - 3:peak + 4, x:x + width] != 0
+        flank = width // 4
+        if wings.size == 0 or min(wings[:, :flank].mean(), wings[:, -flank:].mean()) < .44:
+            continue
+        cx, cy = int(left + x + width // 2), int(top + peak)
+        core = rgb[cy - 18:cy + 4, cx - 12:cx + 12]
+        if np.all(core >= (231, 212, 164), axis=2).mean() < .05:
+            continue
+        lamp_top = max(19, cy - 208)
+        lamps = cv2.inRange(hsv[lamp_top:cy - 44, cx - 92:cx + 93], (10, 32, 163), (43, 235, 255))
+        _, _, lights, _ = cv2.connectedComponentsWithStats(lamps, 8)
+        for lx, ly, lw, lh, area in lights[1:]:
+            if (21 <= lw <= 160 and 5 <= lh <= 42 and 2.5 <= lw / lh <= 8
+                    and 70 <= cy - lamp_top - ly <= 208 and abs(lx + lw / 2 - 92) <= 46
+                    and area >= .57 * lw * lh):
+                doors.append(AcademyProductionDoor(2 * cx, 2 * cy, 2 * int(lw)))
+    return doors[0] if len(doors) == 1 else None
+
+
+def academy_production_sill(image):
+    """Read the quest arrow through a striped airlock threshold with a clear path."""
+    rgb = np.asarray(image.resize((320, 180)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    orange = cv2.inRange(hsv, (5, 116, 108), (24, 255, 255)) != 0
+
+    def striped(y, columns, *, strength, min_width, max_width, count):
+        occupied = orange[y:y + 4, columns].sum(axis=0) >= strength
+        changes = np.flatnonzero(np.diff(occupied)) + 1
+        return sum(min_width <= band.size <= max_width for band in np.split(occupied, changes) if band[0]) >= count
+
+    near_sill = (slice(54, 139), slice(181, 259))
+    if any(all(striped(y, flank, strength=2, min_width=4, max_width=14, count=3) for flank in near_sill)
+           for y in range(128, 151, 2)):
+        arrow_tolerance, stride = 270, .55
+    else:
+        # The inner door can open several metres ahead. Its narrow orange bands
+        # must span both sides of an exposed grey floor, even with the avatar in front.
+        inner_sill = (slice(95, 145), slice(176, 215))
+        floor_flanks = (slice(112, 142), slice(178, 203))
+        paving = cv2.inRange(hsv, (0, 0, 58), (179, 72, 185)) != 0
+        if not any(
+            all(striped(y, flank, strength=1, min_width=3, max_width=8, count=4) for flank in inner_sill)
+            and all(paving[y - 10:y - 3, flank].mean() >= .72 for flank in floor_flanks)
+            for y in range(98, 128)
+        ):
+            return None
+        arrow_tolerance, stride = 176, .78
+    nearby = [point for point in _passage_points(image, recover_caps=True)
+              if abs(point[0] - 960) <= arrow_tolerance and 235 <= point[1] <= 560]
+    return (nearby[0], stride) if len(nearby) == 1 else None
+
+
+def production_distance_text(image):
+    """Read white distance glyphs without the moving gold production backdrop."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2HSV)
+    glyphs = cv2.inRange(hsv, (0, 0, 202), (179, 45, 255))
+    return Image.fromarray(255 - glyphs).convert("RGB")
+
+
+def academy_production_beam(image, read_distance, *, tracked_point=None):
+    """Read the production waypoint, including a trail partly hidden by the avatar."""
+    if image is None:
+        return None, None
+    width, height = image.size
+    candidates = []
+    for point in _primary_diamonds(image):
+        x, y = point
+        if abs(x - 960) > 200 or not 220 <= y <= 515:
+            continue
+        crop = image.crop((round((x - 9) * width / 1920), round((y + 49) * height / 1080),
+                           round((x + 10) * width / 1920), round((y + 329) * height / 1080)))
+        hsv = cv2.cvtColor(np.asarray(crop.resize((19, 280)).convert("RGB")), cv2.COLOR_RGB2HSV)
+        gold = cv2.inRange(hsv, (9, 32, 199), (43, 255, 255)) != 0
+        rows = np.any(gold[:, 5:14], axis=1)
+        if rows[:35].sum() < 19:
+            continue
+        # Small breaks come from the animation. Longer breaks are only valid in the avatar's silhouette.
+        connected = cv2.morphologyEx(rows.astype(np.uint8).reshape(-1, 1), cv2.MORPH_CLOSE,
+                                     np.ones((13, 1), dtype=np.uint8)).ravel()
+        boundaries = np.flatnonzero(np.diff(np.r_[False, connected != 0, False]))
+        head = max((stop - start for start, stop in zip(boundaries[::2], boundaries[1::2]) if start <= 14),
+                   default=0)
+        occluded = abs(x - 960) <= 110
+        tail = occluded and any(start >= 125 and stop - start >= 31
+                                for start, stop in zip(boundaries[::2], boundaries[1::2]))
+        tracking = (occluded and tracked_point is not None and head >= 53
+                    and max(abs(a - b) for a, b in zip(point, tracked_point)) <= 42)
+        if head < 93 and not tail and not tracking:
+            continue
+        candidates.append(point)
+    if len(candidates) != 1:
+        return None, None
+    point = candidates[0]
+    distance = read_distance(point)
+    return (point, distance) if distance is not None and 0 <= distance <= 18 else (None, None)
+
+
 def tower_lobby_threshold(image):
     """Recognize walkable green lobby tiles beyond the warm-colored sill."""
     width, height = image.size
@@ -1430,9 +1602,52 @@ def ferry_station_stair_reading(image, read_distance):
     return (marker, meters) if meters is not None and 0 <= meters <= 12 else None
 
 
+def _guided_primary_reading(image, read_compact, distance_labels, minimum_meters):
+    """Read local distances first. A lone side marker can also give a heading."""
+    if image is None:
+        return None, None
+
+    def usable(meters):
+        return meters is not None and meters >= minimum_meters
+
+    passages = [point for point in _passage_points(image, recover_caps=True) if 175 <= point[1] <= 760]
+    if len(passages) == 1:
+        point = passages[0]
+        offset = abs(point[0] - 960)
+        if offset >= 620:
+            return point, None
+        meters = read_compact(point)
+        if usable(meters) or offset > 145:
+            return point, meters if usable(meters) else None
+
+    diamonds = _primary_diamonds(image, allow_edge=True)
+    points = [point for point in diamonds if abs(point[0] - 960) < 620]
+    headings = [point for point in diamonds if abs(point[0] - 960) > 145]
+    for _, point, pointer in _world_markers(image, primary=True):
+        candidates = headings if pointer else points
+        if (pointer or abs(point[0] - 960) < 620) and not any(
+                hypot(point[0] - x, point[1] - y) < 12 for x, y in candidates):
+            candidates.append(point)
+
+    if len(points) <= 4:
+        confirmed = [(point, meters) for point in points
+                     if not any(hypot(point[0] - x, point[1] - y) < 12 for x, y in passages)
+                     and usable(meters := read_compact(point))]
+        if confirmed:
+            return confirmed[0] if len(confirmed) == 1 else (None, None)
+    if len(headings) == 1 and all(hypot(headings[0][0] - x, headings[0][1] - y) < 12 for x, y in points):
+        return headings[0], None
+    if distance_labels is not None:
+        confirmed = [(point, meters) for center, meters in distance_labels()
+                     if usable(meters) and (point := quest_marker_above_distance(image, center)) is not None]
+        if len(confirmed) == 1:
+            return confirmed[0]
+    return None, None
+
+
 def quest_reading(image, read_distance, *, nearest=False, primary=False, distance_labels=None, exit_marker=False,
                   ordinary_exit=False, previous_exit=None, read_compact_distance=None, minimum_meters=0,
-                  strict_primary=False):
+                  strict_primary=False, guided_primary=False):
     """结合黄色标记和正下方的米数。只把真正的游戏距离当作移动进度。"""
     def usable(meters):
         return meters is not None and meters >= minimum_meters
@@ -1440,6 +1655,9 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
     def read_passage(point):
         local = read_compact_distance(point) if read_compact_distance is not None else None
         return local if usable(local) else read_distance(point)
+
+    if guided_primary:
+        return _guided_primary_reading(image, read_compact_distance or read_distance, distance_labels, minimum_meters)
 
     if strict_primary:
         points = _primary_diamonds(image, allow_edge=True) if image is not None else ()
@@ -6008,6 +6226,7 @@ class QuestSteering:
     walk_best: float | None = None
     strafe_at: float | None = None
     passage_strafe_offset: float | None = None
+    guided_turn_pending: tuple[str, int] | None = None
 
     def renew_detours_after_progress(self, distance):
         """长路线每走过一段可确认的距离，就为下一个障碍恢复绕行次数。"""
@@ -6073,6 +6292,30 @@ class QuestSteering:
         self.last_move = None
         self.search_direction = 1 if bearing > 0 else -1
         return self._scan(side, round(min(235, abs(bearing) * 2.15)))
+
+    def choose_guided(self, world, distance, reading, side, *, search=False):
+        if distance is not None:
+            self.guided_turn_pending = None
+            self.map_turns = 0
+            return self.choose(world, distance, side, search=search, smooth=True)
+        if world is not None and abs(offset := world[0] - 960) > 145:
+            # 画面里的通行标记可以指向绕墙的入口，小地图则可能指向墙后的最终目标。
+            direction = 1 if offset > 0 else -1
+            previous, self.guided_turn_pending = self.guided_turn_pending, ("world", direction)
+            if previous != self.guided_turn_pending:
+                return None
+            self.search_direction = direction
+            self.last_move = None
+            return self._scan(side, round(min(170, abs(offset) * .34)))
+        if reading is not None and abs(bearing := reading[0]) > 12 and bearing * self.search_direction < 0:
+            previous, self.guided_turn_pending = self.guided_turn_pending, ("map", 1 if bearing > 0 else -1)
+            if previous != self.guided_turn_pending:
+                return None
+        else:
+            self.guided_turn_pending = None
+        if reading is not None:
+            return self.choose_from_map(reading, side, open_world=True)
+        return self.choose(None, None, side, search=search, smooth=True)
 
     def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False, smooth=False,
                passage=False, clear_side=None):

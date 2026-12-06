@@ -9,6 +9,7 @@ import time
 
 
 POLL_INTERVAL = 0.4
+APPROACH_RECHECK_INTERVAL = 0.18
 CONFIRM_FRAMES = 2
 STARTUP_TIMEOUT = 30
 MAX_ENTRY_RECOVERY_GROUPS = 8
@@ -85,6 +86,8 @@ class Action:
     transfer_via: str = ""
     recover_pitch: bool = False
     strict_primary: bool = False
+    academy_threshold: bool = False
+    academy_production_door: bool = False
 
 
 @dataclass(frozen=True)
@@ -249,6 +252,8 @@ def _action(item, when, mode):
         map_guide = item.get("map_guide", False)
         jump_gate = item.get("jump_gate", False)
         exit_marker = item.get("exit_marker", False)
+        academy_threshold = item.get("academy_threshold", False)
+        academy_production_door = item.get("academy_production_door", False)
         gate_level = item.get("gate_level")
         search_area = item.get("search_area", False)
         gravity_ramp = item.get("gravity_ramp", False)
@@ -283,10 +288,16 @@ def _action(item, when, mode):
         if type(strict_primary) is not bool or (strict_primary and
                 (not primary or nearest or map_guide or passage or waypoint_arrows or exit_marker)):
             raise RouteError("strict_primary 须用于只跟随主线世界标记的普通路段")
+        if type(academy_production_door) is not bool or (academy_production_door and (
+                not primary or names or search or map_guide or stairs or exit_marker or passage
+                or recover_pitch or strict_primary or waypoint_arrows)):
+            raise RouteError("academy_production_door 仅用于跟随生研院生产区门口的专用路标")
         if (type(nearest) is bool and type(search) is bool and type(primary) is bool and type(stairs) is bool
                 and type(map_guide) is bool and (not map_guide or primary)
                 and type(jump_gate) is bool and (not jump_gate or map_guide)
                 and type(exit_marker) is bool and (not exit_marker or (primary and not jump_gate))
+                and type(academy_threshold) is bool and (not academy_threshold or
+                    (exit_marker and gate_level is None and not (gravity_ramp or office_escape or tower_hall_stairs)))
                 and type(search_area) is bool and (not search_area or (map_guide and not jump_gate and not exit_marker))
                 and type(gravity_ramp) is bool and (not gravity_ramp or (exit_marker and gate_level is None))
                 and type(gravity_waypoint) is bool and (not gravity_waypoint or gravity_ramp)
@@ -325,7 +336,8 @@ def _action(item, when, mode):
             return Action(kind, key or "d", nearest=nearest,
                           interact_with=tuple(dict.fromkeys(name.strip() for name in names)),
                           search=search, primary=primary, stairs=stairs, map_guide=map_guide, recover_pitch=recover_pitch,
-                          strict_primary=strict_primary,
+                          strict_primary=strict_primary, academy_threshold=academy_threshold,
+                          academy_production_door=academy_production_door,
                           jump_gate=jump_gate, exit_marker=exit_marker, gate_level=gate_level,
                           search_area=search_area, gravity_ramp=gravity_ramp, gravity_waypoint=gravity_waypoint,
                           passage=passage,
@@ -750,7 +762,11 @@ def run_route(
                     sent = driver.act(step.action)
                     acted = sent or acted
                     next_action = clock() + (0 if following else max(2.5, step.settle))
-                    sleep(step.settle if sent else POLL_INTERVAL)
+                    if sent:
+                        sleep(step.settle)
+                    else:
+                        # 保持逐帧验证。已确认仍在当前走位检查点时，更快补读丢失的标记。
+                        sleep(APPROACH_RECHECK_INTERVAL if step.action.kind == "approach" else POLL_INTERVAL)
                     continue
                 if (route.mode == "story" and acted and plays_story
                         and (not source_hits or step.action.kind == "watch")):

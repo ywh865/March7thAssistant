@@ -19,11 +19,14 @@ from tasks import game
 from tasks.field_chests import ChestCount, ChestFrame, is_tracking_teleport, parse_count, run_hunt
 from tasks.field_route_vision import (
     PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering,
-    academy_balance_frame, academy_shaft_frame, academy_spring_frame, chest_reading, dialogue_buttons,
+    academy_balance_frame, academy_open_threshold, academy_production_beam, academy_production_door_reading,
+    academy_production_sill, academy_shaft_frame,
+    academy_spring_frame, chest_reading, dialogue_buttons,
     GravityRampSteering, SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate,
     FerryPromenadeSteering, at_ferry_station_stairs, close_exit_beacon, downhill_jump_start, ferry_corridor_floor,
     ferry_hall_floor, ferry_hall_reading, ferry_promenade_reading, ferry_station_stair_reading, ferry_ticket_marker,
     gravity_ramp_entrance, gravity_ramp_path, gravity_waypoint_reading,
+    inventory_slot_centers, inventory_use_enabled, production_distance_text,
     anonymous_dialogue_prompt, fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall, jump_hud_difficulty,
     jump_landscape, jump_large_ghost, map_quest_pin, minimap_quest_reading, minimap_search_area,
     office_exit_orb, on_ferry_promenade, open_exit_threshold, phone_reply_row, quest_passage_reading,
@@ -142,6 +145,7 @@ FERRY_TICKET_CLERK = "星际和平公司员工"
 WORLD_NAME = (.025, .008, .20, .042)
 STORY_TRACKER = (.035, .248, .240, .105)
 STORY_TRACKER_AREA = (.022, .008, .11, .041)
+STORY_TRACKER_ROWS = ((75, 316, 31, 410), (75, 278, 34, 410))
 STORY_HUD = Landmark("text", "剧情", (.923, .305, .035, .042))
 NAVIGATION = Landmark("text", "导航", (.05, .032, .055, .03))
 STAR_MAP = Landmark("text", "星轨航图", (.808, .12, .146, .053))
@@ -150,7 +154,17 @@ MAP_AREAS = (.767, .185, .197, .768)
 LOOT_COUNT = (.122, .126, .065, .046)
 BAG = Landmark("text", "背包", (.046, .031, .066, .033))
 CONSUMABLES = Landmark("text", "消耗品", (.05, .058, .10, .052))
-TREASURE_TOOL = Landmark("text", "气气狸狸", (.714, .111, .249, .056))
+CONSUMABLES_FILTER = Landmark("image", "./assets/images/share/synthesis/filter.png",
+                              (.057, .879, .055, .077), threshold=.90)
+CONSUMABLES_FILTER_TITLE = Landmark("text", "筛选规则", (.203, .223, .088, .048))
+CONSUMABLES_FILTER_CONFIRM = Landmark("text", "确认", (.597, .725, .052, .052))
+TOOL_CATEGORIES = (
+    ("filter-gadgets", Landmark("text", "小道具", (.279, .519, .052, .049)), .540),
+    ("filter-special", Landmark("text", "特殊类消耗品", (.273, .398, .105, .047)), .420),
+)
+TREASURE_TOOL = "气气狸狸"
+ACADEMY_TREASURE_TOOL = "感应力学探测棒"
+TOOL_DETAIL_NAME = (.714, .104, .249, .080)
 USE_TOOL = Landmark("text", "使用", (.749, .868, .22, .091))
 TREASURE_DETAIL = Landmark("text", "战利品", (.766, .134, .14, .056))
 TRACK_TREASURE = Landmark("text", "开始追踪", (.787, .867, .152, .066))
@@ -164,6 +178,8 @@ JUMP_TITLE = Landmark("text", "次元JUMP", (.029, .004, .156, .045), include=Tr
 JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
 JUMP_ARROW_BUTTON = Landmark("text", "射箭", (.757, .818, .080, .075))
 ACADEMY_JUMP_OBJECTIVE = Landmark("text", "安抚园区里的尘灵", (.035, .145, .183, .051), include=True)
+ACADEMY_ASSEMBLY_TITLE = Landmark("text", "打造超级幻造赛车", (.035, .105, .219, .047), include=True)
+ACADEMY_ASSEMBLY_OBJECTIVE = Landmark("text", "压制危险的不明原料", (.035, .142, .207, .045), include=True)
 ACADEMY_COURSE_SCENES = (ACADEMY_SHAFT_SCENE, ACADEMY_BALANCE_SCENE, ACADEMY_JUMP_SCENE)
 TERRACE_DASH_BUTTON = Landmark("text", "冲刺", (.759, .821, .086, .065))
 STUDIO_ESCAPE_TRACKER = Landmark("text", "逃出演播厅", (.034, .138, .121, .044), include=True)
@@ -246,6 +262,7 @@ class WindowsRouteDriver:
         self.frame = None
         self.matches = {}
         self.ocr_by_crop = {}
+        self.tracker_text_by_row = {}
         self.gate_rows = {}
         self.office_waypoint = self.office_last_move = None
         self.office_moves = self.office_missing = 0
@@ -353,6 +370,12 @@ class WindowsRouteDriver:
         self.close_exit_missing = 0
         self.exit_threshold_sample = None
         self.exit_threshold_walks = 0
+        self.production_door_sample = self.production_door_last_walk = None
+        self.production_door_turns = self.production_door_stalls = 0
+        self.production_sill_sample = None
+        self.production_lane_sample = self.production_lane_last_walk = None
+        self.production_lane_stalls = self.production_lane_turns = 0
+        self.production_sill_steps = 0
         self.tower_office = TowerOfficeProgress()
         self.tower_hall_stairs = TowerHallStairSteering()
         self.ferry_door = FerryDoorProgress()
@@ -413,6 +436,7 @@ class WindowsRouteDriver:
         self.scrolled_to = set()
         self.interaction_pending = None
         self.interaction_arrival_sample = None
+        self.lift_arrival_seen = False
         self.interaction_arrived = False
         self.summit_platform = SummitPlatformSteering()
         self.transfer_stage = ""
@@ -509,11 +533,11 @@ class WindowsRouteDriver:
         finally:
             auto.screenshot, auto.screenshot_pos, auto.screenshot_scale_factor = original
 
-    def _labels(self, crop, minimum=.73):
+    def _labels(self, crop, minimum=.73, *, recognition_only=False):
         previous = auto.ocr_result
         try:
             with self._crop(crop):
-                auto.perform_ocr()
+                auto.perform_ocr(recognition_only=recognition_only)
                 return [text.strip() for _, (text, confidence) in auto.ocr_result
                         if confidence >= minimum and text.strip()]
         finally:
@@ -667,13 +691,17 @@ class WindowsRouteDriver:
                     else:
                         match = auto.find_element(landmark.target, "text", include=landmark.include,
                                                   take_screenshot=False, need_ocr=False)
-            if not match and landmark.kind == "text" and landmark.crop == STORY_TRACKER:
-                # The large gold hologram can confuse text detection in the full tracker crop.
-                studio_rows = {"艺术的共谋": (278, 34, 330), "走近星穹": (316, 30, 300)}
+            if not match and landmark.kind == "text" and landmark.crop == STORY_TRACKER and self._match(FIELD):
+                # Text detection can split a quest objective into two boxes at a comma.
+                rows = STORY_TRACKER_ROWS
+                studio_rows = {"艺术的共谋": (75, 278, 34, 330), "走近星穹": (75, 316, 30, 300)}
                 if isinstance(landmark.target, str) and (row := studio_rows.get(landmark.target)):
-                    top, height, width = row
-                    if self._read_tracker_row(landmark, 75, top, height, full_row=True, width=width):
-                        match = self._relative_box(75 / 1920, top / 1080, width / 1920, height / 1080)
+                    # Keep the narrower read for the gold hologram at the studio.
+                    rows = (row, *rows)
+                for left, top, height, width in rows:
+                    if self._read_tracker_row(landmark, left, top, height, full_row=True, width=width):
+                        match = self._relative_box(left / 1920, top / 1080, width / 1920, height / 1080)
+                        break
             self.matches[landmark] = match
         return self.matches[landmark]
 
@@ -696,6 +724,7 @@ class WindowsRouteDriver:
         self.office_waypoint = self.office_last_move = None
         self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
         self.interaction_arrival_sample = None
+        self.lift_arrival_seen = False
         self.studio_console_sample = None
         self.studio_jump_floor = self.studio_ring_sample = self.studio_screen_sample = None
         self.studio_corridor_sample = self.studio_corridor_contact = None
@@ -713,6 +742,11 @@ class WindowsRouteDriver:
         self.close_exit_missing = 0
         self.ferry_door.forget_frame()
         self.exit_threshold_sample = None
+        self.production_door_sample = self.production_door_last_walk = None
+        self.production_door_turns = self.production_door_stalls = 0
+        self.production_sill_sample = None
+        self.production_lane_sample = self.production_lane_last_walk = None
+        self.production_lane_stalls = self.production_lane_turns = 0
         self.tower_office.forget_frame()
         self.tower_hall_stairs.forget_frame()
         self.exit_map_pending = self.search_area_pending = None
@@ -761,6 +795,7 @@ class WindowsRouteDriver:
         self.studio_treasure_frame = None
         self.matches.clear()
         self.ocr_by_crop.clear()
+        self.tracker_text_by_row.clear()
         self.gate_rows.clear()
         if not self._has_focus():
             self.capture_status = "游戏窗口不在前台"
@@ -793,17 +828,23 @@ class WindowsRouteDriver:
         return {landmark for landmark in landmarks if self._match(landmark)}
 
     def _read_tracker_text(self, left, top, height, width):
+        row = (left, top, height, width)
+        if row in self.tracker_text_by_row:
+            return self.tracker_text_by_row[row]
         crop = (left / 1920, top / 1080, width / 1920, height / 1080)
         previous = auto.ocr_result
+        value = None
         try:
             with self._crop(crop):
                 auto.perform_ocr(recognition_only=True)
-                if len(auto.ocr_result) != 1:
-                    return None
-                _, (text, score) = auto.ocr_result[0]
-                return text.strip() if score >= .92 else None
+                if len(auto.ocr_result) == 1:
+                    _, (text, score) = auto.ocr_result[0]
+                    if score >= .92:
+                        value = text.strip()
         finally:
             auto.ocr_result = previous
+        self.tracker_text_by_row[row] = value
+        return value
 
     def _read_tracker_row(self, landmark, left, top, height, *, full_row=False, excluded=(), width=None):
         # 这三个 HUD 行在 PC 16:9 上是固定的。长度只用于裁图，读不全就由完整 OCR 复核。
@@ -957,6 +998,7 @@ class WindowsRouteDriver:
                 self.street_stair_steps = 0
                 self._forget_approach_frame()
                 self.exit_threshold_walks = 0
+                self.production_sill_steps = 0
                 self.tower_office = TowerOfficeProgress()
                 self.office_last_move = None
                 self.office_moves = self.office_missing = 0
@@ -990,8 +1032,14 @@ class WindowsRouteDriver:
             key = cfg.get_game_hotkey("hotkey_inventory", "b")
         return auto.press_key(key, action.seconds) is not False
 
-    def _read_marker_distance(self, point, *, passage=False):
+    def _read_marker_distance(self, point, *, passage=False, close_exit=False):
         x, y = point
+        if close_exit:
+            # 大通行标记的米数夹在星标和橙色中心之间。仅识别这一小行，避免把翅膀读成数字。
+            crop = ((x - 20) / 1920, (y + 10) / 1080, 41 / 1920, 22 / 1080)
+            values = {meters for label in self._labels(crop, minimum=.83, recognition_only=True)
+                      if (meters := distance_label(label)) is not None and 0 <= meters <= 12}
+            return values.pop() if len(values) == 1 else None
         half_width, height = (25, 26) if passage else (33, 38)
         crop = ((x - half_width) / 1920, (y + 19) / 1080, 2 * half_width / 1920, height / 1080)
         cutoff = .78 if passage else .68
@@ -2887,12 +2935,184 @@ class WindowsRouteDriver:
         log.info(f"{self.action_status}（{amount:+}）")
         return True
 
+    def _cross_academy_threshold(self, image):
+        opening = academy_open_threshold(image)
+        previous, self.exit_threshold_sample = self.exit_threshold_sample, opening
+        if not opening or self.exit_threshold_walks >= 2:
+            return None
+        if not previous:
+            self.action_status = "等待复核生研院门洞和门外路面"
+            return False
+        stride = .60 if self.exit_threshold_walks == 0 else .42
+        if not self._move_camera_or_character("w", stride):
+            return False
+        self.exit_threshold_walks += 1
+        self.exit_threshold_sample = None
+        self.steering = QuestSteering()
+        self.action_status = "生研院门洞和门外路面已确认，直行跨过门槛"
+        log.info(f"{self.action_status}（{stride:.2f} 秒）")
+        return True
+
+    def _approach_academy_production_door(self, image, started):
+        sill = academy_production_sill(image)
+        prior_sill, self.production_sill_sample = self.production_sill_sample, sill
+        if sill is not None and self.production_sill_steps < 2:
+            self.production_door_sample = None
+            self.production_lane_sample = self.production_lane_last_walk = None
+            self.production_lane_stalls = self.production_lane_turns = 0
+            arrow, stride = sill
+            if (prior_sill is None or prior_sill[1] != stride
+                    or max(abs(a - b) for a, b in zip(arrow, prior_sill[0])) > 36):
+                self.action_status = "已看见生产区门槛，等待再次确认近处任务箭头"
+                return False
+            input_at = time.monotonic()
+            if not self._move_camera_or_character("w", stride):
+                return False
+            self.production_sill_steps += 1
+            self.production_sill_sample = self.production_door_last_walk = None
+            self.production_door_turns = self.production_door_stalls = 0
+            self._report_production_move(f"生产区门槛和近处任务箭头已确认，直行过门 {stride:.2f} 秒",
+                                         started, input_at)
+            return True
+        if (movement := self._follow_academy_production_lane(image, started)) is not None:
+            return movement
+        door = academy_production_door_reading(image)
+        previous, self.production_door_sample = self.production_door_sample, door
+        if (door is None or previous is None or abs(door.x - previous.x) > 58
+                or abs(door.y - previous.y) > 28 or abs(door.lamp_width - previous.lamp_width) > 12):
+            self.action_status = "等待再次确认生研院门口的路标和门灯"
+            return False
+        offset = door.x - 960
+        if abs(offset) > 118:
+            if self.production_door_turns >= 9:
+                self.action_status = "生产区门口转向未能对正"
+                return False
+            command = "turn", max(-270, min(270, round(offset * .55)))
+            stalls = 0
+        else:
+            last_walk = self.production_door_last_walk
+            stalled = (last_walk is not None and door.lamp_width - last_walk.lamp_width < 5
+                       and abs(door.y - last_walk.y) < 16)
+            stalls = self.production_door_stalls + 1 if stalled else 0
+            if stalls >= 3:
+                self.action_status = "已走到生产区门口，等待门打开或目标更新"
+                return False
+            stride = .88 if door.lamp_width < 100 else .63 if door.lamp_width < 155 else .42
+            command = "w", stride
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(*command):
+            return False
+        if command[0] == "turn":
+            self.production_door_turns += 1
+            self.production_door_last_walk = None
+        else:
+            self.production_door_turns = 0
+            self.production_door_last_walk = door
+        self.production_door_stalls = stalls
+        self.production_door_sample = None
+        self._report_production_move(f"生研院生产区门口（{door.x}, {door.y}），{command[0]} {command[1]}", started, input_at)
+        return True
+
+    def _follow_academy_production_lane(self, image, started):
+        read_distance = self._read_production_distance
+        point, distance = quest_passage_reading(
+            image, read_distance, max_distance=55, recover_caps=True)
+        source = "通行箭头"
+        previous = self.production_lane_sample
+        last_walk = self.production_lane_last_walk
+        if (point is None or distance is None or not 3 <= distance <= 55
+                or not 195 <= point[1] <= 545 or abs(point[0] - 960) > 230
+                or (distance < 7 and (last_walk is None or last_walk[0] != source))):
+            source = "目标光柱"
+            tracked_point = previous[1] if previous is not None and previous[0] == source else None
+            point, distance = academy_production_beam(image, read_distance, tracked_point=tracked_point)
+        self.production_lane_sample = None
+        if point is None or distance is None:
+            return None
+
+        self.production_door_sample = None
+        self.production_lane_sample = source, point, distance
+        is_beam = source == "目标光柱"
+        if (previous is None or previous[0] != source
+                or max(abs(a - b) for a, b in zip(point, previous[1])) > (44 if is_beam else 75)
+                or abs(distance - previous[2]) > (2 if is_beam else 8)):
+            self.action_status = f"等待复核生产区{source}和距离"
+            return False
+
+        if last_walk is not None and last_walk[0] != source:
+            last_walk = None
+        progress = last_walk is not None and distance < last_walk[1]
+        offset = point[0] - 960
+        if is_beam and distance <= 7 and abs(offset) > 100:
+            stalls = self.production_lane_stalls + 1 if last_walk is not None and not progress else 0
+            if stalls >= 2:
+                self.action_status = "生产区目标光柱横移未能接近，等待重新定位"
+                return False
+            command = ("a" if offset < 0 else "d"), .22
+        elif abs(offset) > (110 if is_beam else 106):
+            if self.production_lane_turns >= 4:
+                self.action_status = f"生产区{source}未能对正"
+                return False
+            command = "turn", round(offset * .45)
+            stalls = 0
+        else:
+            stalls = self.production_lane_stalls + 1 if last_walk is not None and not progress else 0
+            if stalls >= 2:
+                self.action_status = f"生产区{source}距离未缩短，等待重新定位"
+                if is_beam:
+                    return False
+                return None
+            if is_beam:
+                stride = .30 if distance <= 4 else .48 if distance <= 8 else .62
+            else:
+                stride = .55 if distance <= 8 else .88 if distance < 20 or not progress else 1.32
+            command = "w", stride
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(*command):
+            return False
+        if command[0] != "turn":
+            self.production_lane_last_walk = source, distance
+            self.production_lane_turns = 0
+        else:
+            self.production_lane_sample = self.production_lane_last_walk = None
+            self.production_lane_turns += 1
+        self.production_lane_stalls = stalls
+        self.production_door_last_walk = None
+        self.production_door_turns = self.production_door_stalls = 0
+        self._report_production_move(f"生研院生产区{source}（{distance} 米），{command[0]} {command[1]}", started, input_at)
+        return True
+
+    def _read_production_distance(self, point):
+        x, y = point
+        crop = ((x - 17) / 1920, (y + 22) / 1080, 34 / 1920, 22 / 1080)
+        previous = auto.ocr_result
+        try:
+            with self._crop(crop):
+                auto.screenshot = production_distance_text(auto.screenshot)
+                auto.perform_ocr(recognition_only=True)
+                distances = {meters for _, (text, confidence) in auto.ocr_result
+                             if confidence >= .92 and (meters := distance_label(text)) is not None}
+        finally:
+            auto.ocr_result = previous
+        if len(distances) == 1:
+            return distances.pop()
+        return self._read_marker_distance(point, passage=True)
+
+    def _report_production_move(self, status, started, input_at):
+        previous_input_at, self.route_last_input_at = self.route_last_input_at, input_at
+        cadence = f"，两次输入相隔 {input_at - previous_input_at:.2f} 秒" if previous_input_at is not None else ""
+        self.action_status = status
+        log.info(f"{self.action_status}，检查点 {self.route_check_seconds:.2f} 秒，"
+                 f"走位判断 {input_at - started:.2f} 秒{cadence}")
+
     def _approach(self, action):
         started = time.monotonic()
         studio_entry = bool(action.transfer_via and "前往演播厅" in action.interact_with)
         action = self._transfer_approach(action)
         if action is None:
             return False
+        if action.academy_production_door:
+            return self._approach_academy_production_door(self.frame[0], started)
         if action.street_bridge and not self.street_bridge_steering.complete:
             crossing = self._follow_street_bridge()
             if crossing is not None:
@@ -2900,10 +3120,22 @@ class WindowsRouteDriver:
         if (action.exit_marker or action.gate_level is not None or action.stop_after_interact) and self.spoken_to:
             self.action_status = "已发送交互，等待下一检查点"
             return False
-        if action.resume_distance is not None and self.spoken_to and not self.interaction_arrived:
-            self._confirm_interaction_arrival(action)
-            return False
         names = action.interact_with
+        if action.resume_distance is not None and not self.interaction_arrived:
+            # 到站后可能只有反向键提示，没有任务米数。重启时也可确认已到上层。
+            upper_prompt = names == ("上升",) and self._nearby_interaction(("下降",), exact=True) is not None
+            previous, self.lift_arrival_seen = self.lift_arrival_seen, upper_prompt
+            if upper_prompt:
+                self.interaction_arrival_sample = None
+                self.interaction_pending = None
+                self.action_status = "等待再次确认电梯到站提示"
+                if previous:
+                    self.interaction_arrived = True
+                    log.info("电梯已到上层，连续确认「下降」提示，接续追踪")
+                return False
+            if self.spoken_to:
+                self._confirm_interaction_arrival(action)
+                return False
         tower_office = action.exit_marker and action.gate_level is None and "B7-03办公室" in names
         if tower_office:
             elevator = self._wait_for_tower_office_elevator(self.frame[0], started)
@@ -2951,7 +3183,7 @@ class WindowsRouteDriver:
             adjacent = (name, row) if row in (-1, 1) else None
             if row is not None:
                 self.exit_gate_pending = None
-        if contact and contact not in self.spoken_to:
+        if contact and contact not in self.spoken_to and not (action.resume_distance and self.interaction_arrived):
             self.exit_marker_pending = None
             if self.interaction_pending != contact:
                 self.interaction_pending = contact
@@ -2980,6 +3212,8 @@ class WindowsRouteDriver:
             return False
         self.interaction_pending = None
         image = self.frame[0]
+        if action.academy_threshold and (crossing := self._cross_academy_threshold(image)) is not None:
+            return crossing
         if action.recover_pitch and (pitch := self._restore_quest_pitch(image)) is not None:
             return pitch
         if action.office_escape:
@@ -3030,13 +3264,13 @@ class WindowsRouteDriver:
         threshold = tower_threshold or studio_opening or (action.gravity_ramp and open_exit_threshold(image))
         if action.ferry_hall and (crossing := self._cross_ferry_threshold(image, threshold)) is not None:
             return crossing
-        close_beacon = close_exit_beacon(image) if action.gravity_ramp and not threshold else None
+        close_beacon = close_exit_beacon(image) if ordinary_exit and not threshold else None
         if close_beacon is not None or threshold:
-            if not self.close_exit_missing:
+            if action.gravity_ramp and not self.close_exit_missing:
                 self.gravity_steering = GravityRampSteering()
             self.close_exit_missing = 2
-        crossing_door = action.gravity_ramp and (self.close_exit_missing > 0
-                                                or (action.ferry_hall and self.ferry_door.aligned_distance is not None))
+        crossing_door = ordinary_exit and (self.close_exit_missing > 0
+                                           or (action.ferry_hall and self.ferry_door.aligned_distance is not None))
         if action.gravity_ramp and not crossing_door:
             path = gravity_ramp_path(image)
             if (action.ferry_hall and path is not None and not self.gravity_steering.active
@@ -3078,6 +3312,12 @@ class WindowsRouteDriver:
                 return self._move_camera_or_character(operation, amount)
         map_reading = (minimap_quest_reading(image, jump_gate=action.jump_gate, exit_marker=action.exit_marker)
                        if action.map_guide else None)
+        guided_primary = (action.primary and action.map_guide and action.search
+                          and (not names or action.resume_distance is not None)
+                          and not (action.jump_gate or action.exit_marker or action.search_area or action.stairs
+                                   or action.passage or action.waypoint_arrows or action.strict_primary
+                                   or action.street_bridge or action.ferry_hall or action.gravity_waypoint
+                                   or action.gravity_ramp))
         previous_map, self.exit_map_pending = self.exit_map_pending, map_reading
         if action.search_area:
             search_area = minimap_search_area(image)
@@ -3218,7 +3458,9 @@ class WindowsRouteDriver:
             if action.waypoint_arrows:
                 self.passage_floor_hint = self.passage_arrow_sample = None
         elif close_beacon is not None:
-            world, distance = close_beacon, self._read_marker_distance(close_beacon)
+            world = close_beacon
+            distance = (self._read_marker_distance(close_beacon) if action.gravity_ramp
+                        else self._read_marker_distance(close_beacon, close_exit=True))
         elif action.exit_marker or map_reading is None or abs(map_reading[0]) <= 46:
             large_exit_bearing = (ordinary_exit and map_reading is not None and map_reading[1] >= 25
                                   and abs(map_reading[0]) >= 55)
@@ -3236,13 +3478,15 @@ class WindowsRouteDriver:
             world, distance = quest_reading(
                 image, self._read_marker_distance, nearest=action.nearest, primary=action.primary,
                 distance_labels=(self._distance_labels if action.map_guide and not large_exit_bearing
-                                 and not cheap_tracking and not (ordinary_exit and recent_scan) else None),
+                                 and not cheap_tracking and not (recent_scan and (ordinary_exit or guided_primary))
+                                 else None),
                 exit_marker=action.exit_marker,
                 ordinary_exit=ordinary_exit,
                 previous_exit=self.exit_marker_pending if recent_scan and not large_exit_bearing else None,
                 read_compact_distance=lambda point: self._read_marker_distance(point, passage=True),
                 minimum_meters=6 if ferry_target_far else 0,
                 strict_primary=action.strict_primary,
+                guided_primary=guided_primary,
             )
         if action.passage:
             self.passage_missing_frames = self.passage_missing_frames + 1 if world is None else 0
@@ -3262,6 +3506,7 @@ class WindowsRouteDriver:
         if crossing_door and close_beacon is None and not threshold:
             self.close_exit_missing = max(0, self.close_exit_missing - 1)
             if world is None and map_reading is None:
+                self.exit_marker_pending = None
                 self.action_status = "门口标记消失，等待确认门后的目标"
                 return False
         if (world is not None and (
@@ -3378,6 +3623,8 @@ class WindowsRouteDriver:
                 self.action_status = "等待再次确认入口方位"
                 return False
             command = steering.turn_toward_exit(map_reading[0], action.key)
+        elif guided_primary:
+            command = steering.choose_guided(world, distance, map_reading, action.key, search=action.search)
         elif map_reading is not None and distance is None and not use_exit_view:
             open_world = not (action.jump_gate or action.search_area or action.stairs or action.exit_marker)
             command = steering.choose_from_map(map_reading, action.key, jump_gate=action.jump_gate,
@@ -3481,7 +3728,8 @@ class WindowsRouteDriver:
         reversed_at_exit = ordinary_exit and operation == "turn" and world is not None and distance is None and (
             previous_direction == -steering.search_direction and previous_direction != 0
         )
-        if action.passage or self._steer_probe % 5 == 1 or operation in ("a", "d", "s") or reversed_at_exit:
+        if (action.passage or close_beacon is not None or self._steer_probe % 5 == 1
+                or operation in ("a", "d", "s") or reversed_at_exit):
             metric = f"{distance:.0f}" if distance is not None else "未知"
             point = f"{world[0]:.0f}, {world[1]:.0f}" if world else "暂不可见"
             if map_reading is not None:
@@ -5122,7 +5370,9 @@ class WindowsRouteDriver:
             return self.observe(landmarks) == landmarks
 
         visible = self.observe(JUMP_HUD | JUMP_PHONE)
-        if self._match(ACADEMY_JUMP_OBJECTIVE) and self._match(JUMP_TITLE) and self._match(JUMP_BUTTON):
+        if JUMP_TITLE in visible and JUMP_BUTTON in visible and (
+                self._match(ACADEMY_JUMP_OBJECTIVE)
+                or self._match(ACADEMY_ASSEMBLY_TITLE) and self._match(ACADEMY_ASSEMBLY_OBJECTIVE)):
             return
         if stable(JUMP_HUD, visible) and self.act(Action("back", "esc", .14)):
             time.sleep(.70)
@@ -5387,6 +5637,49 @@ class WindowsChestDriver(WindowsRouteDriver):
         self.jump_approaches = 0
         self.jump_claimed = False
         self.academy_chest_scene = None
+        self.chest_filter_applied = False
+        self.chest_tool_scanned = set()
+        self.chest_tool_center = None
+        self.chest_tool_slot = None
+
+    def _treasure_filter_command(self):
+        if not self._match(CONSUMABLES_FILTER_CONFIRM):
+            return None
+        image = self.frame[0]
+        for command, category, y in TOOL_CATEGORIES:
+            if not self._match(category):
+                return None
+            box = (round(.474 * image.width), round((y - .008) * image.height),
+                   round(.484 * image.width), round((y + .008) * image.height))
+            # 空框为浅灰，勾选后变成橙底白勾。只在确认状态后进入下一项。
+            sample = image.crop(box).convert("RGB")
+            if not sample.width or not sample.height:
+                return None
+            orange = sum(r >= 185 and 70 <= g <= 185 and g - b >= 37 and r - g >= 36
+                         for r, g, b in sample.getdata())
+            if orange < sample.width * sample.height * .24:
+                return command
+        return "apply-tool-filter"
+
+    def _inventory_tool(self, region):
+        self.chest_tool_slot = None
+        self.chest_tool_center = None
+        tool = ACADEMY_TREASURE_TOOL if region in ("生研院", "千星城中心城区") else TREASURE_TOOL
+        names = self._labels(TOOL_DETAIL_NAME)
+        if tool in names:
+            if self._match(USE_TOOL) and inventory_use_enabled(self.frame[0]):
+                return "ready"
+            return "blocked"
+        if not self.chest_filter_applied:
+            return "filter" if self._match(CONSUMABLES_FILTER) else None
+        if not names:
+            return None
+        for x, y in inventory_slot_centers(self.frame[0]):
+            if (x, y) not in self.chest_tool_scanned:
+                self.chest_tool_center = (x, y)
+                self.chest_tool_slot = self._relative_box(x - .020, y - .020, .04, .04)
+                return "inspect"
+        return "unavailable"
 
     def _jump_reward(self):
         labels = self._labels(CHEST_REWARD_SIDE, minimum=.69)
@@ -5407,8 +5700,11 @@ class WindowsChestDriver(WindowsRouteDriver):
         highlight = image.crop((int(.887 * image.width), y - 6, int(.94 * image.width), y + 6))
         if highlight.convert("L").resize((1, 1)).getpixel((0, 0)) > 78:
             return None
-        labels = self._labels(LOOT_COUNT, minimum=.65)
-        count = parse_count(" ".join(labels))
+        # 地图计数是固定的一行。检测文字框时，「1 / 22」可能被拆成重叠的两段。
+        labels = self._labels(LOOT_COUNT, minimum=.85, recognition_only=True)
+        count = parse_count(labels[0]) if len(labels) == 1 else None
+        if count is None:
+            count = parse_count(" ".join(self._labels(LOOT_COUNT, minimum=.65)))
         return ChestCount(area, *count) if count else None
 
     def _field_chest_frame(self):
@@ -5443,6 +5739,14 @@ class WindowsChestDriver(WindowsRouteDriver):
             frame = ChestFrame("unknown")
         elif self.jump_claimed:
             frame = ChestFrame("jump", reward=self._jump_reward())
+        elif self._match(CONSUMABLES_FILTER_TITLE):
+            frame = ChestFrame("consumables-filter", tool=self._treasure_filter_command())
+        elif self._match(BAG):
+            if self._match(CONSUMABLES):
+                tool = self._inventory_tool(region)
+                frame = ChestFrame("consumables", tool=tool, tool_slot=self.chest_tool_center)
+            else:
+                frame = ChestFrame("bag")
         elif (academy_scene := self._academy_scene()) is not None:
             self.academy_chest_scene = academy_scene
             prompt = self._nearby_interaction(TREASURE_PROMPTS, exact=True)
@@ -5472,12 +5776,6 @@ class WindowsChestDriver(WindowsRouteDriver):
                 frame = ChestFrame("treasure-map", tool=status)
             else:
                 frame = ChestFrame("story")
-        elif self._match(BAG):
-            if self._match(CONSUMABLES):
-                tool = "ready" if self._match(TREASURE_TOOL) and self._match(USE_TOOL) else None
-                frame = ChestFrame("consumables", tool=tool)
-            else:
-                frame = ChestFrame("bag")
         elif self._match(TRACKED):
             frame = self._field_chest_frame()
         elif self._match(TRACKING_CONFIRM) and is_tracking_teleport(" ".join(self._labels(TRACKING_BODY))):
@@ -5495,12 +5793,28 @@ class WindowsChestDriver(WindowsRouteDriver):
             return auto.press_key("esc", .14) is not False
         if command == "close-bag" and scene in ("bag", "consumables"):
             return auto.press_key("esc", .14) is not False
+        if command == "close-filter" and scene == "consumables-filter":
+            return auto.press_key("esc", .14) is not False
+        if scene == "consumables-filter" and self.chest_frame.tool == command:
+            if command == "apply-tool-filter":
+                self.chest_filter_applied = self._click(self._match(CONSUMABLES_FILTER_CONFIRM))
+                return self.chest_filter_applied
+            for name, category, _ in TOOL_CATEGORIES:
+                if command == name:
+                    return self._click(self._match(category))
+        if command == "select-tool" and scene == "consumables" and self.chest_frame.tool == "inspect":
+            if self._click(self.chest_tool_slot):
+                self.chest_tool_scanned.add(self.chest_tool_center)
+                return True
+            return False
         if command == "open-map" and scene == "field":
             return self.act(Action("navigate", "m"))
         if command == "open-bag" and scene == "field":
             return self.act(Action("navigate", "b"))
         if command == "consumables" and scene == "bag":
             return self._click(self._relative_box(.497, .045, .018, .031))
+        if command == "filter-consumables" and scene == "consumables" and self.chest_frame.tool == "filter":
+            return self._click(self._match(CONSUMABLES_FILTER))
         if command == "use-tool" and scene == "consumables" and self.chest_frame.tool == "ready":
             return self._click(self._match(USE_TOOL))
         if command == "track" and scene == "treasure-map":

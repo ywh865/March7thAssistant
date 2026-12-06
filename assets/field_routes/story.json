@@ -1016,11 +1016,66 @@
       "action": {"kind": "jump", "key": "academy-shaft"},
       "settle": 0.25,
       "timeout": 110
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "跟随虚照，去见见老朋友", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "map_guide": true, "search": true,
+                 "interact_with": ["上升"], "resume_distance": 10},
+      "settle": 0.25,
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "乘车前往幻造种生产区", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true, "search": true,
+                 "exit_marker": true, "academy_threshold": true},
+      "settle": 0.25,
+      "timeout": 90
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "乘坐赛车，深入生研院", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true,
+                 "stop_after_interact": true, "interact_with": ["乘坐"]},
+      "settle": 0.25,
+      "timeout": 120
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "继续往前，挖掘生研院的秘密", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "academy_production_door": true},
+      "settle": 0.25,
+      "timeout": 150
+    },
+    {
+      "when": [
+        {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "实地参观赛车生产线", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "生研院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "jump_gate": true, "stop_after_interact": true, "interact_with": ["二次元JUMP", "二次元 JUMP", "进入二次元"]},
+      "settle": 0.25,
+      "timeout": 85
     }
   ],
   "verify": [
-    {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
-    {"text": "跟随虚照，去见见老朋友", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+    {"text": "次元JUMP", "crop": [0.029, 0.004, 0.156, 0.045], "include": true},
+    {"text": "打造超级幻造赛车", "crop": [0.035, 0.105, 0.219, 0.047], "include": true},
+    {"text": "压制危险的不明原料", "crop": [0.035, 0.142, 0.207, 0.045], "include": true}
   ],
-  "evidence": "已通过生研院的尘灵关卡，主线已更新为「跟随虚照，去见见老朋友」。"
+  "evidence": "已进入赛车生产线，游戏显示「压制危险的不明原料」。"
 }
