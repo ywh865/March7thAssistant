@@ -2,7 +2,8 @@
 
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
+from math import atan2, degrees
 from pathlib import Path
 import random
 import time
@@ -19,11 +20,27 @@ from tasks.field_chests import ChestCount, ChestFrame, is_tracking_teleport, par
 from tasks.field_route_vision import (
     PLAY_X, SPEED_X, TERRACE_PLAYER_X, TOOLBAR_Y, JumpGateApproach, JumpGateSteering, QuestSteering, chest_reading, dialogue_buttons,
     GravityRampSteering, SideScrollSteering, TerraceBounceTracker, distance_label, downhill_jump_gate,
-    downhill_jump_start, gravity_ramp_path,
-    fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall,
-    jump_landscape, jump_large_ghost, minimap_quest_reading, minimap_search_area, phone_reply_row, quest_reading,
+    FerryPromenadeSteering, at_ferry_station_stairs, close_exit_beacon, downhill_jump_start, ferry_corridor_floor,
+    ferry_hall_floor, ferry_hall_reading, ferry_promenade_reading, ferry_station_stair_reading, ferry_ticket_marker,
+    gravity_ramp_entrance, gravity_ramp_path, gravity_waypoint_reading,
+    anonymous_dialogue_prompt, fraction_label, interaction_row, jump_gate_prompt_row, jump_ghost_wall,
+    jump_landscape, jump_large_ghost, map_quest_pin, minimap_quest_reading, minimap_search_area,
+    office_exit_orb, on_ferry_promenade, open_exit_threshold, phone_reply_row, quest_passage_reading,
+    quest_reading, quest_vertical_pointer, restaurant_bar_exit, restaurant_doorway, restaurant_motion_clear,
+    restaurant_motion_frame,
+    restaurant_planter, restaurant_stair_beacon,
+    restaurant_stair_side,
+    restaurant_upstairs_exit, restaurant_window_ahead,
     side_scroll_chest,
-    side_scroll_door, story_exit_gate, story_jump_gate, terrace_air_wall, terrace_arc_base, terrace_arc_surface,
+    side_scroll_door, story_exit_gate, story_jump_gate, studio_console_marker, studio_floor_quest_marker,
+    studio_desk_lane, studio_exit_corridor, studio_gravity_rings, studio_inverted_pipe, studio_jump_floor,
+    studio_melody_reading, studio_screen_jump,
+    studio_threshold, studio_treasure_orbit,
+    STUDIO_WINDOW_BOTTOM, STUDIO_WINDOW_CENTER, studio_window_landing, studio_window_layout,
+    STUDIO_MELODY_KEYS,
+    SummitPlatformSteering,
+    summit_platform_reading,
+    terrace_air_wall, terrace_arc_base, terrace_arc_surface,
     terrace_deck_marker,
     terrace_deck_pickup,
     terrace_exit_wall, terrace_jump_base, terrace_jump_wall, terrace_orb_lift, terrace_orb_platform, terrace_orb_wall,
@@ -33,9 +50,22 @@ from tasks.field_route_vision import (
     terrace_shaft_bounce_peak, terrace_shaft_crown, terrace_shaft_entry, terrace_shaft_fork, terrace_shaft_ice,
     terrace_shaft_platform, terrace_shaft_portal,
     terrace_spring_wall, terrace_upgrade_gate,
-    terrace_upgrade_portal, terrace_window_order, TERRACE_WINDOW_BOTTOM, TERRACE_WINDOW_TOP_LEFT, world_jump_gate,
+    terrace_upgrade_portal, terrace_window_order, tower_lobby_threshold, tower_office_cabin,
+    tower_office_cabin_panel, tower_office_clear_side, tower_office_landing, tower_office_opening,
+    TowerHallStairSteering, tower_hall_stair_reading, tower_hall_threshold,
+    TERRACE_WINDOW_BOTTOM, TERRACE_WINDOW_TOP_LEFT, world_jump_gate,
 )
-from tasks.field_routes import Action, FIELD_REPORT_PHONE_SCENE, Landmark, TERRACE_RETURN_SCENE, load_route, run_route
+from tasks.field_routes import (
+    Action, COURTYARD_PHONE_SCENE, FERRY_PHONE_SCENE, FIELD_REPORT_PHONE_SCENE, JADE_PEARL_PHONE_SCENE,
+    Landmark, MARCH_PHONE_SCENE, RESTAURANT_XUZHAO_SCENE, SILVER_WOLF_PHONE_SCENE,
+    STUDIO_CONTROL_SCENE, STUDIO_HOST_SCENE, STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE, STUDIO_PHONE_SCENE,
+    TERRACE_RETURN_SCENE, TOWER_KENNETH_SCENE, TRAIN_RETURN_PHONE_SCENE,
+    load_route, run_route,
+)
+from tasks.field_route_vision import (
+    StreetBridgeSteering, StreetLaneSteering, street_bridge_reading, street_detour_side, street_lane_reading,
+    street_stair_reading,
+)
 from utils.autoplot_config import Crop, Img, Threshold
 from utils.game_key_templates import key_prompt_path
 from utils.paths import data_dir, error_screenshots_dir
@@ -47,6 +77,10 @@ TRACKED = Landmark("text", "前往任务目标", (0.036, 0.319, 0.12, 0.084), in
 CONTINUE = Landmark("image", Img.CONTINUE, Crop.DIALOG_CONTINUE, threshold=Threshold.CONTINUE_MATCH)
 HIDE = Landmark("image", Img.HIDE, (0.929, 0.036, 0.038, 0.039), threshold=Threshold.HIDE_MATCH)
 DIALOG_LOG = Landmark("image", Img.START[0], (0.025, 0.026, 0.093, 0.058), threshold=Threshold.START_MATCH)
+TOWER_KENNETH_SPEAKER = Landmark("text", "肯尼斯", (.464, .738, .072, .046))
+RESTAURANT_XUZHAO_SPEAKER = Landmark("text", "虚照", (.464, .738, .072, .046))
+DIALOGUE_SPEAKERS = {TOWER_KENNETH_SCENE: TOWER_KENNETH_SPEAKER,
+                     RESTAURANT_XUZHAO_SCENE: RESTAURANT_XUZHAO_SPEAKER}
 OPTIONS = tuple(Landmark("image", image, (0.663, 0.405, 0.094, 0.406),
                          threshold=Threshold.DIALOG_OPTION_MATCH) for image in (Img.SELECT, Img.MESSAGE, Img.EXIT))
 MEETING_CHOICE = Landmark("text", ("你说什么", "我可不是领航员"), (0.681, 0.54, 0.255, 0.20), include=True)
@@ -54,19 +88,61 @@ MEETING_SUBTITLE = Landmark("text", "维持车上秩序", (0.15, 0.79, 0.70, 0.0
 AUTO_BATTLE_OFF = Landmark("image", Img.NOT_AUTO, Crop.NOT_AUTO, threshold=Threshold.NOT_AUTO_MATCH)
 PHONE_CLOSE = Landmark("image", Img.CLOSE_PHONE, Crop.CLOSE_PHONE, threshold=Threshold.CLOSE_PHONE_MATCH)
 PHONE_FINISHED = Landmark("text", "对话结束", (.682, .762, .133, .071))
-PHONE_THREAD = Landmark("text", "星穹列车一家人", (.588, .197, .194, .056))
+STORY_ITEM_TITLE = Landmark("text", "获得物品", (.445, .294, .110, .075))
+STORY_ITEM_DISMISS = Landmark("image", "./assets/images/zh_CN/base/click_close.png",
+                              (.423, .635, .154, .145), threshold=.80)
+GROUP_PHONE_HEADER_CROP = (.588, .192, .22, .063)
+PHONE_THREAD = Landmark("text", "星穹列车一家人", GROUP_PHONE_HEADER_CROP)
+TRAIN_RETURN_MESSAGE = Landmark("text", ("列车已顺利返航", "正在连接信号"), (.655, .302, .234, .290), include=True)
+SILVER_WOLF_PHONE_HEADER = Landmark("text", ("银狼、刃", "银狼,刃", "银狼刃"),
+                                   GROUP_PHONE_HEADER_CROP, include=True)
+SILVER_WOLF_PHONE_MESSAGE = Landmark("text", ("多谢你把事办成了", "启程时赠送你的那份礼", "已经耗尽了",
+                                              "艾利欧本以为能拖得更久", "代价会是什么"),
+                                    (.660, .292, .237, .316), include=True)
+JADE_PEARL_PHONE_HEADER = Landmark("text", ("翡翠、真珠", "翡翠,真珠", "翡翠真珠"),
+                                   GROUP_PHONE_HEADER_CROP, include=True)
+JADE_PEARL_PHONE_MESSAGE = Landmark("text", "画界仪式已完成", (.660, .286, .237, .195), include=True)
+FOLLOWUP_PHONE_THREADS = {
+    SILVER_WOLF_PHONE_SCENE: (SILVER_WOLF_PHONE_HEADER, SILVER_WOLF_PHONE_MESSAGE),
+    JADE_PEARL_PHONE_SCENE: (JADE_PEARL_PHONE_HEADER, JADE_PEARL_PHONE_MESSAGE),
+}
+GROUP_PHONE_THREADS = {TRAIN_RETURN_PHONE_SCENE: (PHONE_THREAD, TRAIN_RETURN_MESSAGE), **FOLLOWUP_PHONE_THREADS}
+MARCH_PHONE_HEADER = Landmark("text", "三月七", (.592, .184, .060, .035))
+MARCH_PHONE_MESSAGE = Landmark("text", ("大事不妙", "被包围", "扰乱治安"), (.655, .290, .239, .342), include=True)
+STUDIO_PHONE_MESSAGE = Landmark("text", ("在田松口了", "愿意投", "告诉虚照老师"),
+                               (.635, .296, .256, .428), include=True)
+PHONE_REPLY_ROWS = (Crop.PHONE_MSG, (1146 / 1920, 759 / 1080, 610 / 1920, 51 / 1080))
+COURTYARD_PHONE_HEADER = Landmark("text", "朽叶", (.588, .195, .102, .052))
+COURTYARD_PHONE_MESSAGE = Landmark("text", "生命科学研究院", (.657, .411, .234, .136), include=True)
+STUDIO_CONTROLS = ("切换至《走近星穹》演播厅",)
+STUDIO_HOSTS = ("吉米仔",)
+OTHER_STUDIOS = ("星际和平播报", "栋笃笑", "拍卖会")
+STUDIO_KEY = Landmark("prompt", "interact", (.535, .266, .072, .489), threshold=.89)
+STUDIO_PROMPT_CROP = (.617, .265, .227, .502)
+STUDIO_SET_PROMPTS = ("《走近星穹》演播厅", "走近星穹演播厅")
+STUDIO_MAX_STEPS = 8
+STUDIO_MAX_TURNS = 5
+FERRY_PHONE_HEADER_CROP = (.590, .185, .346, .064)
+FERRY_PHONE_HEADER = Landmark("text", "狸狸周刊", FERRY_PHONE_HEADER_CROP, include=True)
+FERRY_PHONE_MOTTO = Landmark("text", "重新伟大", FERRY_PHONE_HEADER_CROP, include=True)
+FERRY_PHONE_REPLY = Landmark("text", "去指针塔的新办公室吧", (.596, .705, .318, .043))
 FIELD_REPORT_LINK = Landmark("text", "倒悬餐厅的位置", (.665, .52, .245, .31), include=True)
 FIELD_REPORT_TAIL = Landmark("text", "赶来和我会面", (.662, .55, .24, .282), include=True)
 CHOICE_DELAY = 1.3
-PROMPT_CROP = (.57, .49, .26, .25)
+STORY_KEY_RECEIPT_DELAY = 1.4
+PROMPT_CROP = (.565, .44, .265, .30)
 GATE_PROMPT_CROP = (.565, .438, .30, .31)
 DISTANCE_LABEL_CROP = (.151, .10, .698, .765)
 DISTANCE_SCAN_INTERVAL = 2.0
 INTERACT_KEY = Landmark("prompt", "interact", (.514, .438, .145, .265), threshold=.89)
+FERRY_TICKET_CLERK = "星际和平公司员工"
 WORLD_NAME = (.025, .008, .20, .042)
+STORY_TRACKER = (.035, .248, .240, .105)
+STORY_TRACKER_AREA = (.022, .008, .11, .041)
 STORY_HUD = Landmark("text", "剧情", (.923, .305, .035, .042))
 NAVIGATION = Landmark("text", "导航", (.05, .032, .055, .03))
 STAR_MAP = Landmark("text", "星轨航图", (.842, .12, .105, .053))
+SPACE_ANCHOR_ICONS = tuple(f"./assets/images/share/power/space_anchor/SpaceAnchor{i}.png" for i in (1, 2))
 MAP_AREAS = (.767, .185, .197, .768)
 LOOT_COUNT = (.122, .126, .065, .046)
 BAG = Landmark("text", "背包", (.046, .031, .066, .033))
@@ -85,6 +161,11 @@ JUMP_TITLE = Landmark("text", "次元JUMP", (.029, .004, .156, .045), include=Tr
 JUMP_BUTTON = Landmark("text", "跳跃", (.853, .755, .087, .067))
 JUMP_ARROW_BUTTON = Landmark("text", "射箭", (.757, .818, .080, .075))
 TERRACE_DASH_BUTTON = Landmark("text", "冲刺", (.759, .821, .086, .065))
+STUDIO_ESCAPE_TRACKER = Landmark("text", "逃出演播厅", (.034, .138, .121, .044), include=True)
+STUDIO_MUSIC_BUTTON = Landmark("text", "奇异乐章", (.678, .929, .057, .040))
+STUDIO_MUSIC_CLUE = Landmark("text", ("叽米给的第", "拿出第二个密"), (.239, .290, .133, .077), include=True)
+STUDIO_MUSIC_CODE = Landmark("text", "密码是", (.471, .084, .054, .042), include=True)
+STUDIO_SECOND_MUSIC_CODE = Landmark("text", "这回能行吗", (.537, .080, .111, .057), include=True)
 JUMP_HUD = frozenset((JUMP_TITLE, JUMP_BUTTON, JUMP_ARROW_BUTTON))
 JUMP_EXIT_PROMPTS = ("离开二次元", "退出二次元", "返回三次元", "离开", "出去")
 TERRACE_PORTAL_PROMPTS = ("传送",)
@@ -101,28 +182,192 @@ CHEST_REWARD_SIDE = (.015, .302, .225, .506)
 CHEST_REWARD_POPUP = (.335, .085, .33, .53)
 
 
+@dataclass
+class FerryDoorProgress:
+    hall_hits: int = 0
+    open_hits: int = 0
+    open_walks: int = 0
+    aligned_distance: int | None = None
+    used_probe: bool = False
+    passed: bool = False
+    connector: StreetBridgeSteering = field(default_factory=StreetBridgeSteering)
+    promenade: FerryPromenadeSteering = field(default_factory=FerryPromenadeSteering)
+    stair_sample: tuple[tuple[float, float], int] | None = None
+    stair_advance: tuple[tuple[float, float], int] | None = None
+    stair_moves: int = 0
+    stair_stalls: int = 0
+    counter_sample: tuple[float, float] | None = None
+    counter_moves: int = 0
+    counter_advances: int = 0
+
+    def forget_frame(self):
+        self.hall_hits = self.open_hits = 0
+        self.aligned_distance = None
+        self.stair_sample = self.stair_advance = None
+        self.counter_sample = None
+        self.connector.forget_frame()
+        self.promenade.forget_frame()
+
+
+@dataclass
+class TowerOfficeProgress:
+    opening: tuple[int, int, int] | None = None
+    moves: int = 0
+    boarded_at: float | None = None
+    cabin_hits: int = 0
+    inside: bool = False
+    prompt: str | None = None
+    lift_started: float | None = None
+    lift_attempts: int = 0
+    at_office_floor: bool = False
+    exit_attempts: int = 0
+    exit_until: float = 0.0
+    exit_clear_hits: int = 0
+    exited: bool = False
+    landing_frame: tuple[int, int] | None = None
+    landing_move: tuple[int, int] | None = None
+    landing_steps: int = 0
+    landing_stalls: int = 0
+    landing_passed: bool = False
+
+    def forget_frame(self):
+        self.opening = self.prompt = self.landing_frame = None
+        self.cabin_hits = self.exit_clear_hits = 0
+
+
 class WindowsRouteDriver:
     def __init__(self, controller):
         self.controller = controller
         self.frame = None
         self.matches = {}
         self.ocr_by_crop = {}
+        self.gate_rows = {}
+        self.office_waypoint = self.office_last_move = None
+        self.office_moves = self.office_missing = 0
+        self.studio_jump_floor = self.studio_jump_last_walk = None
+        self.studio_jump_walks = 0
+        self.studio_jump_launches = 0
+        self.studio_ring_sample = None
+        self.studio_ring_last_dash = None
+        self.studio_screen_frame = None
+        self.studio_screen_sample = None
+        self.studio_screen_input = None
+        self.studio_screen_seen = False
+        self.studio_screen_blue_landed = False
+        self.studio_screen_portal_sent = False
+        self.studio_screen_portal_contact = None
+        self.studio_screen_retries = 0
+        self.studio_screen_settle_until = 0.0
+        self.studio_corridor_frame = self.studio_corridor_sample = self.studio_corridor_move = None
+        self.studio_corridor_walks = self.studio_corridor_stalls = 0
+        self.studio_corridor_contact = None
+        self.studio_corridor_chest_sent = self.studio_corridor_chest_open = False
+        self.studio_desk_frame = self.studio_desk_sample = self.studio_desk_move = None
+        self.studio_desk_walks = self.studio_desk_stalls = 0
+        self.studio_desk_wall_dashes = 0
+        self.studio_desk_settle_until = 0.0
+        self.studio_pipe_frame = self.studio_pipe_sample = self.studio_pipe_motion = None
+        self.studio_pipe_landing_seen = False
+        self.studio_pipe_moves = 0
+        self.studio_pipe_jumped = False
+        self.studio_pipe_entry_gap = None
+        self.studio_pipe_entry_attempts = 0
+        self.studio_pipe_chest_contact = None
+        self.studio_pipe_chest_sent = False
+        self.studio_pipe_approach_gap = None
+        self.studio_pipe_chest_approaches = 0
+        self.studio_pipe_settle_until = 0.0
+        self.studio_window_sample = self.studio_window_last_walk = None
+        self.studio_window_contact = None
+        self.studio_window_entered = False
+        self.studio_window_walks = 0
+        self.studio_window_frame = self.studio_window_layout_frame = self.studio_window_layout_sample = None
+        self.studio_window_dragged = self.studio_window_saved = False
+        self.studio_window_takeoff = None
+        self.studio_window_jumps = 0
+        self.studio_treasure_frame = self.studio_treasure_sample = self.studio_treasure_movement = None
+        self.studio_treasure_contact = None
+        self.studio_treasure_sent = False
+        self.studio_treasure_moves = 0
+        self.studio_orbit_transfer_angle = None
+        self.studio_orbit_transfer_moves = 0
+        self.studio_orbit_transfer_attempts = 0
+        self.studio_orbit_transfer_until = 0.0
+        self.studio_window_wheel_angle = None
+        self.studio_window_wheel_moves = 0
+        self.studio_window_wheel_seen = False
+        self.studio_window_exit_attempts = 0
+        self.studio_window_exit_until = 0.0
+        self._reset_studio_melody()
+        self.studio_melody_frame = None
         self.movie_pending = None
         self.movie_acted = set()
+        self.movie_phone_header = None
         self.movie_present = None
         self.movie_observation = None
+        self.movie_option_key = None
+        self.story_reward_frame = None
+        self.story_reward_clicked = False
         self.field_report_scrolls = 0
         self.battle_toggled = False
         self.capture_status = "尚未获取画面"
         self.steering = None
         self.steer_action = None
+        self.street_bridge_steering = StreetBridgeSteering()
+        self.street_lane_steering = StreetLaneSteering()
+        self.street_stair_pending = None
+        self.street_stair_steps = 0
         self.action_status = ""
         self._steer_probe = 0
+        self.route_capture_seconds = 0.0
+        self.route_check_seconds = 0.0
+        self.route_last_input_at = None
         self.last_distance_scan_at = None
+        self.pitch_hint = None
+        self.pitch_moves = 0
         self.exit_marker_pending = None
+        self.close_exit_missing = 0
+        self.exit_threshold_sample = None
+        self.exit_threshold_walks = 0
+        self.tower_office = TowerOfficeProgress()
+        self.tower_hall_stairs = TowerHallStairSteering()
+        self.ferry_door = FerryDoorProgress()
+        self.passage_arrow_sample = None
+        self.passage_floor_hint = None
+        self.passage_planter_sample = None
+        self.passage_door_sample = None
+        self.passage_door_lock = None
+        self.passage_door_misses = 0
+        self.passage_stair_sample = None
+        self.passage_uphill_sample = None
+        self.passage_stair_side_sample = None
+        self.passage_last_descent = None
+        self.passage_descent_frame = None
+        self.passage_descent_stalls = 0
+        self.passage_descent_corrections = 0
+        self.passage_stair_carry = 0
+        self.passage_near_moves = 0
+        self.passage_missing_frames = 0
+        self.passage_downstairs_until = 0.0
+        self.passage_downstairs_direction = 0
+        self.passage_downstairs_scans = 0
+        self.passage_bar_sample = None
+        self.passage_bar_walks = 0
         self.exit_map_pending = None
         self.exit_gate_pending = None
         self.gravity_steering = GravityRampSteering()
+        self.gravity_waypoint = None
+        self.gravity_waypoint_moves = 0
+        self.gravity_waypoint_scans = 0
+        self.gravity_waypoint_last_walk = None
+        self.gravity_entrance = None
+        self.gravity_entrance_last_walk = None
+        self.gravity_entrance_last_input = None
+        self.gravity_entrance_missing = 0
+        self.gravity_entrance_recoveries = 0
+        self.gravity_entrance_orbit_side = None
+        self.gravity_entrance_stalls = 0
+        self.gravity_floor_marker = None
         self.search_area_steering = None
         self.search_area_pending = None
         self.terrace_return_steps = 0
@@ -143,6 +388,16 @@ class WindowsRouteDriver:
         self.spoken_to = set()
         self.scrolled_to = set()
         self.interaction_pending = None
+        self.interaction_arrival_sample = None
+        self.interaction_arrived = False
+        self.summit_platform = SummitPlatformSteering()
+        self.transfer_stage = ""
+        self.transfer_pending = None
+        self.studio_console_sample = None
+        self.studio_console_moves = 0
+        self.studio_console_turns = 0
+        self.studio_console_backed_off = False
+        self.studio_console_last_input = None
         self.terrace_walks = 0
         self.terrace_dashes = 0
         self.terrace_dash_wall = None
@@ -246,12 +501,113 @@ class WindowsRouteDriver:
                 return None
             if landmark == TERRACE_RETURN_SCENE:
                 in_course = all(self._match(mark) for mark in (JUMP_TITLE, TERRACE_RETURN_OBJECTIVE, JUMP_BUTTON))
+                at_windows = (not in_course and self._terrace_return_board()
+                              and terrace_window_order(self.frame[0]) is not None)
                 self.matches[landmark] = (self._relative_box(0, 0, 1, 1)
-                                          if in_course or self._terrace_return_board() else None)
+                                          if in_course or at_windows else None)
                 return self.matches[landmark]
             if landmark == FIELD_REPORT_PHONE_SCENE:
                 link = self._match(FIELD_REPORT_LINK)
                 self.matches[landmark] = link if link and self._match(PHONE_CLOSE) else None
+                return self.matches[landmark]
+            if landmark == MARCH_PHONE_SCENE:
+                header = self._match(MARCH_PHONE_HEADER)
+                self.matches[landmark] = header if header and self._match(MARCH_PHONE_MESSAGE) else None
+                return self.matches[landmark]
+            if landmark == STUDIO_PHONE_SCENE:
+                header = self._match(MARCH_PHONE_HEADER)
+                self.matches[landmark] = header if header and self._match(STUDIO_PHONE_MESSAGE) else None
+                return self.matches[landmark]
+            if landmark == COURTYARD_PHONE_SCENE:
+                match = None
+                if phone_reply_row(self.frame[0], Crop.PHONE_MSG):
+                    header = self._match(COURTYARD_PHONE_HEADER)
+                    if header and self._match(COURTYARD_PHONE_MESSAGE):
+                        match = header
+                self.matches[landmark] = match
+                return match
+            if landmark in GROUP_PHONE_THREADS:
+                match = None
+                if any(phone_reply_row(self.frame[0], crop) for crop in PHONE_REPLY_ROWS):
+                    title, message = GROUP_PHONE_THREADS[landmark]
+                    if (title_box := self._match(title)) and self._match(message):
+                        match = title_box
+                self.matches[landmark] = match
+                return match
+            if landmark in DIALOGUE_SPEAKERS:
+                dialog = self._match(HIDE) or self._match(DIALOG_LOG)
+                self.matches[landmark] = self._match(DIALOGUE_SPEAKERS[landmark]) if dialog else None
+                return self.matches[landmark]
+            if landmark == STUDIO_CONTROL_SCENE:
+                field = self._match(FIELD)
+                tracking_console = self.steer_action is not None and self.steer_action.interact_with == STUDIO_CONTROLS
+                if field and not tracking_console:
+                    tracking_console = bool(studio_console_marker(
+                        self.frame[0], lambda point: self._read_marker_distance(point, passage=True)))
+                    if not tracking_console:
+                        tracking_console = self._studio_interaction_row() is not None
+                self.matches[landmark] = field if tracking_console else None
+                return self.matches[landmark]
+            if landmark == STUDIO_HOST_SCENE:
+                field = self._match(FIELD)
+                tracking_host = self.steer_action is not None and self.steer_action.interact_with == STUDIO_HOSTS
+                if field and not tracking_host:
+                    tracking_host = (self._studio_ready_at_console()
+                                     or bool(self._nearby_interaction(STUDIO_HOSTS + STUDIO_SET_PROMPTS, exact=True))
+                                     or bool(self._anonymous_quest_contact()))
+                self.matches[landmark] = field if tracking_host else None
+                return self.matches[landmark]
+            if landmark == FERRY_PHONE_SCENE:
+                header = self._match(FERRY_PHONE_HEADER)
+                self.matches[landmark] = header if header and self._match(FERRY_PHONE_MOTTO) else None
+                return self.matches[landmark]
+            if landmark == STUDIO_JUMP_GATE_SCENE:
+                self.matches[landmark] = (self._match(INTERACT_KEY)
+                                          if self._gate_interaction_row(2) is not None else None)
+                return self.matches[landmark]
+            if landmark == STUDIO_JUMP_SCENE:
+                self.studio_screen_frame = None
+                self.studio_corridor_frame = None
+                self.studio_desk_frame = None
+                self.studio_pipe_frame = studio_inverted_pipe(self.frame[0])
+                if self.studio_pipe_frame is not None and self._read_tracker_row(
+                        STUDIO_ESCAPE_TRACKER, 73, 157, 32, width=136):
+                    self.matches[landmark] = self._relative_box(73 / 1920, 157 / 1080, 136 / 1920, 32 / 1080)
+                    return self.matches[landmark]
+                self.studio_pipe_frame = None
+                self.studio_window_layout_frame = studio_window_layout(self.frame[0])
+                if self.studio_window_layout_frame is not None and self._terrace_return_board():
+                    self.matches[landmark] = self._match(TERRACE_WINDOW_BACK)
+                    return self.matches[landmark]
+                self.studio_window_layout_frame = None
+                self.studio_window_frame = studio_window_landing(self.frame[0])
+                self.studio_treasure_frame = (studio_treasure_orbit(self.frame[0])
+                                              if self.studio_window_frame is None else None)
+                if (self.studio_window_frame is not None or self.studio_treasure_frame is not None) and self._read_tracker_row(
+                        STUDIO_ESCAPE_TRACKER, 73, 157, 32, width=136):
+                    self.matches[landmark] = self._relative_box(73 / 1920, 157 / 1080, 136 / 1920, 32 / 1080)
+                    return self.matches[landmark]
+                self.studio_melody_frame = studio_melody_reading(self.frame[0])
+                if self.studio_melody_frame is not None and (self.studio_music_played or self._match(STUDIO_MUSIC_CLUE)
+                        or (self.studio_melody_frame and (self._match(STUDIO_MUSIC_CODE)
+                            or self._match(STUDIO_SECOND_MUSIC_CODE)))):
+                    self.matches[landmark] = self._relative_box(.39, .332, .21, .366)
+                else:
+                    self.studio_screen_frame = studio_screen_jump(self.frame[0])
+                    if self.studio_screen_frame is None:
+                        self.studio_corridor_frame = studio_exit_corridor(self.frame[0])
+                    if self.studio_screen_frame is None and self.studio_corridor_frame is None:
+                        self.studio_desk_frame = studio_desk_lane(self.frame[0])
+                    if any(sample is not None for sample in (self.studio_screen_frame, self.studio_corridor_frame,
+                            self.studio_desk_frame)) and self._read_tracker_row(
+                            STUDIO_ESCAPE_TRACKER, 73, 157, 32, width=136):
+                        self.matches[landmark] = self._relative_box(73 / 1920, 157 / 1080, 136 / 1920, 32 / 1080)
+                        return self.matches[landmark]
+                    self.matches[landmark] = (self._match(JUMP_TITLE) if all(self._match(mark) for mark in
+                        (STUDIO_ESCAPE_TRACKER, JUMP_BUTTON, TERRACE_DASH_BUTTON)) else None)
+                return self.matches[landmark]
+            if landmark.kind == "map_pin":
+                self.matches[landmark] = self._map_pin(landmark) if self._match(NAVIGATION) else None
                 return self.matches[landmark]
             width, height = self.frame[0].size
             if landmark.crop[2] * width < 2 or landmark.crop[3] * height < 2:
@@ -283,26 +639,107 @@ class WindowsRouteDriver:
                     else:
                         match = auto.find_element(landmark.target, "text", include=landmark.include,
                                                   take_screenshot=False, need_ocr=False)
+            if not match and landmark.kind == "text" and landmark.crop == STORY_TRACKER:
+                # The large gold hologram can confuse text detection in the full tracker crop.
+                studio_rows = {"艺术的共谋": (278, 34, 330), "走近星穹": (316, 30, 300)}
+                if isinstance(landmark.target, str) and (row := studio_rows.get(landmark.target)):
+                    top, height, width = row
+                    if self._read_tracker_row(landmark, 75, top, height, full_row=True, width=width):
+                        match = self._relative_box(75 / 1920, top / 1080, width / 1920, height / 1080)
             self.matches[landmark] = match
         return self.matches[landmark]
 
+    def _map_pin(self, landmark):
+        x, y, width, height = landmark.crop
+        with self._crop(landmark.crop):
+            if landmark.target == "anchor":
+                for icon in SPACE_ANCHOR_ICONS:
+                    if match := auto.find_element(icon, "image", .84, take_screenshot=False):
+                        return match
+                return None
+            patch = auto.screenshot.resize((round(1920 * width), round(1080 * height)))
+            pin = map_quest_pin(patch)
+        if pin is None:
+            return None
+        return self._relative_box(x + (pin[0] - 7) / 1920, y + (pin[1] - 7) / 1080, 14 / 1920, 14 / 1080)
+
     def _forget_approach_frame(self):
+        self.pitch_hint = None
+        self.office_waypoint = self.office_last_move = None
         self.interaction_pending = self.exit_marker_pending = self.exit_gate_pending = None
+        self.interaction_arrival_sample = None
+        self.studio_console_sample = None
+        self.studio_jump_floor = self.studio_ring_sample = self.studio_screen_sample = None
+        self.studio_corridor_sample = self.studio_corridor_contact = None
+        self.studio_desk_sample = None
+        self.studio_pipe_sample = None
+        self.studio_music_ready = self.studio_music_clue_seen = False
+        self.studio_screen_portal_contact = None
+        self.studio_window_sample = self.studio_window_contact = None
+        self.studio_window_layout_sample = None
+        self.studio_treasure_sample = self.studio_treasure_contact = None
+        self.studio_music_notes = None
+        self.summit_platform.forget_frame()
+        self.transfer_pending = None
+        self.close_exit_missing = 0
+        self.ferry_door.forget_frame()
+        self.exit_threshold_sample = None
+        self.tower_office.forget_frame()
+        self.tower_hall_stairs.forget_frame()
         self.exit_map_pending = self.search_area_pending = None
+        self.passage_arrow_sample = None
+        self.passage_floor_hint = None
+        self.passage_planter_sample = None
+        self.passage_door_sample = None
+        self.passage_door_lock = None
+        self.passage_door_misses = 0
+        self.passage_stair_sample = None
+        self.passage_uphill_sample = None
+        self.passage_stair_side_sample = None
+        self.passage_last_descent = None
+        self.passage_descent_frame = None
+        self.passage_descent_stalls = 0
+        self.passage_descent_corrections = 0
+        self.passage_stair_carry = 0
+        self.passage_missing_frames = 0
+        self.passage_downstairs_until = 0.0
+        self.passage_downstairs_direction = 0
+        self.passage_downstairs_scans = 0
+        self.passage_bar_sample = None
+        self.route_last_input_at = None
         self.last_distance_scan_at = None
         self.gravity_steering.forget_frame()
+        self.gravity_waypoint = None
+        self.gravity_waypoint_last_walk = None
+        self.gravity_entrance = self.gravity_entrance_last_walk = None
+        self.gravity_entrance_last_input = None
+        self.gravity_entrance_missing = 0
+        self.gravity_entrance_recoveries = 0
+        self.gravity_entrance_orbit_side = None
+        self.gravity_entrance_stalls = 0
+        self.gravity_floor_marker = None
+        self.street_bridge_steering.forget_frame()
+        self.street_lane_steering.forget_frame()
+        self.street_stair_pending = None
         if self.steering is not None:
             self.steering.last_move = self.steering.walk_best = None
+            self.steering.edge_flip_pending = 0
 
     def _capture_route_frame(self):
         self.frame = None
+        self.studio_window_frame = self.studio_window_layout_frame = self.studio_melody_frame = None
+        self.studio_treasure_frame = None
         self.matches.clear()
         self.ocr_by_crop.clear()
+        self.gate_rows.clear()
         if not self._has_focus():
             self.capture_status = "游戏窗口不在前台"
             self.movie_pending = None
+            self.story_reward_frame = None
             self._forget_approach_frame()
             return False
+        self.route_check_seconds = 0.0
+        started = time.monotonic()
         try:
             with screenshot_retry_timeout(1):
                 self.frame = auto.take_screenshot()
@@ -310,9 +747,11 @@ class WindowsRouteDriver:
             self.capture_status = "暂时无法读取游戏画面"
             log.debug(f"暂时无法读取跑图画面，等待重试：{error}")
             self.movie_pending = None
+            self.story_reward_frame = None
             self._forget_approach_frame()
             return False
         self.capture_status = f"已获取 {self.frame[0].width}x{self.frame[0].height} 游戏画面"
+        self.route_capture_seconds = time.monotonic() - started
         return True
 
     def observe(self, landmarks):
@@ -323,10 +762,77 @@ class WindowsRouteDriver:
     def match_current_frame(self, landmarks):
         return {landmark for landmark in landmarks if self._match(landmark)}
 
+    def _read_tracker_text(self, left, top, height, width):
+        crop = (left / 1920, top / 1080, width / 1920, height / 1080)
+        previous = auto.ocr_result
+        try:
+            with self._crop(crop):
+                auto.perform_ocr(recognition_only=True)
+                if len(auto.ocr_result) != 1:
+                    return None
+                _, (text, score) = auto.ocr_result[0]
+                return text.strip() if score >= .92 else None
+        finally:
+            auto.ocr_result = previous
+
+    def _read_tracker_row(self, landmark, left, top, height, *, full_row=False, excluded=(), width=None):
+        # 这三个 HUD 行在 PC 16:9 上是固定的。长度只用于裁图，读不全就由完整 OCR 复核。
+        targets = (landmark.target,) if isinstance(landmark.target, str) else landmark.target
+        if width is None:
+            width = 410 if full_row else min(405, max(map(len, targets)) * 25 + 24)
+        text = self._read_tracker_text(left, top, height, width)
+        return bool(text and not any(other in text for other in excluded) and any(
+            text == target or (full_row and landmark.include and target in text) for target in targets))
+
+    def _fast_tracking_checkpoint(self, groups):
+        if self.steer_action is None or len(groups) < 2:
+            return frozenset()
+        (current, guards), (destination, _) = groups[:2]
+        if guards or any(when != {STUDIO_PHONE_SCENE} or unless for when, unless in groups[2:]):
+            return frozenset()
+        hud = lambda group: {mark for mark in group if mark.kind == "text" and mark.crop == STORY_TRACKER}
+        current_hud, next_hud = hud(current), hud(destination)
+        shared = current_hud & next_hud
+        if len(current_hud) != 2 or not next_hud or not self._match(FIELD):
+            return frozenset()
+        if len(next_hud) == 2 and len(shared) == 1:
+            title, = shared
+            goal, = current_hud - shared
+            other, = next_hud - shared
+            first, second = ((mark.target,) if isinstance(mark.target, str) else mark.target for mark in (goal, other))
+            if any(a in b or b in a for a in first for b in second):
+                return frozenset()
+            if not (self._read_tracker_row(title, 75, 278, 34, full_row=title.include)
+                    and self._read_tracker_row(goal, 75, 316, 31, full_row=True, excluded=second)):
+                return frozenset()
+        else:
+            rows = (self._read_tracker_text(75, 278, 34, 410), self._read_tracker_text(75, 316, 31, 410))
+            if not all(rows):
+                return frozenset()
+
+            def matches(landmark, row):
+                targets = (landmark.target,) if isinstance(landmark.target, str) else landmark.target
+                return any(row == text or (landmark.include and text in row) for text in targets)
+
+            first, second = current_hud
+            if not any(matches(first, a) and matches(second, b) for a, b in (rows, rows[::-1])):
+                return frozenset()
+            if all(any(matches(mark, row) for row in rows) for mark in next_hud):
+                return frozenset()
+        for mark in current - current_hud:
+            if mark.kind == "text" and mark.crop == STORY_TRACKER_AREA and isinstance(mark.target, str):
+                if self._read_tracker_row(mark, 55, 13, 27):
+                    continue
+            if not self._match(mark):
+                return frozenset()
+        # 此捷径只能确认仍在同一个目标，目标变化后总是走完整检查点识别。
+        return current
+
     def observe_checkpoints(self, groups, always, *, lookahead=()):
         """在同一帧核对当前检查点。只有未命中时才查后续检查点。"""
         if not self._capture_route_frame():
             return set()
+        started = time.monotonic()
 
         def area(landmark):
             return landmark.kind, landmark.crop
@@ -338,6 +844,16 @@ class WindowsRouteDriver:
             return (-counts[area(landmark)], width * height, y, x, repr(landmark.target))
 
         visible = self.match_current_frame(always)
+        if (frozenset((STUDIO_JUMP_SCENE,)), frozenset()) in groups and self._match(STUDIO_JUMP_SCENE) and (
+                self.studio_window_frame is not None or self.studio_window_layout_frame is not None
+                or self.studio_treasure_frame is not None or self.studio_screen_frame is not None
+                or self.studio_corridor_frame is not None or self.studio_desk_frame is not None
+                or self.studio_pipe_frame is not None):
+            self.route_check_seconds = time.monotonic() - started
+            return visible | {STUDIO_JUMP_SCENE}
+        if current := self._fast_tracking_checkpoint(groups):
+            self.route_check_seconds = time.monotonic() - started
+            return visible | current
         for batch in (groups, lookahead):
             for when, unless in batch:
                 if all(self._match(mark) for mark in sorted(when, key=priority)):
@@ -345,6 +861,7 @@ class WindowsRouteDriver:
                     visible.update(mark for mark in unless if self._match(mark))
             if any(when <= visible and not unless.intersection(visible) for when, unless in batch):
                 break
+        self.route_check_seconds = time.monotonic() - started
         return visible
 
     def diagnostic(self):
@@ -377,7 +894,11 @@ class WindowsRouteDriver:
         if action.kind == "back":
             return auto.press_key("esc", action.seconds) is not False
         if action.kind == "jump":
+            if action.key == "studio-escape":
+                return self._studio_escape_jump()
             return self._terrace_leave() if action.key == "terrace-return" else self._terrace_jump()
+        if action.kind == "approach" and (receipt := self.dismiss_story_reward()) is not None:
+            return receipt
         if not (self._match(FIELD) or self._match(TRACKED)) or not self._has_focus():
             self.action_status = "未确认大世界操作界面"
             return False
@@ -385,11 +906,33 @@ class WindowsRouteDriver:
             if self.steer_action is not action:
                 self.steering = QuestSteering()
                 self.steer_action = action
+                self.pitch_moves = 0
                 self.spoken_to.clear()
                 self.scrolled_to.clear()
+                self.interaction_arrived = False
+                self.street_bridge_steering = StreetBridgeSteering()
+                self.street_lane_steering = StreetLaneSteering()
+                self.street_stair_steps = 0
                 self._forget_approach_frame()
+                self.exit_threshold_walks = 0
+                self.tower_office = TowerOfficeProgress()
+                self.office_last_move = None
+                self.office_moves = self.office_missing = 0
+                self.tower_hall_stairs = TowerHallStairSteering()
+                self.summit_platform = SummitPlatformSteering()
+                self.transfer_stage = ""
+                self.studio_console_moves = 0
+                self.studio_console_turns = 0
+                self.studio_console_backed_off = False
+                self.studio_console_last_input = None
+                self.ferry_door = FerryDoorProgress()
                 self.gravity_steering = GravityRampSteering()
+                self.gravity_waypoint_moves = 0
+                self.gravity_waypoint_scans = 0
+                self.gravity_entrance_stalls = 0
                 self.search_area_steering = None
+                self.passage_near_moves = 0
+                self.passage_bar_walks = 0
             return self._approach(action)
         self.steering = None
         self.steer_action = None
@@ -405,17 +948,23 @@ class WindowsRouteDriver:
             key = cfg.get_game_hotkey("hotkey_inventory", "b")
         return auto.press_key(key, action.seconds) is not False
 
-    def _read_marker_distance(self, point):
+    def _read_marker_distance(self, point, *, passage=False):
         x, y = point
-        crop = ((x - 33) / 1920, (y + 19) / 1080, 66 / 1920, 38 / 1080)
+        half_width, height = (25, 26) if passage else (33, 38)
+        crop = ((x - half_width) / 1920, (y + 19) / 1080, 2 * half_width / 1920, height / 1080)
+        cutoff = .78 if passage else .68
         previous = auto.ocr_result
         try:
             with self._crop(crop):
-                original = auto.screenshot
-                auto.screenshot = original.resize((original.width * 2, original.height * 2))
-                auto.perform_ocr()
+                if passage:
+                    # 箭头已经定位整行小字，直接识别，避免检测器漏掉孤立的米数。
+                    auto.perform_ocr(recognition_only=True)
+                else:
+                    original = auto.screenshot
+                    auto.screenshot = original.resize((original.width * 2, original.height * 2))
+                    auto.perform_ocr()
                 values = {meters for _, (text, confidence) in auto.ocr_result
-                          if confidence >= .68 and (meters := distance_label(text)) is not None}
+                          if confidence >= cutoff and (meters := distance_label(text)) is not None}
         finally:
             auto.ocr_result = previous
         return values.pop() if len(values) == 1 else None
@@ -441,25 +990,66 @@ class WindowsRouteDriver:
     def _nearby_interaction(self, names, *, exact=False):
         if not names or not (key_box := self._match(INTERACT_KEY)):
             return None
-        crop = (.565, .44, .235, .265)
         for name in names:
-            label = self._match(Landmark("text", name, crop, include=not exact))
+            label = self._match(Landmark("text", name, PROMPT_CROP, include=not exact))
             if label and interaction_row(key_box, label) == 0:
                 return name
         return None
 
-    def _adjacent_interaction(self, names):
+    def _adjacent_interaction(self, names, *, exact=False):
         if not names or not (key_box := self._match(INTERACT_KEY)):
             return None
         for name in names:
-            label = self._match(Landmark("text", name, PROMPT_CROP))
+            label = self._match(Landmark("text", name, PROMPT_CROP, include=not exact))
             if label and (direction := interaction_row(key_box, label)) in (-1, 1):
                 return name, direction
         return None
 
-    def _gate_interaction_row(self, level):
+    def _studio_interaction_row(self):
+        key_box = self._match(STUDIO_KEY)
+        if key_box is None:
+            return None
+        # 多行菜单的选中项会上移。只接受完整的剧场选项，并核对它与键帽的相对位置。
+        name = STUDIO_CONTROLS[0]
+        if label := self._match(Landmark("text", name, STUDIO_PROMPT_CROP)):
+            return interaction_row(key_box, label)
+        return None
+
+    def _studio_ready_at_console(self):
+        if not self._match(STUDIO_KEY):
+            return False
+        # The console lists the three inactive sets. Confirm the full list before leaving it.
+        return (all(self._match(Landmark("text", name, STUDIO_PROMPT_CROP, include=True)) for name in OTHER_STUDIOS)
+                and not self._match(Landmark("text", "走近星穹", STUDIO_PROMPT_CROP, include=True)))
+
+    def _anonymous_quest_contact(self, *, distance_below_prompt=False):
         key_box = self._match(INTERACT_KEY)
         if key_box is None:
+            return None
+        image, bounds, scale = self.frame
+        key_center = tuple(((a + b) / 2 - start) * scale for a, b, start in zip(*key_box, bounds))
+        if not anonymous_dialogue_prompt(image, key_center):
+            return None
+        if distance_below_prompt:
+            # The dialogue row covers the marker. Its distance remains visible below the label.
+            x = key_center[0] * 1920 / image.width
+            y = key_center[1] * 1080 / image.height
+            distance = self._read_marker_distance((x + 162, y + 8), passage=True)
+            return "？？？" if distance is not None and 0 <= distance <= 2 else None
+        marker, distance = quest_reading(image, self._read_marker_distance, primary=True,
+                                         read_compact_distance=lambda point: self._read_marker_distance(point, passage=True))
+        if marker is not None and distance is not None and 0 <= distance <= 3:
+            x, y = marker
+            if abs(x - 960) <= 165 and 115 <= y <= 485:
+                return "？？？"
+        return None
+
+    def _gate_interaction_row(self, level):
+        if level in self.gate_rows:
+            return self.gate_rows[level]
+        key_box = self._match(INTERACT_KEY)
+        if key_box is None:
+            self.gate_rows[level] = None
             return None
         previous = auto.ocr_result
         try:
@@ -467,19 +1057,1480 @@ class WindowsRouteDriver:
                 auto.perform_ocr()
                 labels = [(auto.calculate_text_position(box, False), reading)
                           for box, reading in auto.ocr_result]
-                return jump_gate_prompt_row(key_box, labels, level)
+                self.gate_rows[level] = jump_gate_prompt_row(key_box, labels, level)
+                return self.gate_rows[level]
         finally:
             auto.ocr_result = previous
 
+    def _reset_studio_melody(self):
+        self.studio_music_moved = False
+        self.studio_music_ready = False
+        self.studio_music_played = False
+        self.studio_music_clue_seen = False
+        self.studio_music_clue_advanced = False
+        self.studio_music_notes = None
+        self.studio_music_entered = False
+
+    def _studio_escape_jump(self):
+        if not self._match(STUDIO_JUMP_SCENE):
+            self.studio_music_ready = False
+            self.studio_screen_sample = None
+            self.studio_screen_portal_contact = None
+            self.studio_corridor_sample = self.studio_corridor_contact = None
+            self.studio_desk_sample = None
+            self.studio_pipe_sample = None
+            self.studio_pipe_chest_contact = None
+            self.studio_window_sample = self.studio_window_contact = None
+            self.studio_window_layout_sample = None
+            return False
+        if self.studio_pipe_frame is not None:
+            return self._studio_cross_inverted_pipe(self.studio_pipe_frame)
+        self.studio_pipe_sample = None
+        self.studio_pipe_chest_contact = None
+        if self.studio_pipe_landing_seen:
+            self.action_status = "等待重新确认蓝管右侧落点"
+            return False
+        if self.studio_window_layout_frame is not None:
+            return self._studio_swap_windows(self.studio_window_layout_frame)
+        self.studio_window_layout_sample = None
+        if self.studio_window_frame is not None:
+            if self.studio_window_frame.aligned:
+                return self._studio_launch_from_window(self.studio_window_frame)
+            if not self.studio_window_saved:
+                return self._studio_approach_window(self.studio_window_frame)
+        self.studio_window_sample = self.studio_window_contact = None
+        if self.studio_treasure_frame is not None:
+            return self._studio_open_orbit_chest(self.studio_treasure_frame)
+        self.studio_treasure_sample = self.studio_treasure_contact = None
+        self.studio_ring_sample = None if self.studio_orbit_transfer_attempts else self.studio_ring_sample
+        if self.studio_melody_frame is not None:
+            return self._studio_play_melody()
+        self.studio_music_notes = None
+        if self.studio_screen_frame is not None:
+            return self._studio_cross_screen(self.studio_screen_frame)
+        self.studio_screen_sample = self.studio_screen_portal_contact = None
+        if self.studio_desk_frame is not None:
+            return self._studio_cross_desk(self.studio_desk_frame)
+        self.studio_desk_sample = None
+        if self._match(STUDIO_MUSIC_BUTTON):
+            ready, self.studio_music_ready = self.studio_music_ready, True
+            if not ready or self.studio_music_played or not self._terrace_input_ready():
+                return False
+            if not self._terrace_hold_direction("r", .13):
+                return False
+            self.studio_music_played = True
+            self.action_status = "已按奇异乐章键，等待机关变化"
+            log.info(self.action_status)
+            return True
+        self.studio_music_ready = False
+        if self.studio_corridor_frame is not None:
+            return self._studio_cross_exit_corridor(self.studio_corridor_frame)
+        self.studio_corridor_sample = self.studio_corridor_contact = None
+        if self.studio_screen_seen:
+            self.action_status = "等待确认电视墙落点或下一处乐章"
+            return False
+        rings = studio_gravity_rings(self.frame[0])
+        floor = studio_jump_floor(self.frame[0])
+        previous, self.studio_jump_floor = self.studio_jump_floor, floor
+        if floor is None:
+            return self._studio_cross_rings(rings)
+        self.studio_ring_sample = None
+        if previous is None or not floor.agrees_with(previous):
+            self.action_status = "等待确认横版角色脚下的平台"
+            return False
+        remaining = floor.right - floor.player
+        if remaining <= 100:
+            targets = [ring for ring in rings if 45 <= ring.x - floor.player <= 210
+                       and 185 <= floor.height - ring.y <= 350]
+            if len(targets) != 1 or self.studio_jump_launches >= 2:
+                self.action_status = "已停在横版平台边缘，等待确认前方引力环"
+                return False
+            ring = targets[0]
+            hold = min(.43, max(.27, (ring.x - floor.player) / 330))
+            self.studio_jump_launches += 1
+            self.studio_jump_floor = None
+            if not self._studio_leap("d", hold, count=2):
+                self.action_status = "引力环跳跃输入中断，等待确认角色位置"
+                return False
+            self.action_status = f"已向右起跳，等待确认引力环落点（{ring.x}，{ring.y}）"
+            log.info(self.action_status)
+            return True
+        if (self.studio_jump_walks >= 12 or (self.studio_jump_last_walk is not None
+                and floor.agrees_with(self.studio_jump_last_walk))):
+            self.action_status = "横版平台走位未确认位移，已停步"
+            return False
+        duration = min(.66, max(.16, (remaining - 66) / 335))
+        if not self._terrace_hold_direction("d", duration):
+            return False
+        self.studio_jump_floor = None
+        self.studio_jump_last_walk = floor
+        self.studio_jump_walks += 1
+        self.action_status = f"演播厅横版平台向右走位 {duration:.2f} 秒，距右沿 {remaining}"
+        log.info(self.action_status)
+        return True
+
+    def _studio_cross_exit_corridor(self, corridor):
+        previous, self.studio_corridor_sample = self.studio_corridor_sample, corridor
+        floor = corridor.floor
+        if previous is None or not floor.agrees_with(previous.floor):
+            self.studio_corridor_contact = None
+            self.action_status = "等待确认蓝门后的走廊落脚点"
+            return False
+        if self.studio_corridor_chest_sent and not self.studio_corridor_chest_open:
+            self.studio_corridor_chest_open = (corridor.chest is None and previous.chest is None) or self._studio_corridor_reward()
+            if not self.studio_corridor_chest_open:
+                self.action_status = "等待蓝色走廊的战利品回执"
+                return False
+            log.info("已确认蓝色走廊的普通战利品开启")
+
+        chest = corridor.chest if not self.studio_corridor_chest_open else None
+        offset = chest - floor.player if chest is not None else None
+        if offset is not None and abs(offset) <= 73:
+            contact = self._nearby_interaction(TERRACE_RETURN_TREASURE_PROMPT, exact=True)
+            old, self.studio_corridor_contact = self.studio_corridor_contact, contact
+            if contact:
+                if old != contact:
+                    return False
+                self.studio_corridor_chest_sent = self._terrace_hold_direction(cfg.get_game_hotkey("hotkey_interact", "f"), .12)
+                if self.studio_corridor_chest_sent:
+                    self.action_status = "已交互蓝色走廊的普通战利品"
+                    log.info(self.action_status)
+                return self.studio_corridor_chest_sent
+            if abs(offset) <= 22:
+                self.action_status = "等待蓝色走廊的战利品交互提示"
+                return False
+        else:
+            self.studio_corridor_contact = None
+
+        direction = "a" if offset is not None and offset < -22 else "d"
+        clearance = (floor.player - floor.left) if direction == "a" else (floor.right - floor.player)
+        advance = clearance - 35
+        if offset is not None:
+            advance = min(advance, abs(offset) - 14)
+        if advance < 22 or self.studio_corridor_walks >= 18:
+            self.action_status = "已停在蓝色走廊边缘，等待确认机关或前方落点"
+            return False
+        if self.studio_corridor_move is not None and floor.agrees_with(self.studio_corridor_move):
+            self.studio_corridor_stalls += 1
+            if self.studio_corridor_stalls >= 2:
+                self.action_status = "蓝色走廊走位未确认位移"
+                return False
+        else:
+            self.studio_corridor_stalls = 0
+        duration = min(.86, max(.12, advance / 200))
+        if not self._terrace_hold_direction(direction, duration):
+            return False
+        self.studio_corridor_walks += 1
+        self.studio_corridor_move, self.studio_corridor_sample = floor, None
+        self.action_status = f"沿蓝色走廊向{'左' if direction == 'a' else '右'}走位 {duration:.2f} 秒"
+        log.info(f"{self.action_status}，识别 {self.route_check_seconds:.2f} 秒")
+        return True
+
+    def _studio_corridor_reward(self):
+        labels = self._labels(CHEST_REWARD_SIDE, minimum=.69)
+        return any("获取奖励" in label for label in labels) and any("乐园纪念币" in label for label in labels)
+
+    def _studio_cross_inverted_pipe(self, pipe):
+        previous, self.studio_pipe_sample = self.studio_pipe_sample, pipe
+        if (time.monotonic() < self.studio_pipe_settle_until
+                or previous is None or not pipe.agrees_with(previous)):
+            self.action_status = "等待确认倒挂蓝管及人物脚下的位置"
+            return False
+        if pipe.mouth is not None:
+            self.studio_pipe_landing_seen = True
+            if not pipe.raised_landing:
+                self.studio_pipe_chest_contact = None
+                return self._studio_approach_pipe_landing(pipe)
+            if not self.studio_pipe_chest_sent:
+                contact = self._nearby_interaction(TERRACE_RETURN_TREASURE_PROMPT, exact=True)
+                if contact:
+                    return self._studio_clear_pipe_chest(contact)
+                self.studio_pipe_chest_contact = None
+            if pipe.chest:
+                self.action_status = ("等待出口旁的战利品消失" if self.studio_pipe_chest_sent
+                                      else "已到蓝管上沿，等待普通战利品交互提示")
+                return False
+            # The opening faces the right-hand landing. Once there, walk left through
+            # it; the rim occludes the boots before the transition starts.
+            gap = pipe.player - pipe.mouth
+            prior_gap = self.studio_pipe_entry_gap
+            if self.studio_pipe_entry_attempts >= 2 or (prior_gap is not None and prior_gap - gap < 5):
+                self.action_status = "已向左通过管口，等待转场或地标位移"
+                return False
+            duration = .52 if prior_gap is None else .30
+            if not self._terrace_hold_direction("a", duration):
+                return False
+            self.studio_pipe_entry_gap = gap
+            self.studio_pipe_entry_attempts += 1
+            self.studio_pipe_sample = None
+            self.studio_pipe_settle_until = time.monotonic() + .45
+            self.action_status = f"从蓝管右侧向左进入（管口 {pipe.mouth}）"
+            log.info(f"{self.action_status}，识别 {self.route_check_seconds:.2f} 秒")
+            return True
+        if self.studio_pipe_entry_gap is not None:
+            self.action_status = "管口遮住角色，等待下一任务出现"
+            return False
+        offset = pipe.offset
+        jump = pipe.on_elbow and 13 <= offset <= 46 and not self.studio_pipe_jumped
+        if self.studio_pipe_moves >= 4 or (not jump and self.studio_pipe_motion is not None
+                and abs(offset - self.studio_pipe_motion) < 6):
+            self.action_status = "倒挂蓝管走位后未确认进展"
+            return False
+        if abs(offset) <= 12:
+            self.action_status = "已对准倒挂蓝管，等待出口回执"
+            return False
+        if jump:
+            sent = self._studio_leap("d", .40)
+            self.studio_pipe_settle_until = time.monotonic() + .45
+            self.studio_pipe_jumped = True
+        else:
+            duration = min(.39, abs(offset) / 195)
+            sent = self._terrace_hold_direction("d" if offset > 0 else "a", max(.12, duration))
+        if not sent:
+            return False
+        self.studio_pipe_moves += 1
+        self.studio_pipe_sample = None
+        self.studio_pipe_motion = offset
+        movement = "短跳越过" if jump else "沿"
+        self.action_status = f"{movement}倒挂蓝管对准出口（横向差 {offset}）"
+        log.info(f"{self.action_status}，识别 {self.route_check_seconds:.2f} 秒")
+        return True
+
+    def _studio_clear_pipe_chest(self, contact):
+        previous, self.studio_pipe_chest_contact = self.studio_pipe_chest_contact, contact
+        if contact != previous:
+            return False
+        self.studio_pipe_chest_sent = self._terrace_hold_direction(cfg.get_game_hotkey("hotkey_interact", "f"), .12)
+        if self.studio_pipe_chest_sent:
+            self.studio_pipe_sample = None
+            self.studio_pipe_settle_until = time.monotonic() + .45
+            self.action_status = "已交互出口旁的普通战利品，等待箱体消失"
+            log.info(self.action_status)
+        return self.studio_pipe_chest_sent
+
+    def _studio_approach_pipe_landing(self, pipe):
+        gap = pipe.player - pipe.mouth
+        prior_gap = self.studio_pipe_approach_gap
+        if (self.studio_pipe_entry_gap is not None or self.studio_pipe_chest_approaches >= 5
+                or gap >= 57 or (prior_gap is not None and gap - prior_gap < 4)):
+            self.action_status = "等待确认蓝管右侧的上沿落点"
+            return False
+        if not self._terrace_hold_direction("d", .13 if gap <= 40 else .09):
+            return False
+        self.studio_pipe_approach_gap = gap
+        self.studio_pipe_chest_approaches += 1
+        self.studio_pipe_sample = None
+        self.studio_pipe_settle_until = time.monotonic() + .25
+        self.action_status = f"向右短步越过蓝管下沿（横向差 {gap}）"
+        log.info(self.action_status)
+        return True
+
+    def _studio_cross_desk(self, desk):
+        previous, self.studio_desk_sample = self.studio_desk_sample, desk
+        if time.monotonic() < self.studio_desk_settle_until or previous is None or not desk.stayed_at(previous):
+            self.action_status = "等待确认桌面落脚点"
+            return False
+        if desk.inverted and self.studio_desk_move is not None and not self.studio_desk_move.inverted:
+            self.studio_desk_walks = self.studio_desk_stalls = 0
+            self.studio_desk_move = None
+        floor = desk.floor
+        direction, label = ("a", "左") if desk.inverted else ("d", "右")
+        clearance = floor.right - floor.player
+        wall = desk.dash_wall
+        wall_gap = None if wall is None else wall - floor.player
+        if wall_gap is not None:
+            if previous.dash_wall is None or abs(previous.dash_wall - wall) > 13:
+                self.action_status = "等待确认引力墙的位置"
+                return False
+            target = desk.spirit_x if desk.spirit_x is not None else desk.ascent_x
+            previous_target = previous.spirit_x if desk.spirit_x is not None else previous.ascent_x
+            if target is not None:
+                if previous_target is None or abs(previous_target - target) > 12:
+                    self.action_status = "等待确认引力墙的冲刺目标"
+                    return False
+                offset = target - floor.player
+                tolerance = 15 if desk.spirit_x is not None else 29
+                if abs(offset) > tolerance:
+                    if self.studio_desk_walks >= 22:
+                        return False
+                    duration = min(.66, max(.065, (abs(offset) - 6) / 315))
+                    if not self._terrace_hold_direction("a" if offset < 0 else "d", duration):
+                        return False
+                    self.studio_desk_walks += 1
+                    self.studio_desk_move, self.studio_desk_sample = desk, None
+                    self.action_status = f"对准引力墙冲刺目标，横移 {duration:.2f} 秒"
+                else:
+                    if self.studio_desk_wall_dashes >= 2:
+                        self.action_status = "等待确认向上冲刺的落点"
+                        return False
+                    self.studio_desk_wall_dashes += 1
+                    sent = self._studio_action_input((), 1.48, count=2, dash_after=.38,
+                                                     dash_aim=(0, -640), dash_hold=.56)
+                    self.studio_desk_settle_until = time.monotonic() + .38
+                    self.studio_desk_move, self.studio_desk_sample = desk, None
+                    self.action_status = ("已二段跳并向上蓄力冲刺，等待翻转落脚" if sent
+                                          else "向上冲刺中断，等待重新确认落点")
+                    log.info(self.action_status)
+                    return sent
+                log.info(self.action_status)
+                return True
+            if -12 <= wall_gap <= 78:
+                self.action_status = "等待识别引力墙旁的起跳位置"
+                return False
+            clearance = min(clearance, wall_gap + 27)
+        if self.studio_desk_move is not None and desk.stayed_at(self.studio_desk_move):
+            self.studio_desk_stalls += 1
+        else:
+            self.studio_desk_stalls = 0
+        if self.studio_desk_walks >= 22 or self.studio_desk_stalls >= 3:
+            self.action_status = "桌面走位未确认进展，已停步复核"
+            return False
+        jump = (wall is None and clearance <= 81 and desk.next_left is not None and previous.next_left is not None
+                and abs(desk.next_left - previous.next_left) <= 12 and 3 <= desk.next_left - floor.right <= 143)
+        if self.studio_desk_stalls == 1 and clearance > 145 and wall is None:
+            jump = True
+        if jump:
+            sent = self._studio_leap(direction, .65, count=2)
+            self.studio_desk_settle_until = time.monotonic() + .45
+            self.action_status = f"沿办公桌向{label}跳跃，等待落脚点"
+        elif clearance > 69:
+            duration = min(.83, max(.12, (clearance - 52) / 205))
+            sent = self._terrace_hold_direction(direction, duration)
+            self.action_status = f"沿办公桌向{label}走位 {duration:.2f} 秒"
+        else:
+            self.action_status = f"已靠近桌沿，等待识别{label}侧落点"
+            return False
+        self.studio_desk_walks += 1
+        self.studio_desk_move, self.studio_desk_sample = desk, None
+        if sent:
+            log.info(f"{self.action_status}，识别 {self.route_check_seconds:.2f} 秒")
+        return sent
+
+    def _studio_approach_window(self, landing):
+        previous, self.studio_window_sample = self.studio_window_sample, landing
+        if self.studio_window_entered:
+            self.action_status = "已操作演播厅视窗机关，等待界面变化"
+            return False
+        if previous is None or not landing.agrees_with(previous):
+            self.studio_window_contact = None
+            self.action_status = "等待确认蓝色平台上的角色和视窗机关"
+            return False
+        offset = landing.offset
+        if abs(offset) <= 55:
+            contact = self._nearby_interaction(TERRACE_RETURN_CONSOLE_PROMPT, exact=True)
+            old_contact, self.studio_window_contact = self.studio_window_contact, contact
+            if contact:
+                if old_contact != contact or not self._terrace_input_ready():
+                    return False
+                self.studio_window_entered = True
+                sent = self._terrace_hold_direction(cfg.get_game_hotkey("hotkey_interact", "f"), .12)
+                self.action_status = f"已识别「{contact}」，等待视窗操作界面"
+                log.info(self.action_status)
+                return sent
+        else:
+            self.studio_window_contact = None
+        if abs(offset) <= 10:
+            self.action_status = "正在复核视窗机关的交互提示"
+            return False
+        if self.studio_window_walks >= 9 or (self.studio_window_last_walk is not None
+                and abs(self.studio_window_last_walk.offset - offset) < 8):
+            self.action_status = "蓝色平台走位未确认位移，已停步"
+            return False
+        seconds = min(.80, max(.13, (abs(offset) - 11) / 210))
+        if not self._terrace_hold_direction("d" if offset > 0 else "a", seconds):
+            return False
+        self.studio_window_last_walk = landing
+        self.studio_window_sample = None
+        self.studio_window_walks += 1
+        self.action_status = f"沿蓝色平台靠近视窗机关 {seconds:.2f} 秒（横向差 {offset}）"
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，检查点 {self.route_check_seconds:.2f} 秒")
+        return True
+
+    def _studio_swap_windows(self, layout):
+        previous, self.studio_window_layout_sample = self.studio_window_layout_sample, layout
+        if layout != previous or not self._terrace_input_ready():
+            return False
+        if layout == ("full", "left") and not self.studio_window_dragged:
+            def point(center):
+                return ((center[0] + random.randint(-4, 4)) / 960, (center[1] + random.randint(-4, 4)) / 540)
+
+            self.studio_window_dragged = True
+            if auto.drag_mouse(point(STUDIO_WINDOW_BOTTOM), point(STUDIO_WINDOW_CENTER), duration=.65,
+                               end_pause=.18, take_screenshot=False):
+                self.action_status = "已交换中下和中间视窗，等待确认引力轮位置"
+                log.info(self.action_status)
+                return True
+        if layout == ("left", "full") and not self.studio_window_saved:
+            self.studio_window_saved = True
+            if self._click(self._relative_box(.907, .815, .025, .043)):
+                self.action_status = "已确认演播厅引力轮排布，点击返回保存"
+                log.info(self.action_status)
+                return True
+        self.action_status = "等待确认演播厅视窗排布或保存回执"
+        return False
+
+    def _studio_launch_from_window(self, landing):
+        previous, self.studio_window_sample = self.studio_window_sample, landing
+        if previous is None or not landing.agrees_with(previous):
+            return False
+        floor = landing.floor
+        remaining = floor.right - floor.player
+        if remaining > 43:
+            if self.studio_window_takeoff is not None and landing.agrees_with(self.studio_window_takeoff):
+                self.action_status = "未确认已向蓝色平台的右沿移动，已停步"
+                return False
+            duration = min(.62, max(.14, (remaining - 26) / 218))
+            if not self._terrace_hold_direction("d", duration):
+                return False
+            self.studio_window_takeoff = landing
+            self.studio_window_sample = None
+            self.action_status = f"视窗已排齐，沿平台前往右沿（余 {remaining}）"
+            log.info(f"{self.action_status}，检查点 {self.route_check_seconds:.2f} 秒")
+            return True
+        if remaining < 12 or self.studio_window_jumps >= 2:
+            self.action_status = "等待确认离开蓝色平台后的引力落点"
+            return False
+        self.studio_window_sample = None
+        self.studio_window_jumps += 1
+        dash_after = .36 if self.studio_window_jumps == 1 else .50
+        sent = self._studio_action_input(("d",), dash_after + .10, count=2, dash_after=dash_after)
+        if sent:
+            self.action_status = f"从蓝色平台右沿向引力轮起跳（第 {self.studio_window_jumps} 次）"
+            log.info(self.action_status)
+        return sent
+
+    def _studio_open_orbit_chest(self, orbit):
+        previous, self.studio_treasure_sample = self.studio_treasure_sample, orbit
+        if previous is None or not orbit.agrees_with(previous):
+            return False
+        if orbit.window_wheel:
+            return self._studio_follow_window_wheel(orbit)
+        if orbit.chest is None:
+            return self._studio_leave_orbit_chest(orbit)
+        if self.studio_treasure_sent:
+            return False
+        contact = self._nearby_interaction(TERRACE_RETURN_TREASURE_PROMPT, exact=True)
+        previous_contact, self.studio_treasure_contact = self.studio_treasure_contact, contact
+        if contact:
+            if contact != previous_contact or not self._terrace_input_ready():
+                return False
+            self.studio_treasure_sent = self._terrace_hold_direction(cfg.get_game_hotkey("hotkey_interact", "f"), .12)
+            if self.studio_treasure_sent:
+                self.action_status = "已交互引力轮上的普通战利品，等待开箱回执"
+                log.info(self.action_status)
+            return self.studio_treasure_sent
+        delta = (degrees(atan2(orbit.chest[1] - orbit.ring.y, orbit.chest[0] - orbit.ring.x))
+                 - orbit.angle + 180) % 360 - 180
+        if self.studio_treasure_moves >= 7 or (self.studio_treasure_movement is not None
+                and abs((orbit.angle - self.studio_treasure_movement + 180) % 360 - 180) < 8):
+            self.action_status = "引力轮站位没有继续接近战利品，已停步复核"
+            return False
+        direction = "a" if delta < 0 else "d"
+        duration = min(.38, max(.10, abs(delta) / 240))
+        if not self._terrace_hold_direction(direction, duration):
+            return False
+        self.studio_treasure_moves += 1
+        self.studio_treasure_movement = orbit.angle
+        self.studio_treasure_sample = None
+        self.action_status = f"沿引力轮向战利品走位（{direction}，角度差 {delta:.0f}）"
+        log.info(self.action_status)
+        return True
+
+    def _studio_follow_window_wheel(self, orbit):
+        if not self.studio_window_wheel_seen:
+            self.studio_window_wheel_seen = True
+            log.info("已在交换后的引力轮确认落脚点")
+            self._reset_studio_melody()
+        if time.monotonic() < self.studio_window_exit_until:
+            self.action_status = "换窗引力轮冲刺后等待落点"
+            return False
+        if 14 <= orbit.angle <= 94:
+            if orbit.downstream is None or self.studio_window_exit_attempts >= 2:
+                self.action_status = "未确认右下方的任务方向，或已达到冲刺重试上限"
+                return False
+            # The off-screen task marker indicates direction. Its screen
+            # coordinates do not represent the landing point across the gap.
+            aim = (180, (64, 46)[self.studio_window_exit_attempts])
+            self.studio_window_exit_attempts += 1
+            self.studio_treasure_sample = None
+            log.info(f"准备从换窗引力轮向右下冲刺（角度 {orbit.angle:.0f}，瞄准 {aim}）")
+            sent = self._studio_action_input((), 1.42, button="right", dash_aim=aim, dash_hold=.56,
+                                             follow_direction="d")
+            self.studio_window_exit_until = time.monotonic() + 3.6
+            if sent:
+                self.action_status = "已从换窗引力轮冲刺，等待确认下一平台"
+                log.info(self.action_status)
+            return sent
+        if self.studio_window_wheel_moves >= 5:
+            self.action_status = "已沿无刺轮面移动，等待确认前方地标"
+            return False
+        if (self.studio_window_wheel_angle is not None
+                and abs((orbit.angle - self.studio_window_wheel_angle + 180) % 360 - 180) < 7):
+            self.action_status = "交换后的轮面走位未确认位移"
+            return False
+        direction = "d" if orbit.angle < -60 or orbit.angle > 58 else "s"
+        duration = min(.34, max(.12, abs(39 - orbit.angle) / 194))
+        if not self._terrace_hold_direction(direction, duration):
+            return False
+        self.studio_window_wheel_angle = orbit.angle
+        self.studio_window_wheel_moves += 1
+        self.studio_treasure_sample = None
+        self.action_status = f"沿交换后的无刺轮面走位（{direction}，角度 {orbit.angle:.0f}）"
+        log.info(self.action_status)
+        return True
+
+    def _studio_leave_orbit_chest(self, orbit):
+        if orbit.downstream is None or time.monotonic() < self.studio_orbit_transfer_until:
+            return False
+        # Approach from above the left spike sector. A direct line between the hubs lands on it.
+        delta = (10 - orbit.angle + 180) % 360 - 180
+        if abs(delta) <= 12:
+            if self.studio_orbit_transfer_attempts >= 1:
+                self.action_status = "引力轮换圈后仍在原轮，已停步复核"
+                return False
+            self.studio_orbit_transfer_attempts += 1
+            self.studio_treasure_sample = None
+            log.info(f"准备从开箱引力轮向右下蓄力冲刺（角度 {orbit.angle:.0f}）")
+            # Enter the next field from above the spikes on the left of its wheel.
+            aim = (180, 58)
+            sent = self._studio_action_input((), .68, button="right", dash_aim=aim, dash_hold=.56)
+            self.studio_orbit_transfer_until = time.monotonic() + 1.45
+            if sent:
+                self.action_status = "已松开冲刺键，等待确认下一圈落点"
+                log.info(self.action_status)
+            return sent
+        previous = self.studio_orbit_transfer_angle
+        if (self.studio_orbit_transfer_moves >= 7
+                or (previous is not None and abs((orbit.angle - previous + 180) % 360 - 180) < 7)):
+            self.action_status = "开箱后的引力轮没有确认位移，等待复核站位"
+            return False
+        # At the right-hand side of the wheel, horizontal input can no longer
+        # follow the surface. Switch to the vertical component of its tangent.
+        if -38 <= orbit.angle <= 94:
+            direction = "s" if delta > 0 else "w"
+        else:
+            direction = "d" if delta > 0 else "a"
+        duration = min(.57, max(.13, abs(delta) / 158))
+        if not self._terrace_hold_direction(direction, duration):
+            return False
+        self.studio_orbit_transfer_moves += 1
+        self.studio_orbit_transfer_angle = orbit.angle
+        self.studio_treasure_sample = None
+        self.action_status = f"沿已开箱的引力轮对准右下落点（{direction}，角度差 {delta:.0f}）"
+        log.info(self.action_status)
+        return True
+
+    def _studio_cross_screen(self, screen):
+        if self.studio_screen_blue_landed and not screen.blue:
+            return False
+        previous, self.studio_screen_sample = self.studio_screen_sample, screen
+        if previous is None or not screen.agrees_with(previous):
+            self.studio_screen_portal_contact = None
+            self.action_status = "等待确认电视墙平台与金币方向"
+            return False
+        if screen.blue and not self.studio_screen_blue_landed:
+            self.studio_screen_blue_landed = True
+            self.studio_screen_input = self.studio_screen_portal_contact = None
+            self.studio_screen_portal_sent = False
+            self.studio_screen_retries = 0
+            self.studio_screen_settle_until = 0.0
+            self._reset_studio_melody()
+            log.info("已确认站在换窗后的蓝色传送门平台")
+        if not self.studio_screen_seen:
+            self.studio_screen_seen = True
+            self._reset_studio_melody()
+        if time.monotonic() < self.studio_screen_settle_until:
+            return False
+        if screen.portal is not None:
+            return self._studio_enter_screen_portal(screen)
+        floor = screen.floor
+        remaining = screen.coins[0] - floor.player
+        jump = remaining >= 110 and (self.studio_screen_input is None or remaining >= 150)
+        if self.studio_screen_input is not None:
+            before, jumped = self.studio_screen_input
+            if screen.agrees_with(before):
+                if self.studio_screen_retries >= 1:
+                    self.action_status = "电视墙走位未确认位移，已停步"
+                    return False
+                self.studio_screen_retries += 1
+                jump = True
+            else:
+                if jumped:
+                    log.info("已在电视墙确认新落脚点")
+                self.studio_screen_retries = 0
+        self.studio_screen_input = (screen, jump)
+        self.studio_screen_sample = None
+        if jump:
+            sent = self._studio_leap("d", .88, count=2)
+            self.studio_screen_settle_until = time.monotonic() + .85
+            self.action_status = "已沿电视墙金币向右起跳，等待确认落点"
+        else:
+            duration = .52 if remaining < 150 else min(.58, max(.25, (remaining - 118) / 180))
+            sent = self._terrace_hold_direction("d", duration)
+            self.action_status = f"沿电视墙平台向右走位 {duration:.2f} 秒，距首枚金币 {remaining}"
+        if sent:
+            log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，识别 {self.route_check_seconds:.2f} 秒")
+        return sent
+
+    def _studio_enter_screen_portal(self, screen):
+        if self.studio_screen_portal_sent:
+            self.action_status = "已进入电视墙传送门，等待新任务目标"
+            return False
+        offset = screen.portal - screen.floor.player
+        contact = (self._nearby_interaction(TERRACE_PORTAL_PROMPTS + JUMP_EXIT_PROMPTS, exact=True)
+                   if abs(offset) <= 54 else None)
+        previous, self.studio_screen_portal_contact = self.studio_screen_portal_contact, contact
+        if contact:
+            if contact != previous or not self._terrace_input_ready():
+                return False
+            self.studio_screen_portal_sent = self._terrace_hold_direction(cfg.get_game_hotkey("hotkey_interact", "f"), .12)
+            if self.studio_screen_portal_sent:
+                log.info(f"已与电视墙传送门交互（{contact}），等待目标更新")
+            return self.studio_screen_portal_sent
+        if screen.portal_obscured or abs(offset) <= 13:
+            self.action_status = "等待电视墙传送门的交互提示"
+            return False
+        if self.studio_screen_input is not None and screen.agrees_with(self.studio_screen_input[0]):
+            if self.studio_screen_retries >= 1:
+                self.action_status = "靠近电视墙传送门未确认位移，已停步"
+                return False
+            self.studio_screen_retries += 1
+        else:
+            self.studio_screen_retries = 0
+        seconds = min(.70, max(.13, (abs(offset) - 10) / 180))
+        if not self._terrace_hold_direction("d" if offset > 0 else "a", seconds):
+            return False
+        self.studio_screen_input = (screen, False)
+        self.studio_screen_sample = None
+        self.action_status = f"靠近电视墙传送门（横向差 {offset}）"
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，识别 {self.route_check_seconds:.2f} 秒")
+        return True
+
+    def _studio_play_melody(self):
+        notes = self.studio_melody_frame
+        previous, self.studio_music_notes = self.studio_music_notes, notes
+        if notes and notes == previous and not self.studio_music_entered:
+            self.studio_music_entered = True
+            self.studio_music_played = True
+            initial_bounds = self.frame[1:]
+            for index in notes:
+                if (not self._terrace_input_ready() or self.frame[1:] != initial_bounds
+                        or studio_melody_reading(self.frame[0]) != notes):
+                    self.action_status = "演奏期间乐章提示已变化，等待机关回执"
+                    return False
+                x, y, _ = STUDIO_MELODY_KEYS[index]
+                if not self._click(self._relative_box((x - 7) / 960, (y - 7) / 540, 14 / 960, 14 / 540)):
+                    self.action_status = "乐章点击未确认，已停止重复输入"
+                    return False
+                time.sleep(random.uniform(.12, .17))
+                if not self._capture_route_frame():
+                    return False
+            self.action_status = "已按画面中的八个方向演奏奇异乐章，等待机关回执"
+            log.info(self.action_status)
+            return True
+        previous, self.studio_music_clue_seen = self.studio_music_clue_seen, bool(self._match(STUDIO_MUSIC_CLUE))
+        if not previous or not self.studio_music_clue_seen or self.studio_music_clue_advanced:
+            return False
+        self.studio_music_played = self.studio_music_clue_advanced = True
+        if not self._click(self._relative_box(.376, .368, .006, .012)):
+            return False
+        self.action_status = "已推进叽米留下的密码提示，等待乐章面板"
+        log.info(self.action_status)
+        return True
+
+    def _studio_cross_rings(self, rings):
+        music = [ring for ring in rings if 568 <= ring.x <= 683 and 310 <= ring.y <= 411 and ring.radius >= 58]
+        if len(music) == 1:
+            ring = music[0]
+            previous, self.studio_ring_sample = self.studio_ring_sample, ring
+            self.action_status = "等待确认乐章机关旁的引力环"
+            if previous is None or abs(ring.x - previous.x) > 12 or abs(ring.y - previous.y) > 12:
+                return False
+            if self.studio_music_moved:
+                return False
+            self.studio_music_moved = True
+            if not self._terrace_hold_direction("a", .44):
+                return False
+            self.action_status = "已沿乐章机关旁的引力环移动，等待交互提示"
+            log.info(self.action_status)
+            return True
+        # 镜头会跟随角色。相同的环连续稳定出现在这一带才允许向下一个环冲刺。
+        centered = [ring for ring in rings if 413 <= ring.x <= 544 and 117 <= ring.y <= 224 and ring.radius <= 51]
+        ring = centered[0] if len(centered) == 1 else None
+        previous, self.studio_ring_sample = self.studio_ring_sample, ring
+        self.action_status = "等待确认角色已停在引力环上"
+        if ring is None or previous is None or abs(ring.x - previous.x) > 12 or abs(ring.y - previous.y) > 12:
+            return False
+        if self.studio_ring_last_dash is not None:
+            self.action_status = "已发送引力环冲刺，等待确认下一落点"
+            return False
+        self.studio_ring_last_dash = ring
+        self.studio_ring_sample = None
+        if not self._studio_action_input(("w", "d"), .30, button="right"):
+            return False
+        self.action_status = f"已从引力环（{ring.x}，{ring.y}）向右上冲刺，等待落点"
+        log.info(self.action_status)
+        return True
+
+    def _studio_leap(self, direction, seconds, *, count=1):
+        return self._studio_action_input((direction,), seconds, count=count)
+
+    def _studio_action_input(self, directions, seconds, *, count=1, button="left", dash_after=None,
+                             dash_aim=None, dash_hold=None, follow_direction=None):
+        from pyautogui import keyDown, keyUp, mouseDown, mouseUp, moveTo, position
+        from module.automation.windows_input import WindowsInputApi
+
+        if not self._terrace_input_ready():
+            return False
+        api = WindowsInputApi()
+        window = api.identity(self.controller.get_window_handle())
+        if window is None:
+            return False
+        captured = api.cursor_locked(window)
+        box = None
+        def aim(click_button):
+            nonlocal box
+            if captured:
+                return
+            box = (self._relative_box(.878, .701, .032, .034) if click_button == "left"
+                   else self._relative_box(.791, .779, .025, .033))
+            x, y = auto.calculate_click_position(box, (random.randint(-4, 4), random.randint(-4, 4)))
+            moveTo(x, y, duration=.07, _pause=False)
+
+        def ready_to_jump():
+            if not self._terrace_input_ready() or api.cursor_locked(window) != captured:
+                return False
+            if box is None:
+                return True
+            (left, top), (right, bottom) = box
+            x, y = position()
+            return left <= x < right and top <= y < bottom
+
+        def hold_until(deadline):
+            while self._terrace_input_ready():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return True
+                time.sleep(min(.023, remaining))
+            return False
+
+        def tap(click_button):
+            if not ready_to_jump():
+                return False
+            # With the game cursor locked, the mouse buttons directly trigger the two abilities.
+            try:
+                mouseDown(button=click_button, _pause=False)
+                start = time.monotonic()
+                if click_button == "right" and dash_aim is not None:
+                    if not hold_until(start + .27):
+                        return False
+                    api.mouse_move_relative(*dash_aim)
+                held_for = dash_hold if click_button == "right" and dash_hold is not None else random.uniform(.09, .12)
+                return hold_until(start + held_for)
+            finally:
+                mouseUp(button=click_button, _pause=False)
+
+        aim(button)
+        if not ready_to_jump():
+            return False
+        held = []
+        try:
+            for direction in directions:
+                if not self._terrace_input_ready():
+                    return False
+                held.append(direction)
+                keyDown(direction, _pause=False)
+            if button == "right" and not hold_until(time.monotonic() + .06):
+                return False
+            start = time.monotonic()
+            for index in range(count):
+                if (index and not hold_until(start + .18 * index)) or not tap(button):
+                    return False
+            if dash_after is not None:
+                if not hold_until(start + dash_after - .08):
+                    return False
+                aim("right")
+                if not hold_until(start + dash_after) or not tap("right"):
+                    return False
+            if follow_direction and follow_direction not in held:
+                if not self._terrace_input_ready():
+                    return False
+                held.append(follow_direction)
+                keyDown(follow_direction, _pause=False)
+            return hold_until(start + seconds)
+        finally:
+            for direction in reversed(held):
+                keyUp(direction, _pause=False)
+
+    def _follow_ferry_counter(self, marker, preferred_side):
+        door = self.ferry_door
+        previous, door.counter_sample = door.counter_sample, marker
+        if marker is None:
+            self.action_status = "售票员标记暂时不可见，等待重新确认柜台"
+            return False
+        if previous is None or max(abs(a - b) for a, b in zip(previous, marker)) > 55:
+            self.action_status = "柜台前只识别到贴纸，复核售票员位置"
+            return False
+        door.connector.complete = True
+        offset = marker[0] - 960
+        if abs(offset) <= 165 and door.counter_advances < 2:
+            key, duration = "w", .27 if door.counter_advances == 0 else .22
+        elif door.counter_moves < 3:
+            key = ("d" if offset > 0 else "a") if abs(offset) > 165 else preferred_side
+            duration = .43 if abs(offset) >= 210 else .26
+        else:
+            self.action_status = "柜台走位达到上限，仍在等待售票员交互提示"
+            return False
+        if not self._move_camera_or_character(key, duration):
+            return False
+        if key == "w":
+            door.counter_advances += 1
+        else:
+            door.counter_moves += 1
+        door.counter_sample = None
+        self.action_status = f"沿售票柜台调整站位，{key} {duration} 秒，复核交互提示"
+        log.info(self.action_status)
+        return True
+
+    def _cross_ferry_threshold(self, image, threshold):
+        door = self.ferry_door
+        carpet = ferry_hall_floor(image)
+        door.hall_hits = door.hall_hits + 1 if carpet else 0
+        if carpet:
+            if door.hall_hits >= 2:
+                door.passed = True
+                self.close_exit_missing = 0
+                self.exit_marker_pending = self.exit_map_pending = None
+                self.gravity_steering = GravityRampSteering()
+                self.steering = QuestSteering()
+                log.info("连续确认大厅地毯，已越过摆渡站前的自动门")
+            self.action_status = "核对已进入自动门后的大厅"
+            return False
+        door.open_hits = door.open_hits + 1 if threshold else 0
+        if threshold:
+            self.action_status = "等待确认门洞打开"
+            if door.open_hits < 2 or door.open_walks >= 2:
+                return False
+            if not self._move_camera_or_character("w", .75 if door.open_walks == 0 else .35):
+                return False
+            door.open_walks += 1
+            self.action_status = "门洞已打开，直行跨过门槛"
+            log.info(self.action_status)
+            return True
+        return None
+
+    def _probe_ferry_door(self, image, world, distance):
+        door = self.ferry_door
+        if world is not None and distance is not None and 1 <= distance <= 8 and abs(world[0] - 960) <= 180:
+            if door.aligned_distance is None or distance < door.aligned_distance:
+                door.aligned_distance = distance
+                door.used_probe = False
+            if distance == 1:
+                self.action_status = "已到自动门前，等待门打开"
+                return False
+            return None
+        if door.aligned_distance is None or not ferry_corridor_floor(image):
+            return None
+        if world is not None and distance is not None and distance <= 8:
+            door.aligned_distance = None
+            return None
+        self.action_status = "近处门标被遮挡，重新确认门洞"
+        if door.used_probe:
+            return False
+        if not self._move_camera_or_character("w", .60):
+            return False
+        door.used_probe = True
+        log.info("近处门标被遮挡，沿已对准方向短走并复查")
+        return True
+
+    def _climb_ferry_station_stairs(self, image, pose):
+        door = self.ferry_door
+        reading = ferry_station_stair_reading(image, lambda point: self._read_marker_distance(point, passage=True))
+        previous, door.stair_sample = door.stair_sample, reading
+        if reading is None:
+            return None
+        point, distance = reading
+        if previous is None or max(abs(a - b) for a, b in zip(previous[0], point)) > 95 or abs(previous[1] - distance) > 4:
+            self.action_status = "正在确认摆渡站楼梯和前方路标"
+            return False
+        if door.stair_advance is not None:
+            old_point, old_distance = door.stair_advance
+            still = distance >= old_distance and max(abs(a - b) for a, b in zip(old_point, point)) < 18
+            door.stair_stalls = door.stair_stalls + 1 if still else 0
+            door.stair_advance = None
+        if door.stair_moves >= 6 or door.stair_stalls >= 2:
+            return None
+        hold = min(1.0, max(.48, distance * .093))
+        if not self._move_camera_or_character("w", hold):
+            return False
+        door.connector.moved(pose, "w")
+        door.stair_advance = reading
+        door.stair_moves += 1
+        self.action_status = f"沿摆渡站楼梯前进，路标 {distance} 米，直行 {hold:.2f} 秒"
+        log.info(self.action_status)
+        return True
+
+    def _follow_ferry_hall(self, image):
+        started = time.monotonic()
+        door = self.ferry_door
+        tracker = door.connector
+        if tracker.complete:
+            return None
+        prior = tracker.last_move[0] if tracker.last_move is not None else tracker.previous or tracker.north_pose
+        reading = None
+        if not door.promenade.active:
+            if prior is not None and prior.western_corridor:
+                reading = ferry_hall_reading(image, past_door=door.passed, prior=prior)
+            else:
+                reading = ferry_hall_reading(image, past_door=door.passed)
+        if door.promenade.active or reading is None or on_ferry_promenade(prior) or on_ferry_promenade(reading):
+            sample = ferry_promenade_reading(image, lambda point: self._read_marker_distance(point, passage=True),
+                                             active=door.promenade.active)
+            command = door.promenade.choose(sample)
+            if door.promenade.complete:
+                tracker.complete = True
+            elif sample is not None or door.promenade.active:
+                return self._follow_ferry_promenade(started, sample, command)
+        _, command = tracker.choose(reading, ferry_hall=True)
+        if not tracker.complete and not door.passed and reading is None:
+            return None
+        if tracker.crossing:
+            door.passed = True
+        if tracker.complete:
+            self.steering = QuestSteering()
+            self.exit_marker_pending = self.exit_map_pending = None
+            self.last_distance_scan_at = None
+            self.action_status = "已确认北侧外廊出口，接续追踪摆渡车站"
+            log.info(self.action_status)
+            return None
+        if at_ferry_station_stairs(reading) and not (door.stair_moves >= 6 or door.stair_stalls >= 2):
+            stair = self._climb_ferry_station_stairs(image, reading)
+            if stair is not None:
+                return stair
+        else:
+            door.stair_sample = None
+        if command is None:
+            if tracker.stalls >= 3 or tracker.strokes >= (56 if tracker.north_entered else 36 if tracker.west_entered else 22):
+                status = "大厅走位达到恢复上限，等待可确认的站台入口"
+            elif reading is None:
+                status = "未识别到大厅走廊轮廓，等待重新定位"
+            else:
+                status = "正在确认大厅西梯位置和镜头方向"
+            if status != self.action_status:
+                log.info(status)
+            self.action_status = status
+            return False
+        operation, amount = command
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        input_seconds = time.monotonic() - input_at
+        previous_input_at, self.route_last_input_at = self.route_last_input_at, input_at
+        tracker.moved(reading, operation)
+        section = "摆渡站北侧通道" if reading.ferry_north else "大厅西梯"
+        self.action_status = f"沿{section}走位（{reading.x}，{reading.y}），{operation} {amount}"
+        cadence = f"，两次输入相隔 {input_at - previous_input_at:.2f} 秒" if previous_input_at is not None else ""
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，检查点 {self.route_check_seconds:.2f} 秒，"
+                 f"大厅定位和走位 {input_at - started:.2f} 秒，输入 {input_seconds:.2f} 秒{cadence}")
+        return True
+
+    def _follow_ferry_promenade(self, started, sample, command):
+        if command is None:
+            status = "外廊复核通行箭头、路沿与距离"
+            if self.ferry_door.promenade.stalls >= 3:
+                status = "外廊多次试走未接近，重新确认通道"
+            if status != self.action_status:
+                log.info(status)
+            self.action_status = status
+            return False
+        operation, amount = command
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        self.ferry_door.promenade.sent(operation, sample)
+        previous_input_at, self.route_last_input_at = self.route_last_input_at, input_at
+        evidence = f"{sample.meters} 米" if sample.meters is not None else "小地图通行箭头"
+        self.action_status = f"沿摆渡站外廊接近通行箭头（{evidence}），{operation} {amount}"
+        cadence = f"，两次输入相隔 {input_at - previous_input_at:.2f} 秒" if previous_input_at is not None else ""
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，检查点 {self.route_check_seconds:.2f} 秒，"
+                 f"外廊定位 {input_at - started:.2f} 秒{cadence}")
+        return True
+
+    def _wait_for_tower_office_elevator(self, image, started):
+        office = self.tower_office
+        if office.exited:
+            return None
+        cabin = tower_office_cabin(image)
+        office.cabin_hits = office.cabin_hits + 1 if cabin else 0
+        if office.cabin_hits >= 2 and not office.inside:
+            office.inside = True
+            if office.boarded_at is None:
+                office.boarded_at = started
+            log.info("已确认站在指针塔电梯轿厢内，停步等待到站提示")
+
+        names = ("上升", "下降", "B7-03办公室") if cabin or office.inside else ("B7-03办公室",)
+        contact = self._nearby_interaction(names, exact=True)
+        previous, office.prompt = office.prompt, contact
+        if contact == "B7-03办公室":
+            self.action_status = f"已停步，确认电梯交互「{contact}」"
+            if previous != contact or not self._has_focus():
+                return False
+            if auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is False:
+                return False
+            self.spoken_to.add(contact)
+            log.info(f"已确认电梯交互「{contact}」，等待办公室转场")
+            return True
+
+        if contact == "下降" and previous == contact and not office.at_office_floor:
+            office.at_office_floor = True
+            log.info("已确认电梯到达办公室楼层，下降是返程按钮")
+        if office.at_office_floor:
+            if started < office.exit_until:
+                return False
+            office.exit_clear_hits = office.exit_clear_hits + 1 if not cabin and contact is None else 0
+            if office.exit_clear_hits >= 2:
+                office.exited = True
+                self.steering = QuestSteering()
+                log.info("已离开办公室楼层的电梯，接续任务导航")
+                return None
+            if (contact != "下降" or previous != contact or not cabin or office.exit_attempts >= 2
+                    or not tower_office_cabin_panel(image)):
+                self.action_status = "已到办公室楼层，等待确认离开轿厢的方向"
+                return False
+            if not self._move_camera_or_character("s", 1.20):
+                return False
+            office.exit_attempts += 1
+            office.exit_until = time.monotonic() + .8
+            self.action_status = "沿轿厢开门方向退出，重新定位办公室"
+            log.info(self.action_status)
+            return True
+
+        if office.lift_started is not None:
+            self.action_status = "电梯运行中，等待到站提示"
+            if started - office.lift_started < 14 or not cabin or contact != "上升" or previous != contact:
+                return False
+            if office.lift_attempts >= 2:
+                return False
+        if contact == "上升":
+            if office.cabin_hits < 2 or previous != contact or not self._has_focus():
+                return False
+            if auto.press_key(cfg.get_game_hotkey("hotkey_interact", "f"), .12) is False:
+                return False
+            office.lift_attempts += 1
+            office.lift_started = time.monotonic()
+            self.action_status = "已启动电梯，等待到达办公室楼层"
+            log.info(self.action_status)
+            return True
+
+        if cabin or office.inside:
+            self.action_status = "确认轿厢站位，等待上升交互提示"
+            # Rejoin the lobby controller only if there is fresh evidence that the character
+            # is on the lobby side of an open sill again.
+            if cabin or started - office.boarded_at < 14 or tower_office_opening(image) is None:
+                return False
+            office.inside = False
+        elif office.boarded_at is None:
+            return None
+        elif started - office.boarded_at < 8:
+            self.action_status = "已向轿厢内走位，等待电梯画面和交互提示"
+            return False
+        office.boarded_at = None
+        office.opening = None
+        log.info("电梯走位后未确认转场，重新定位电梯开口")
+        return None
+
+    def _cross_tower_office(self, image, world, distance, map_reading):
+        office = self.tower_office
+        if distance is not None and distance >= 8:
+            office.moves = 0
+        nearby = (distance is not None and distance <= 5
+                  or distance is None and map_reading is not None and map_reading[1] <= 22)
+        opening = tower_office_opening(image) if nearby else None
+        if opening is not None and world is not None and not opening[0] - 72 <= world[0] <= opening[1] + 72:
+            opening = None
+        previous, office.opening = office.opening, opening
+        if opening is None:
+            return None
+        left, right, _ = opening
+        if previous is None or max(abs(a - b) for a, b in zip(previous, opening)) > 45:
+            self.action_status = "停步确认电梯开口"
+            return False
+        if office.moves >= 4:
+            self.action_status = "电梯开口仍在视野内，等待通行或交互提示"
+            return False
+        # Leave space for the character at the jamb. A near marker can be offset from the walkable opening.
+        margin = min(130, (right - left) * .25)
+        if left + margin <= 960 <= right - margin:
+            operation, amount = "w", .96
+        else:
+            offset = (left + right) / 2 - 960
+            operation, amount = "turn", round(max(-180, min(180, offset * .55)))
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        office.moves += 1
+        office.opening = None
+        self.steering = QuestSteering()
+        if operation == "w":
+            office.boarded_at = time.monotonic()
+        self.action_status = f"沿可通行的电梯开口走位，{operation} {amount}"
+        log.info(self.action_status)
+        return True
+
+    def _follow_tower_office_landing(self, image, world, distance):
+        office = self.tower_office
+        if office.landing_passed or (distance is not None and distance < 38):
+            return None
+        reading = tower_office_landing(image, world, distance)
+        if reading is None:
+            office.landing_frame = None
+            return None
+        anchor, camera = reading
+        previous, office.landing_frame = office.landing_frame, anchor
+        if previous is None or max(abs(a - b) for a, b in zip(anchor, previous)) > 5:
+            return False
+        if office.landing_move is not None:
+            displacement = max(abs(a - b) for a, b in zip(anchor, office.landing_move))
+            office.landing_stalls = office.landing_stalls + 1 if displacement < 4 else 0
+            office.landing_move = None
+        if office.landing_stalls >= 3 or office.landing_steps >= 18:
+            self.action_status = "指针塔高区通道走位未推进，停步重新确认"
+            return False
+        if camera is None:
+            return None  # Let the existing marker search reacquire the camera bearing.
+
+        east = anchor[0] + 68
+        if east > 12:
+            south = anchor[1] - 26
+            # Keep clear of the wall next to the elevator before going around its east edge.
+            dx, dy = (0, south) if south > 11 else (east, south)
+        elif anchor[1] < 52:
+            dx, dy = (0, -1)
+        else:
+            office.landing_passed = True
+            self.steering = QuestSteering()
+            log.info("已沿指针塔高区走道绕过电梯隔墙，重新追踪办公室")
+            return None
+        bearing = (degrees(atan2(dy, dx)) - camera + 180) % 360 - 180
+        direction = ("w", "d", "s", "a")[round(bearing / 90) % 4]
+        seconds = .55 if dx == 0 else 1.06 if east >= 38 else .68
+        if not self._move_camera_or_character(direction, seconds):
+            return False
+        office.exited = True
+        office.landing_steps += 1
+        office.landing_move = anchor
+        office.landing_frame = None
+        self.action_status = f"沿指针塔高区走道绕行，{direction} {seconds:.2f}，地标偏移 {anchor}"
+        log.info(self.action_status)
+        return True
+
+    def _follow_tower_hall_stairs(self, image):
+        stairs = self.tower_hall_stairs
+        if stairs.complete:
+            return None
+        reading = tower_hall_stair_reading(image, stairs.side, stairs.last_pose)
+        active, command = stairs.choose(reading)
+        if not active:
+            if stairs.complete:
+                self.steering = QuestSteering()
+                log.info("已走出指针塔弧形楼梯，接续大厅任务标记")
+            return None
+        if command is None:
+            reason = "楼梯轮廓暂不可见" if reading is None else (
+                "朝向暂不可读" if reading.camera is None else f"楼梯站位 {reading.x}, {reading.y}，停滞 {stairs.stalls} 次")
+            if not self.action_status.startswith("停步复核指针塔楼梯"):
+                log.info(f"停步复核指针塔楼梯，{reason}")
+            self.action_status = f"停步复核指针塔楼梯，{reason}"
+            return False
+        if not self._move_camera_or_character(*command):
+            return False
+        stairs.sent(command, reading)
+        side = "左" if reading.side == 1 else "右"
+        heading = "待确认" if reading.camera is None else f"{reading.camera:.0f}°"
+        floor = "上层" if reading.upper else "下层"
+        self.action_status = (f"沿指针塔{side}侧弧形楼梯走位，{floor} {command[0]} {command[1]}，"
+                              f"位置 {reading.x}, {reading.y}，朝向 {heading}")
+        log.info(self.action_status)
+        return True
+
+    def _cross_tower_hall_threshold(self, image):
+        opening = tower_hall_threshold(image)
+        previous, self.exit_threshold_sample = self.exit_threshold_sample, opening
+        if opening is None:
+            return None
+        self.action_status = "停步确认全景大厅门槛与两侧通路"
+        if previous is None or max(abs(a - b) for a, b in zip(previous, opening)) > 6:
+            return False
+        if self.exit_threshold_walks >= 2:
+            self.action_status = "已尝试越过全景大厅门槛，等待任务更新"
+            return False
+        if not self._move_camera_or_character("w", .84 if self.exit_threshold_walks == 0 else .48):
+            return False
+        self.exit_threshold_walks += 1
+        self.exit_threshold_sample = None
+        self.steering = QuestSteering()
+        self.action_status = "确认全景大厅双侧通路，直行越过门槛"
+        log.info(self.action_status)
+        return True
+
+    def _follow_summit_platform(self, image):
+        platform = self.summit_platform
+        reading = summit_platform_reading(image)
+        active, command = platform.choose(reading)
+        if not active:
+            return None
+        if command is None:
+            if reading is not None and reading.inside * (960 - reading.x) >= 145:
+                self.action_status = "已走进峰会平台，等待启动提示"
+            elif platform.stalls >= 2 or platform.moves >= 14:
+                self.action_status = "峰会平台走位停滞，已停止移动"
+            else:
+                self.action_status = "停步复核峰会平台与立足位置"
+            return False
+        if not self._move_camera_or_character(*command):
+            return False
+        platform.sent(reading)
+        operation, amount = command
+        self.action_status = f"沿发光平台接近中央光柱，{operation} {amount}，观察点 {reading.x}, {reading.bottom}"
+        log.info(self.action_status)
+        return True
+
+    def _transfer_approach(self, action):
+        arrival = action.transfer_prompt or ("前往接待大厅" if action.summit_platform else "")
+        if not arrival:
+            return action
+        if self.transfer_stage != "landed":
+            stages = [("landed", arrival)]
+            if action.transfer_via and not self.transfer_stage:
+                stages.append(("board", action.transfer_via))
+            receipt = next(((stage, label) for stage, label in stages
+                            if self._nearby_interaction((label,), exact=True)), None)
+            if receipt and action.transfer_prompt and any(
+                    self._match(Landmark("text", name, PROMPT_CROP, include=True)) for name in action.interact_with):
+                receipt = None
+            previous, self.transfer_pending = self.transfer_pending, receipt
+            if receipt:
+                stage, label = receipt
+                if previous != receipt:
+                    self.action_status = f"正在复核升降台交互提示「{label}」"
+                    return None
+                self.transfer_stage = stage
+                self.transfer_pending = None
+                self.spoken_to.clear()
+                self.scrolled_to.clear()
+                self.interaction_pending = self.exit_marker_pending = self.exit_map_pending = None
+                self.steering = QuestSteering()
+                self.summit_platform = SummitPlatformSteering()
+                if stage == "board":
+                    log.info(f"已确认控制台切换为「{label}」，沿发光平台走向中央")
+                else:
+                    log.info(f"已确认落地交互提示「{label}」，继续追踪当前任务目标")
+        if self.transfer_stage == "landed":
+            return replace(action, exit_marker=bool(action.transfer_prompt), summit_platform=False, interact_with=())
+        return action
+
+    def _approach_studio_console(self, marker, distance):
+        previous, self.studio_console_sample = self.studio_console_sample, None
+        if marker is None:
+            self.action_status = "停步复核演播间控制台的位置"
+            return False
+        self.studio_console_sample = marker
+        if previous is None or max(abs(a - b) for a, b in zip(previous, marker)) > 42:
+            return False
+        offset = marker[0] - 960
+        if distance is not None and distance <= 1 and not self.studio_console_backed_off and abs(offset) <= 420:
+            # Leave clearance between the pedestal and the character before a lateral correction.
+            operation, amount = "s", .42
+        elif abs(offset) > (420 if distance is not None and distance <= 3 else 160):
+            if self.studio_console_turns >= STUDIO_MAX_TURNS:
+                self.action_status = "仍未对准演播间控制台，已停步"
+                return False
+            operation, amount = "turn", round(max(-375, min(375, offset * .88)))
+        elif distance is None or self.studio_console_moves >= STUDIO_MAX_STEPS:
+            self.action_status = "演播间控制台附近暂未确认可通行的交互位置，已停步"
+            return False
+        elif distance <= 3 and abs(offset) > 68:
+            operation, amount = ("a" if offset < 0 else "d"), min(.48, max(.12, abs(offset) / 660))
+        else:
+            operation, amount = "w", .38 if distance > 1 else .24
+        if self.studio_console_last_input is not None:
+            last_operation, last_marker, last_distance = self.studio_console_last_input
+            if (last_operation == operation and last_distance == distance
+                    and max(abs(a - b) for a, b in zip(last_marker, marker)) < 20):
+                self.action_status = "控制台相对位置没有变化，已停止重复走位"
+                return False
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        if operation == "turn":
+            self.studio_console_turns += 1
+        else:
+            self.studio_console_moves += 1
+            if operation == "s":
+                self.studio_console_backed_off = True
+        self.studio_console_last_input = operation, marker, distance
+        self.studio_console_sample = None
+        log.info(f"朝演播间控制台调整位置，标记 {marker[0]:.0f}, {marker[1]:.0f}，"
+                 f"距离 {distance if distance is not None else '未读出'}，{operation} {amount:.2f}")
+        return True
+
+    def _follow_office_exit(self, image):
+        orb = office_exit_orb(image)
+        reading = ("orb", *orb) if orb is not None else None
+        if orb is None or orb[2] < 128:
+            point, meters = quest_passage_reading(
+                image, lambda point: self._read_marker_distance(point, passage=True), max_distance=18)
+            if point is not None and meters is not None and 520 <= point[0] <= 1400 and 235 <= point[1] <= 660:
+                reading = ("passage", *point, meters)
+        previous, self.office_waypoint = self.office_waypoint, reading
+        if reading is None:
+            if self.office_last_move is not None and self.office_missing < 2:
+                self.office_missing += 1
+                self.action_status = "等待门后地标进入视野"
+                return False
+            return None
+        had_gap = self.office_missing > 0
+        self.office_missing = 0
+        kind, x, y, reference = reading
+        last, last_operation = self.office_last_move if self.office_last_move is not None else (None, None)
+        # 只续接确实往前走的脚步。转向、侧移、换门或遮挡后重新用两帧确认。
+        continuing = (previous is None and not had_gap and last_operation == "w"
+                      and last[0] == kind and abs(last[1] - x) <= 36 and abs(last[2] - y) <= 35
+                      and (7 <= reference - last[3] <= 45 if kind == "orb" else 1 <= last[3] - reference <= 7))
+        stable = (previous is not None and previous[0] == kind and abs(previous[1] - x) <= 36
+                  and abs(previous[2] - y) <= 32 and abs(previous[3] - reference) <= (36 if kind == "orb" else 2))
+        if not (stable or continuing):
+            self.action_status = "等待再次确认办公室出口方向"
+            return False
+        offset = x - 960
+        stalled = (last is not None and last[0] == kind and abs(last[1] - x) < 12 and abs(last[2] - y) < 12
+                   and abs(last[3] - reference) < (12 if kind == "orb" else 1))
+        if self.office_moves >= 32 or (stalled and abs(offset) < 52):
+            self.action_status = "已到办公室出口附近，等待可确认的通行提示"
+            return False
+        if kind == "passage":
+            if abs(offset) > 132 and reference >= 3:
+                command = "turn", max(-190, min(190, round(offset * .72)))
+            elif abs(offset) > 142 or stalled:
+                command = ("a" if offset < 0 else "d"), min(.44, max(.19, abs(offset) / 430))
+            else:
+                command = "w", (1.02 if continuing else .88) if reference >= 5 else .66
+        elif abs(offset) > 215 and reference < 220:
+            command = "turn", max(-175, min(175, round(offset * .62)))
+        elif abs(offset) > (72 if reference >= 190 else 150) or stalled:
+            command = ("a" if offset < 0 else "d"), min(.43, max(.16, abs(offset) / 500))
+        else:
+            if reference < 165 and continuing and abs(offset) <= 128:
+                command = "w", 1.10
+            else:
+                command = "w", .72 if reference < 215 else .44 if reference < 310 else .24
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(*command):
+            return False
+        self.office_last_move = reading, command[0]
+        self.office_moves += 1
+        self.office_waypoint = None
+        cue = "出口球体" if kind == "orb" else "通行箭头"
+        previous_input_at, self.route_last_input_at = self.route_last_input_at, input_at
+        cadence = f"，两次输入相隔 {input_at - previous_input_at:.2f} 秒" if previous_input_at is not None else ""
+        log.info(f"沿办公室{cue}前进，位置 {x:.0f}, {y:.0f}，{command[0]} {command[1]:.2f}{cadence}")
+        return True
+
+    def _confirm_interaction_arrival(self, action):
+        previous, self.interaction_arrival_sample = self.interaction_arrival_sample, None
+        self.action_status = "已发送交互，等待到站后重新看到任务标记"
+        if self._nearby_interaction(action.interact_with, exact=True):
+            return
+        point, meters = quest_reading(
+            self.frame[0], self._read_marker_distance, primary=True,
+            read_compact_distance=lambda point: self._read_marker_distance(point, passage=True),
+        )
+        if point is None or meters is None or meters < action.resume_distance:
+            return
+        self.interaction_arrival_sample = point, meters
+        if previous is None:
+            return
+        old_point, old_meters = previous
+        if abs(meters - old_meters) <= 4 and max(abs(a - b) for a, b in zip(point, old_point)) <= 42:
+            self.interaction_arrived = True
+            log.info(f"到站后的任务标记已连续确认（{meters:.0f} 米），接续追踪")
+
+    def _restore_quest_pitch(self, image):
+        hint = quest_vertical_pointer(image)
+        previous, self.pitch_hint = self.pitch_hint, hint
+        if hint is None:
+            return None
+        if self.pitch_moves >= 4:
+            self.action_status = "镜头俯仰已达恢复上限，等待同层任务标记"
+            return False
+        if previous is None or hint[2] != previous[2] or max(abs(a - b) for a, b in zip(hint[:2], previous[:2])) > 60:
+            self.action_status = "等待再次确认任务箭头的垂直方向"
+            return False
+        amount = hint[2] * (165 if self.pitch_moves == 0 else 105)
+        if not self._move_camera_or_character("pitch", amount):
+            return False
+        self.pitch_moves += 1
+        self.pitch_hint = None
+        self.steering = QuestSteering()
+        self.action_status = "按已确认的任务箭头调整镜头俯仰"
+        log.info(f"{self.action_status}（{amount:+}）")
+        return True
+
     def _approach(self, action):
         started = time.monotonic()
-        ordinary_exit = action.exit_marker and action.gate_level is None
-        if (ordinary_exit or action.gate_level is not None) and self.spoken_to:
-            self.action_status = "已发送入口交互，等待确认进入后的画面"
+        studio_entry = bool(action.transfer_via and "前往演播厅" in action.interact_with)
+        action = self._transfer_approach(action)
+        if action is None:
             return False
-        if action.gate_level is None:
-            contact = self._nearby_interaction(action.interact_with)
+        if action.street_bridge and not self.street_bridge_steering.complete:
+            crossing = self._follow_street_bridge()
+            if crossing is not None:
+                return crossing
+        if (action.exit_marker or action.gate_level is not None or action.stop_after_interact) and self.spoken_to:
+            self.action_status = "已发送交互，等待下一检查点"
+            return False
+        if action.resume_distance is not None and self.spoken_to and not self.interaction_arrived:
+            self._confirm_interaction_arrival(action)
+            return False
+        names = action.interact_with
+        tower_office = action.exit_marker and action.gate_level is None and "B7-03办公室" in names
+        if tower_office:
+            elevator = self._wait_for_tower_office_elevator(self.frame[0], started)
+            if elevator is not None:
+                return elevator
+            names = tuple(name for name in names if name != "电梯")
+        ticket_route = action.ferry_hall and FERRY_TICKET_CLERK in names
+        ticket_marker = ticket_contact = ticket_adjacent = None
+        if ticket_route:
+            names = tuple(name for name in names if name != FERRY_TICKET_CLERK)
+            clerk = (FERRY_TICKET_CLERK,)
+            ticket_contact = self._nearby_interaction(clerk, exact=True)
+            if ticket_contact is None:
+                ticket_adjacent = self._adjacent_interaction(clerk)
+            sticker = self._nearby_interaction(("揭下",), exact=True)
+            if (ticket_contact or ticket_adjacent or sticker or self.ferry_door.counter_sample is not None
+                    or self.ferry_door.counter_advances or self.ferry_door.counter_moves):
+                ticket_marker = ferry_ticket_marker(
+                    self.frame[0], lambda point: self._read_marker_distance(point, passage=True))
+            # 通用的员工称呼只在主线目标确实就在柜台正前方时才可用。
+            if ticket_marker is None or abs(ticket_marker[0] - 960) > 190:
+                ticket_contact = ticket_adjacent = None
+        studio_controls = names == STUDIO_CONTROLS
+        if studio_controls:
+            row = self._studio_interaction_row()
+            name = STUDIO_CONTROLS[0]
+            contact = name if row == 0 else None
+            adjacent = (name, row) if row in (-1, 1) else None
+        elif action.gate_level is None:
+            contact = (self._anonymous_quest_contact(distance_below_prompt=True)
+                       if action.anonymous_contact and action.gravity_waypoint else None)
+            contact = contact or (self._nearby_interaction(names, exact=True) if action.resume_distance is not None
+                                  else self._nearby_interaction(names))
+            contact = contact or ticket_contact
+            if contact is None and action.anonymous_contact and not action.gravity_waypoint:
+                contact = self._anonymous_quest_contact()
             adjacent = None
+            if contact is None:
+                adjacent = (self._adjacent_interaction(names, exact=True) if action.resume_distance is not None
+                            else self._adjacent_interaction(names)) or ticket_adjacent
         else:
             row = self._gate_interaction_row(action.gate_level)
             name = f"二次元 JUMP！难度{action.gate_level}"
@@ -500,9 +2551,7 @@ class WindowsRouteDriver:
                 log.info(f"已确认交互键旁的目标「{contact}」，已发送交互")
                 return True
             return False
-        if action.gate_level is None:
-            adjacent = self._adjacent_interaction(action.interact_with)
-        elif adjacent in self.scrolled_to:
+        if adjacent in self.scrolled_to and (action.gate_level is not None or ticket_route or studio_controls):
             self.action_status = f"已停步，等待交互键切换到「{adjacent[0]}」"
             return False
         if adjacent and adjacent not in self.scrolled_to and adjacent[0] not in self.spoken_to:
@@ -518,8 +2567,73 @@ class WindowsRouteDriver:
             return False
         self.interaction_pending = None
         image = self.frame[0]
-        if action.gravity_ramp:
+        if action.recover_pitch and (pitch := self._restore_quest_pitch(image)) is not None:
+            return pitch
+        if action.office_escape:
+            portal_step = self._follow_office_exit(image)
+            if portal_step is not None:
+                return portal_step
+        if action.gravity_waypoint:
+            return self._follow_gravity_waypoint(image, action, started)
+        if studio_controls:
+            read_distance = lambda point: self._read_marker_distance(point, passage=True)
+            studio = studio_console_marker(image, read_distance)
+            if studio:
+                return self._approach_studio_console(*studio)
+            if self.studio_console_turns or self.studio_console_moves:
+                marker, meters = quest_reading(image, read_distance, primary=True)
+                # The target is already locked in this room. A turn can hide the ring behind the player.
+                near = marker is not None and meters is not None and meters <= 5
+                return self._approach_studio_console(marker if near else None, meters if near else None)
+        if action.summit_platform:
+            platform_move = self._follow_summit_platform(image)
+            if platform_move is not None:
+                return platform_move
+        if action.tower_hall_stairs:
+            if (crossing := self._cross_tower_hall_threshold(image)) is not None:
+                return crossing
+            if (stair_move := self._follow_tower_hall_stairs(image)) is not None:
+                return stair_move
+        if ticket_route and (ticket_marker is not None and sticker or self.ferry_door.counter_sample is not None
+                             or self.ferry_door.counter_advances or self.ferry_door.counter_moves):
+            return self._follow_ferry_counter(ticket_marker, action.key)
+        if action.ferry_hall and (hall := self._follow_ferry_hall(image)) is not None:
+            return hall
+        beyond_ferry_hall = action.ferry_hall and self.ferry_door.connector.complete
+        if beyond_ferry_hall:
+            # 西梯之后追踪的是售票处，旧门标和重力坡都已通过。
+            action = replace(action, exit_marker=False, gravity_ramp=False, ferry_hall=False)
+        ordinary_exit = action.exit_marker and action.gate_level is None
+        if action.street_bridge:
+            stair = self._follow_street_stairs(image)
+            if stair is not None:
+                return stair
+            lane = self._follow_street_lane(image)
+            if lane is not None:
+                return lane
+        tower_lobby = ordinary_exit and "前台" in names
+        tower_threshold = tower_lobby and tower_lobby_threshold(image)
+        studio_opening = studio_entry and studio_threshold(image)
+        threshold = tower_threshold or studio_opening or (action.gravity_ramp and open_exit_threshold(image))
+        if action.ferry_hall and (crossing := self._cross_ferry_threshold(image, threshold)) is not None:
+            return crossing
+        close_beacon = close_exit_beacon(image) if action.gravity_ramp and not threshold else None
+        if close_beacon is not None or threshold:
+            if not self.close_exit_missing:
+                self.gravity_steering = GravityRampSteering()
+            self.close_exit_missing = 2
+        crossing_door = action.gravity_ramp and (self.close_exit_missing > 0
+                                                or (action.ferry_hall and self.ferry_door.aligned_distance is not None))
+        if action.gravity_ramp and not crossing_door:
             path = gravity_ramp_path(image)
+            if (action.ferry_hall and path is not None and not self.gravity_steering.active
+                    and not path.glowing and not path.guided):
+                marker, meters = quest_reading(image, lambda point: self._read_marker_distance(point, passage=True),
+                                               primary=True, exit_marker=True, ordinary_exit=True)
+                if (marker is not None and meters is not None and 2 <= meters <= 9
+                        and 270 <= marker[1] <= 565 and path.ahead[0] + 20 <= marker[0] <= path.ahead[1] - 20):
+                    # Resume on the same ramp even between its intermittent glow pulses.
+                    path = replace(path, guided=True)
             tracking, command = self.gravity_steering.choose(path, action.key)
             if tracking:
                 self.exit_marker_pending = self.exit_map_pending = None
@@ -567,23 +2681,184 @@ class WindowsRouteDriver:
                 log.info(self.action_status)
                 return self._move_camera_or_character(operation, min(amount, .44) if operation == "w" else amount)
             return False
-        if action.exit_marker or map_reading is None or abs(map_reading[0]) <= 46:
+        planter = None
+        descending = exterior = False
+        bar_exit = doorway = stair = uphill = stair_side = stair_key = None
+        waypoint_bearing = 0
+        floor_hint = None
+        if action.passage:
+            descending = started < self.passage_downstairs_until
+            planter = restaurant_planter(image)
+            stair = restaurant_stair_beacon(image)
+            if stair is not None:
+                uphill = restaurant_upstairs_exit(image)
+            exterior = action.waypoint_arrows and restaurant_window_ahead(image)
+            if uphill is None and not exterior and (action.waypoint_arrows or stair is not None or descending):
+                if stairs := restaurant_stair_side(image):
+                    stair_side, stair_key = stairs
+            stairs = (stair_side, stair_key) if stair_key is not None else None
+            previous_side, self.passage_stair_side_sample = self.passage_stair_side_sample, stairs
+            previous_uphill, self.passage_uphill_sample = self.passage_uphill_sample, uphill
+            if uphill is not None:
+                if previous_uphill is None or max(abs(a - b) for a, b in zip(previous_uphill, uphill)) > 85:
+                    return False
+                if not descending:
+                    self.passage_downstairs_direction = 1
+                    self.passage_downstairs_scans = 0
+                self.passage_downstairs_until = started + 12.0
+                descending = True
+            elif stair_side is not None:
+                if previous_side != stairs:
+                    self.action_status = "等待再次确认楼梯转角的下行方向"
+                    return False
+                self.passage_downstairs_until = started + 12.0
+                self.passage_downstairs_direction = -1 if stair_side == "a" else 1
+                descending = True
+            if planter is None and not descending and stair is not None:
+                planter = restaurant_planter(image, allow_clipped=True)
+            previous, self.passage_planter_sample = self.passage_planter_sample, planter
+            if planter and (previous is None or abs(planter[0] - previous[0]) > 90):
+                return False
+            if (planter and not descending and
+                    (min(planter[1], previous[1]) >= 650 or (stair is not None and min(planter[1], previous[1]) >= 540))):
+                # 从两帧门厅地标确认入口。低位箭头单独出现时仍按上层走位。
+                self.passage_downstairs_until = started + 12.0
+                self.passage_downstairs_direction = 1
+                self.passage_downstairs_scans = 0
+                descending = True
+            if descending or planter is not None:
+                self.passage_door_sample = self.passage_door_lock = None
+                self.passage_door_misses = 0
+            world, distance = quest_passage_reading(
+                image, lambda point: self._read_marker_distance(point, passage=True),
+                downstairs=descending, recover_caps=action.waypoint_arrows,
+            )
+            if not descending:
+                floor_hint = stair
+            stair = stair if descending else None
+            if not descending and planter is None:
+                if world and distance is not None and distance <= 4:
+                    doorway = (restaurant_doorway(image, world, nearby_arch=True) if action.waypoint_arrows
+                               else restaurant_doorway(image, world))
+                if doorway is None and self.passage_door_lock is not None:
+                    center, expires = self.passage_door_lock
+                    if started < expires:
+                        doorway = (restaurant_doorway(image, around=center, nearby_arch=True) if action.waypoint_arrows
+                                   else restaurant_doorway(image, around=center))
+                    else:
+                        self.passage_door_lock = None
+            previous, self.passage_door_sample = self.passage_door_sample, doorway
+            if doorway is not None and (previous is None or abs(doorway - previous) > 90):
+                return False
+            if doorway is not None:
+                self.passage_door_lock = doorway, started + 2.4
+                self.passage_door_misses = 0
+            elif self.passage_door_lock is not None and self.passage_door_misses < 2:
+                self.passage_door_misses += 1
+                self.action_status = "门框暂时离开视野，等待重新确认门厅"
+                return False
+            if (not descending and planter is None and doorway is None and self.passage_bar_walks < 5
+                    and world and (distance is not None and distance <= 3
+                                   or distance is None and abs(world[0] - 960) >= 550)):
+                bar_exit = restaurant_bar_exit(image)
+            previous, self.passage_bar_sample = self.passage_bar_sample, bar_exit
+            if bar_exit and bar_exit != previous:
+                return False
+            if not action.waypoint_arrows:
+                pending = world if distance is None and planter is None and doorway is None and not descending else None
+                previous, self.passage_arrow_sample = self.passage_arrow_sample, pending
+                if pending and (previous is None or max(abs(a - b) for a, b in zip(previous, pending)) > 55):
+                    return False
+        if action.waypoint_arrows and not (descending or planter is not None or doorway is not None or bar_exit):
+            # 通行箭头藏在前方布景里，优先读箭头边的米数，避开灯饰和可选交互标记。
+            if not action.passage:
+                world, distance = quest_passage_reading(
+                    image, lambda point: self._read_marker_distance(point, passage=True), recover_caps=True,
+                )
+            hint = floor_hint if distance is None else None
+            previous_hint, self.passage_floor_hint = self.passage_floor_hint, hint
+            if hint is not None and abs(hint[0] - 960) >= 135:
+                self.passage_arrow_sample = None
+                if previous_hint is None or max(abs(a - b) for a, b in zip(previous_hint, hint)) > 55:
+                    self.action_status = "等待再次确认低处路标的朝向"
+                    return False
+                waypoint_bearing = (hint[0] - 960) / 3
+                world = hint
+            elif world is not None and distance is None and abs(world[0] - 960) >= 620:
+                side = 1 if world[0] > 960 else -1
+                waypoint_bearing = side * 115
+                previous, self.passage_arrow_sample = self.passage_arrow_sample, side
+                if previous != side:
+                    self.action_status = "等待再次确认屏幕边缘的任务通行箭头"
+                    return False
+            else:
+                self.passage_arrow_sample = None
+            if distance is None and not waypoint_bearing:
+                # 目的地也可能换成普通主线菱形。没有米数的候选不参与走位。
+                world, distance = quest_reading(
+                    image, self._read_marker_distance, primary=True,
+                    read_compact_distance=lambda point: self._read_marker_distance(point, passage=True),
+                )
+                if distance is None:
+                    world = None
+        elif action.passage:
+            if action.waypoint_arrows:
+                self.passage_floor_hint = self.passage_arrow_sample = None
+        elif close_beacon is not None:
+            world, distance = close_beacon, self._read_marker_distance(close_beacon)
+        elif action.exit_marker or map_reading is None or abs(map_reading[0]) <= 46:
             large_exit_bearing = (ordinary_exit and map_reading is not None and map_reading[1] >= 25
                                   and abs(map_reading[0]) >= 55)
             recent_scan = (self.last_distance_scan_at is not None
                            and started - self.last_distance_scan_at < DISTANCE_SCAN_INTERVAL)
+            steady_map = (map_reading is not None and previous_map is not None
+                          and min(map_reading[1], previous_map[1]) >= 36
+                          and abs(map_reading[1] - previous_map[1]) <= 10
+                          and abs(map_reading[0] - previous_map[0]) <= 15)
+            cheap_tracking = (steady_map and recent_scan and not self.steering.stalled
+                              and not self.steering.detour_path and not action.search_area
+                              and not action.jump_gate and not action.exit_marker)
+            # 候车处的「旁听」也带米数。小地图上的主线标记还在远处时，排除近处读数。
+            ferry_target_far = "等待摆渡车" in names and map_reading is not None and map_reading[1] >= 42
             world, distance = quest_reading(
                 image, self._read_marker_distance, nearest=action.nearest, primary=action.primary,
-                distance_labels=self._distance_labels if action.map_guide and not large_exit_bearing else None,
+                distance_labels=(self._distance_labels if action.map_guide and not large_exit_bearing
+                                 and not cheap_tracking and not (ordinary_exit and recent_scan) else None),
                 exit_marker=action.exit_marker,
                 ordinary_exit=ordinary_exit,
                 previous_exit=self.exit_marker_pending if recent_scan and not large_exit_bearing else None,
+                read_compact_distance=lambda point: self._read_marker_distance(point, passage=True),
+                minimum_meters=6 if ferry_target_far else 0,
+                strict_primary=action.strict_primary,
             )
-        if action.exit_marker and world is not None and distance is None:
-            previous, self.exit_marker_pending = self.exit_marker_pending, world
-            if (previous is None or abs(previous[0] - world[0]) > 24 or abs(previous[1] - world[1]) > 24):
+        if action.passage:
+            self.passage_missing_frames = self.passage_missing_frames + 1 if world is None else 0
+        if beyond_ferry_hall and distance is None:
+            passage_point, passage_distance = quest_passage_reading(
+                image, lambda point: self._read_marker_distance(point, passage=True))
+            if passage_distance is not None:
+                world, distance = passage_point, passage_distance
+        if action.ferry_hall and (probe := self._probe_ferry_door(image, world, distance)) is not None:
+            return probe
+        if tower_office and (landing := self._follow_tower_office_landing(image, world, distance)) is not None:
+            return landing
+        if tower_office and not self.tower_office.exited:
+            crossing = self._cross_tower_office(image, world, distance, map_reading)
+            if crossing is not None:
+                return crossing
+        if crossing_door and close_beacon is None and not threshold:
+            self.close_exit_missing = max(0, self.close_exit_missing - 1)
+            if world is None and map_reading is None:
+                self.action_status = "门口标记消失，等待确认门后的目标"
                 return False
-            if not ordinary_exit:
+        if (world is not None and (
+                (action.strict_primary and distance is None)
+                or (action.exit_marker and not threshold and (close_beacon is not None or distance is None or tower_lobby)))):
+            previous, self.exit_marker_pending = self.exit_marker_pending, world
+            tolerance = 34 if tower_lobby and distance is not None else 24
+            if previous is None or max(abs(previous[0] - world[0]), abs(previous[1] - world[1])) > tolerance:
+                return False
+            if not (ordinary_exit or action.strict_primary):
                 self.exit_marker_pending = None
         else:
             self.exit_marker_pending = None
@@ -592,11 +2867,95 @@ class WindowsRouteDriver:
         if self.search_area_steering is not None and distance is None and map_reading is None:
             self.action_status = "等待重新看清任务搜索区"
             return False
+        previous_threshold = self.exit_threshold_sample
+        self.exit_threshold_sample = None
+        if threshold and world is not None and abs(world[0] - 960) <= (300 if tower_threshold else 135):
+            stable = previous_threshold is not None and max(abs(a - b) for a, b in zip(previous_threshold, world)) <= 32
+            if (distance is not None and distance <= 3) or (distance is None and stable):
+                self.exit_threshold_sample = world
+                if not stable or self.exit_threshold_walks >= 2:
+                    self.action_status = "等待确认已开的门和门后的任务标记"
+                    return False
+                stride = .76 if studio_opening else .66 if tower_threshold else .50
+                if not self._move_camera_or_character("w", stride):
+                    return False
+                self.exit_threshold_walks += 1
+                self.steering = QuestSteering()
+                self.action_status = "门已打开，直行越过门槛"
+                log.info(self.action_status)
+                return True
+        if not threshold and distance is not None and distance >= 12:
+            self.exit_threshold_walks = 0
         # 箭头与近处的任务标记重叠时，小地图方位可能在左右两侧跳变。
         use_exit_view = action.exit_marker and (world is not None or (map_reading is not None and map_reading[1] < 25))
         steering = replace(self.steering)
         previous_direction = steering.search_direction
-        if (ordinary_exit and distance is None and map_reading is not None and map_reading[1] >= 25
+        passage_scan = False
+        last_descent = self.passage_last_descent
+        motion = restaurant_motion_frame(image) if descending else None
+        progress = (motion is not None and self.passage_descent_frame is not None
+                    and restaurant_motion_clear(self.passage_descent_frame, motion))
+        carry_down = (descending and not exterior and self.passage_stair_carry > 0 and last_descent is not None
+                      and last_descent[0] != "w" and (progress or
+                          (last_descent[1] is not None and stair is not None
+                           and max(abs(a - b) for a, b in zip(last_descent[1], stair)) >= 15)))
+        if uphill is not None and abs(uphill[0] - 960) < 630:
+            command = "s", .87
+            self.passage_stair_carry = 3
+        elif stair_key is not None:
+            # 正面看到台阶立面就后退。镜头横对墙时，沿可见台阶的下行侧移动。
+            command = stair_key, .84
+            self.passage_stair_carry = 2
+        elif carry_down:
+            # 走下楼梯后窄窗逐渐离开画面。只在下行前后指示位置确实变化时续走。
+            command = last_descent[0], .60
+            self.passage_stair_carry -= 1
+        elif planter:
+            center, width = planter
+            # 凹窗变宽时提前沿右缘走向下行入口，给贴着墙的转弯留出空间。
+            rightward = max(0, min(width / 2 + 120, (width - 325) * 1.45))
+            bearing = center + rightward - 960
+            command = ("turn", round(max(-310, min(310, bearing * 1.28)))) if abs(bearing) > 130 else ("w", .58)
+        elif doorway is not None:
+            bearing = doorway - 960
+            command = ("turn", round(max(-330, min(330, bearing * 1.30)))) if abs(bearing) > 125 else ("w", .53)
+        elif descending:
+            from_stair = world is None and stair is not None
+            previous, self.passage_stair_sample = self.passage_stair_sample, stair if from_stair else None
+            if from_stair and (previous is None or abs(stair[0] - previous[0]) > 100):
+                self.action_status = "等待再次确认楼梯下行指示"
+                return False
+            target = world if world is not None else stair
+            offset = target[0] - 960 if target else None
+            facing_window = restaurant_window_ahead(image)
+            if offset is not None and abs(offset) <= 135 and not facing_window:
+                command = "w", .46
+                self.passage_downstairs_scans = 0
+            elif offset is not None and abs(offset) < 400 and not facing_window:
+                self.passage_downstairs_direction = 1 if offset > 0 else -1
+                command = "turn", self.passage_downstairs_direction * min(200, round(abs(offset) * .67))
+            else:
+                if self.passage_downstairs_scans >= 6:
+                    self.passage_downstairs_until = 0.0
+                    self.action_status = "下层路标丢失，重新确认门厅和上层通道"
+                    return False
+                command = "turn", self.passage_downstairs_direction * 210
+                self.passage_downstairs_scans += 1
+        elif waypoint_bearing:
+            # 无距离路标只提供朝向，楼梯走位仍要获得可通行的画面证据。
+            command = steering.turn_toward_exit(waypoint_bearing, action.key)
+        elif bar_exit:
+            command = bar_exit, .57
+        elif action.passage and (world is None or (distance is not None and distance <= 2
+                                                  and self.passage_near_moves >= 4)):
+            if world is None and self.passage_missing_frames < 2:
+                return False
+            # 贴近路标后从原地搜一下入口。限制次数；席位等边缘提示不会改变方向。
+            passage_scan = True
+            if self.passage_near_moves >= 4:
+                steering.search_direction = 1 if action.key == "d" else -1
+            command = steering._scan(action.key, 210)
+        elif (ordinary_exit and distance is None and map_reading is not None and map_reading[1] >= 25
                 and abs(map_reading[0]) >= 55 and not steering.detour_path
                 and (world is None or (abs(world[0] - 960) >= 620
                                        and (world[0] > 960) == (map_reading[0] > 0)))):
@@ -607,12 +2966,22 @@ class WindowsRouteDriver:
                 return False
             command = steering.turn_toward_exit(map_reading[0], action.key)
         elif map_reading is not None and distance is None and not use_exit_view:
-            command = steering.choose_from_map(map_reading, action.key, jump_gate=action.jump_gate)
+            open_world = not (action.jump_gate or action.search_area or action.stairs or action.exit_marker)
+            command = steering.choose_from_map(map_reading, action.key, jump_gate=action.jump_gate,
+                                               open_world=open_world)
         else:
             steering.map_turns = 0
             smooth = not (action.stairs or action.jump_gate or action.exit_marker or action.gravity_ramp)
-            command = steering.choose(world, distance, action.key, search=action.search, stairs=action.stairs,
-                                      ordinary_exit=ordinary_exit, smooth=smooth)
+            side = action.key
+            if (action.street_bridge and not steering.detours and not steering.detour_path and steering.stalled
+                    and world is not None and distance is not None):
+                side = street_detour_side(image) or side
+            clear_side = (tower_office_clear_side(image) if tower_office and steering.stalled
+                          and world is not None and distance is not None and 3 <= distance <= 5 else None)
+            command = steering.choose(world, distance, side, search=action.search, stairs=action.stairs,
+                                      ordinary_exit=ordinary_exit, smooth=smooth,
+                                      passage=action.passage or action.waypoint_arrows,
+                                      clear_side=clear_side)
         if command is None:
             self.steering = steering
             waiting = "任务标记不清楚或绕行未能推进"
@@ -623,24 +2992,343 @@ class WindowsRouteDriver:
             self.action_status = waiting
             return False
         operation, amount = command
+        if action.strict_primary and operation != "turn" and distance is None:
+            self.action_status = "主线星标只显示方向，等待距离或交互提示"
+            return False
+        descent_sample = None
+        if descending and operation != "turn":
+            point = world if operation == "w" and world is not None else stair
+            last = self.passage_last_descent
+            same_move = last is not None and last[0] == operation
+            if motion is not None and self.passage_descent_frame is not None:
+                stalled = same_move and not progress
+            else:
+                stalled = (same_move and point is not None and last[1] is not None
+                           and max(abs(a - b) for a, b in zip(last[1], point)) < 18)
+            self.passage_descent_stalls = self.passage_descent_stalls + 1 if stalled else 0
+            if self.passage_descent_stalls >= 1 and operation == stair_key:
+                correction = self.passage_descent_corrections
+                if correction >= 4:
+                    self.action_status = "台阶走位仍受阻，等待可靠的下行线索"
+                    return False
+                sign = -1 if stair_side == "a" else 1
+                if correction < 2:
+                    alternate = stair_side if stair_key == "s" else "s"
+                    operation = alternate if correction == 0 else ("d" if stair_side == "a" else "a")
+                    amount = .48
+                else:
+                    operation, amount = "turn", sign * 1550
+                self.passage_descent_corrections += 1
+                self.passage_descent_stalls = 0
+            elif self.passage_descent_stalls >= 2:
+                if self.passage_descent_corrections >= 3:
+                    self.action_status = "台阶走位仍受阻，等待可靠的下行线索"
+                    return False
+                # 标记连续三次没有变动。沿梯道弯向做一次修正，再重新看台阶。
+                sign = -1 if operation == "a" or (operation == "s" and uphill is not None and uphill[0] < 960) else 1
+                operation, amount = "turn", sign * 420
+                self.passage_descent_corrections += 1
+                self.passage_descent_stalls = 0
+            if operation != "turn":
+                descent_sample = operation, point
+        if (action.passage and distance is None and not waypoint_bearing and not passage_scan and not descending
+                and planter is None and doorway is None and not bar_exit and world is not None):
+            if operation == "turn":
+                limit = 185 if abs(world[0] - 960) >= 600 else 110
+                amount = max(-limit, min(limit, amount))
+            else:
+                amount = min(amount, .55)
         if action.exit_marker and distance is None and operation == "w" and not steering.detours:
-            amount = min(amount, .52)
-        decision_time = time.monotonic() - started
+            amount = min(amount, .62 if close_beacon is not None else .52)
+        input_at = time.monotonic()
         if not self._move_camera_or_character(operation, amount):
             return False
+        if action.passage:
+            self.passage_last_descent = descent_sample
+            self.passage_descent_frame = motion if descent_sample is not None else None
+            if operation == "turn":
+                # A post-turn beacon shift is camera motion and cannot justify another reverse step.
+                self.passage_stair_carry = 0
+                self.passage_stair_sample = self.passage_uphill_sample = self.passage_stair_side_sample = None
+        if action.passage and not passage_scan:
+            if bar_exit:
+                self.passage_bar_walks += 1
+                self.passage_near_moves = 0
+                steering.stalled = 0
+                steering.last_move = None
+            elif distance is not None and distance <= 2 and planter is None and operation != "turn":
+                self.passage_near_moves += 1
+            elif (distance is not None and distance >= 4) or planter:
+                self.passage_near_moves = 0
+        input_time = time.monotonic() - input_at
+        previous_input_at, self.route_last_input_at = self.route_last_input_at, input_at
         self.steering = steering
         self.action_status = f"已定位任务标记，最近动作 {operation} {amount}"
         self._steer_probe += 1
         reversed_at_exit = ordinary_exit and operation == "turn" and world is not None and distance is None and (
             previous_direction == -steering.search_direction and previous_direction != 0
         )
-        if self._steer_probe % 5 == 1 or operation in ("a", "d", "s") or reversed_at_exit:
+        if action.passage or self._steer_probe % 5 == 1 or operation in ("a", "d", "s") or reversed_at_exit:
             metric = f"{distance:.0f}" if distance is not None else "未知"
             point = f"{world[0]:.0f}, {world[1]:.0f}" if world else "暂不可见"
             if map_reading is not None:
                 point += f"，小地图方位 {map_reading[0]:.0f}°"
-            log.info(f"追踪目标（画面 {point}，游戏距离 {metric} 米），{operation} {amount}，"
-                     f"走位判断 {decision_time:.2f} 秒")
+            cadence = f"，两次输入相隔 {input_at - previous_input_at:.2f} 秒" if previous_input_at is not None else ""
+            scene = f"凹窗（{planter[0]:.0f}，宽 {planter[1]}），" if planter else "搜通道，" if passage_scan else ""
+            if descending:
+                stair_note = f"脚边指示 {stair[0]}，" if stair is not None and world is None else ""
+                if uphill is not None:
+                    stair_note += f"确认上行梯口在 {uphill[0]}，"
+                elif stair_side is not None:
+                    stair_note += f"沿可见台阶向{'左' if stair_side == 'a' else '右'}，"
+                scene = f"下行交接，{scene}{stair_note}"
+            elif bar_exit:
+                scene = "沿吧台外侧绕行，"
+            elif doorway is not None:
+                scene = f"对准门口（{doorway:.0f}），"
+            log.info(f"追踪目标（画面 {point}，游戏距离 {metric} 米），{scene}{operation} {amount}，"
+                     f"截图 {self.route_capture_seconds:.2f} 秒，检查点 {self.route_check_seconds:.2f} 秒，"
+                     f"走位判断 {input_at - started:.2f} 秒，输入 {input_time:.2f} 秒{cadence}")
+        return True
+
+    def _follow_gravity_waypoint(self, image, action, started):
+        point = gravity_waypoint_reading(image)
+        previous, self.gravity_waypoint = self.gravity_waypoint, point
+        floor_marker = studio_floor_quest_marker(image) if point is None else None
+        last_marker, self.gravity_floor_marker = self.gravity_floor_marker, floor_marker
+        if floor_marker is not None:
+            if last_marker is None or max(abs(a - b) for a, b in zip(last_marker, floor_marker)) > 42:
+                self.action_status = "等待确认翻转后的同层任务标记"
+                return False
+            if self.gravity_waypoint_moves >= 24:
+                self.action_status = "已达到演播厅同层走位上限"
+                return False
+            self.gravity_steering = GravityRampSteering()
+            self.gravity_entrance = self.gravity_entrance_last_walk = None
+            self.gravity_entrance_last_input = None
+            self.gravity_entrance_orbit_side = None
+            x, y = floor_marker
+            offset = x - 960
+            if abs(offset) > 105:
+                command = "turn", round(max(-225, min(225, offset * .70)))
+            else:
+                command = "w", .42 if y >= 570 else .68
+            if not self._move_camera_or_character(*command):
+                return False
+            self.gravity_waypoint_moves += 1
+            self.action_status = f"追踪同层任务标记（{x}，{y}），{command[0]} {command[1]}"
+            log.info(self.action_status)
+            return True
+        entrance = gravity_ramp_entrance(image)
+        # A separate lip and flat floor mean we're still at the entrance. Do not
+        # let a glowing side wall and a centered elevated pin take over the walk.
+        path = gravity_ramp_path(image) if entrance is None else None
+        if path is not None and not self.gravity_steering.active:
+            aligned_pin = point is not None and not point[2] and all(
+                left - 52 <= point[0] <= right + 52 for left, right in (path.near, path.ahead))
+            # When the verified foot passes into the foreground, the continuous surface takes over.
+            last_foot = self.gravity_entrance_last_walk
+            at_entrance = last_foot is not None and last_foot.y >= 700 and all(
+                left - 52 <= last_foot.x <= right + 52 for left, right in (path.near, path.ahead))
+            if at_entrance and abs(path.forward_offset()) <= 120:
+                path = replace(path, guided=True)
+            elif not aligned_pin:
+                path = None
+        if entrance is not None:
+            self.gravity_steering = GravityRampSteering()
+            self.gravity_entrance_missing = 0
+        tracking, command = self.gravity_steering.choose(path, action.key)
+        searching = False
+        approaching_entrance = False
+        recovering_entrance = False
+        orbit_side = None
+        if tracking:
+            if command is None:
+                self.action_status = "等待确认重力坡道的连续路面和转场"
+                return False
+            label = "沿重力坡道"
+        elif entrance is not None:
+            prior_entrance, self.gravity_entrance = self.gravity_entrance, entrance
+            if prior_entrance is None or not entrance.agrees_with(prior_entrance):
+                self.action_status = "已找到重力坡脚，等待再次确认坡脚位置"
+                return False
+            if self.gravity_waypoint_moves >= 24 or self.gravity_entrance_stalls >= 2:
+                self.action_status = "重力坡脚走位没有推进，已停止尝试"
+                return False
+            x, y = entrance.x, entrance.y
+            offset = x - 960
+            rise = entrance.uphill_x - x
+            last = self.gravity_entrance_last_input
+            if last is not None:
+                previous_entrance = last[2]
+                drift = max(abs(x - previous_entrance.x), abs(y - previous_entrance.y),
+                            abs(entrance.uphill_x - previous_entrance.uphill_x))
+                if drift < 15:
+                    self.gravity_entrance_stalls += 1
+                else:
+                    self.gravity_entrance_stalls = 0
+            if last is not None and self.gravity_entrance_stalls and last[0] in ("a", "d"):
+                command = "s", .34
+            elif y >= 730 and abs(rise) > 345:
+                # From the side, the curved panel is not the entrance. Move to
+                # the flat end before turning the camera along the uphill axis.
+                side = "a" if rise > 0 else "d"
+                if self.gravity_entrance_orbit_side is None and abs(offset) <= 125:
+                    command = side, .43
+                    orbit_side = side
+                else:
+                    command = "turn", round(max(-340, min(340, rise * .65)))
+            elif self.gravity_entrance_orbit_side is not None and abs(rise) > 230 and abs(offset) <= 310:
+                command = "turn", round(max(-275, min(275, rise * .66)))
+            elif y >= 750 and abs(offset) > 88:
+                command = ("a" if offset < 0 else "d"), min(.46, .15 + abs(offset) / 1350)
+            elif abs(offset) > (88 if y >= 750 else 78):
+                command = "turn", round(max(-165, min(165, offset * .58)))
+            elif last is not None and self.gravity_entrance_stalls and abs(rise) > 180:
+                command = "turn", round(max(-180, min(180, rise * .48)))
+            else:
+                command = "w", .43 if abs(rise) > 180 else .76 if y >= 820 else .61
+            label = f"对齐重力坡脚（{x}，{y}），坡向 {entrance.uphill_x}"
+            approaching_entrance = True
+        elif self.gravity_entrance_last_input is not None:
+            self.gravity_entrance = None
+            self.gravity_entrance_missing += 1
+            if self.gravity_entrance_missing <= 2:
+                self.action_status = "坡脚暂时离开画面，等待镜头稳定"
+                return False
+            if self.gravity_entrance_recoveries >= 2:
+                self.action_status = "坡脚位置仍未确认，已停止恢复动作"
+                return False
+            operation, amount, last_foot = self.gravity_entrance_last_input
+            if self.gravity_entrance_orbit_side is not None and operation in ("a", "d"):
+                direction = 1 if self.gravity_entrance_orbit_side == "a" else -1
+                command = "turn", direction * 245
+            elif operation == "turn":
+                command = "turn", round(-amount * .70)
+            elif operation in ("a", "d"):
+                command = ("d" if operation == "a" else "a"), .20
+            else:
+                command = "s", .23
+            label = f"回到最近确认的坡脚附近（{last_foot.x}，{last_foot.y}）"
+            recovering_entrance = True
+        else:
+            if self.gravity_entrance is not None:
+                self.gravity_entrance = None
+                self.action_status = "坡脚短暂离开画面，等待确认坡面"
+                return False
+            stable = (point is not None and previous is not None and point[2] == previous[2] and
+                      max(abs(point[0] - previous[0]), abs(point[1] - previous[1])) <= 36)
+            elevated = stable and point[1] <= 260
+            lost_in_scan = point is None and previous is None and self.gravity_waypoint_scans > 0
+            if elevated or lost_in_scan:
+                if self.gravity_waypoint_scans >= 8:
+                    self.action_status = "高处路标下方未确认坡脚，已停止试探走位"
+                    return False
+                searching = True
+                if elevated and self.gravity_waypoint_last_walk is not None:
+                    command = "s", min(.44, self.gravity_waypoint_last_walk)
+                    label = "路标升高，退回上一步重新确认坡脚"
+                else:
+                    command = "turn", 135 if action.key == "d" else -135
+                    label = "转向寻找通往高处路标的坡脚"
+            elif not stable:
+                self.action_status = "等待确认重力坡道的中途路标"
+                return False
+            else:
+                if self.gravity_waypoint_moves >= 24:
+                    self.action_status = "已达到中途路标跟随上限"
+                    return False
+                x, y, edge = point
+                offset = x - 960
+                if edge or abs(offset) > 125:
+                    command = "turn", round(max(-165, min(165, offset * .43)))
+                else:
+                    command = "w", .42 if y > 620 else .66
+                label = f"重力坡道中途路标（{x:.0f}, {y:.0f}）"
+        input_at = time.monotonic()
+        if not self._move_camera_or_character(*command):
+            return False
+        if tracking:
+            self.gravity_steering.moved(command[0], path)
+            self.gravity_waypoint_last_walk = None
+            self.gravity_entrance = self.gravity_entrance_last_walk = None
+            self.gravity_entrance_last_input = None
+            self.gravity_entrance_recoveries = 0
+            self.gravity_entrance_orbit_side = None
+        elif approaching_entrance:
+            self.gravity_waypoint_moves += 1
+            self.gravity_waypoint_last_walk = None
+            self.gravity_entrance_last_input = *command, entrance
+            self.gravity_entrance_last_walk = entrance if command[0] == "w" else None
+            if orbit_side is not None:
+                self.gravity_entrance_orbit_side = orbit_side
+        elif recovering_entrance:
+            self.gravity_entrance_missing = 0
+            self.gravity_entrance_recoveries += 1
+            self.gravity_entrance_last_walk = None
+            self.gravity_entrance_last_input = *command, last_foot
+        elif searching:
+            self.gravity_waypoint_scans += 1
+            self.gravity_waypoint_last_walk = None
+        else:
+            self.gravity_waypoint_moves += 1
+            self.gravity_waypoint_last_walk = command[1] if command[0] == "w" else None
+        self.action_status = f"{label}，{command[0]} {command[1]}"
+        log.info(f"{self.action_status}，截图 {self.route_capture_seconds:.2f} 秒，"
+                 f"检查点 {self.route_check_seconds:.2f} 秒，走位判断 {input_at - started:.2f} 秒")
+        return True
+
+    def _follow_street_bridge(self):
+        tracker = self.street_bridge_steering
+        reading = street_bridge_reading(self.frame[0])
+        owns_movement, command = tracker.choose(reading)
+        if not owns_movement:
+            if tracker.complete:
+                log.info("已穿过连接桥并转入西侧主路，恢复追踪任务标记")
+            return None
+        if command is None:
+            self.action_status = "连接桥暂未确认可走的方向，等待下一帧"
+            return False
+        operation, amount = command
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        tracker.moved(reading, operation)
+        self.action_status = f"连接桥相对位置（{reading.x}, {reading.y}），走位 {operation} {amount}"
+        log.info(self.action_status)
+        return True
+
+    def _follow_street_lane(self, image):
+        tracker = self.street_lane_steering
+        reading = street_lane_reading(image)
+        owns_movement, command = tracker.choose(reading)
+        if not owns_movement:
+            return None
+        if command is None:
+            self.action_status = "等待确认花坛外侧通路"
+            return False
+        operation, amount = command
+        if not self._move_camera_or_character(operation, amount):
+            return False
+        tracker.moved(operation)
+        self.action_status = f"沿花坛外侧通路（相对方向 {reading.bearing:.0f}°），{operation} {amount}"
+        log.info(self.action_status)
+        return True
+
+    def _follow_street_stairs(self, image):
+        if self.street_stair_steps >= 3:
+            return None
+        reading = street_stair_reading(image)
+        previous, self.street_stair_pending = self.street_stair_pending, reading
+        if reading is None:
+            return None
+        if previous is None or max(abs(reading[0] - previous[0]), abs(reading[1] - previous[1])) > 45:
+            self.action_status = "等待再次确认上层任务标记和双侧踏步灯"
+            return False
+        if not self._move_camera_or_character("w", 1.05):
+            return False
+        self.street_stair_steps += 1
+        self.action_status = "已确认上层目标和脚前楼梯，沿踏步直行"
+        log.info(self.action_status)
         return True
 
     def _follow_search_area(self, reading, side):
@@ -670,12 +3358,14 @@ class WindowsRouteDriver:
     def _move_camera_or_character(self, operation, amount):
         if not self._has_focus():
             return False
-        if operation == "turn":
+        if operation in ("turn", "pitch"):
+            dx, dy = (amount, 0) if operation == "turn" else (0, amount)
             handler = auto.input_handler
-            if handler.is_background:
-                return handler.mouse_move_relative(amount, 0) is not False
+            if handler.is_background and self.steer_action is None:
+                return handler.mouse_move_relative(dx, dy) is not False
             from module.automation.windows_input import WindowsInputApi
-            WindowsInputApi().mouse_move_relative(amount, 0)
+            pause_ctl.check_stop()
+            WindowsInputApi().mouse_move_relative(dx, dy)
             return True
         return auto.press_key(operation, amount) is not False
 
@@ -2032,11 +4722,33 @@ class WindowsRouteDriver:
         return (x - 10, y - 6), (x + 10, y + 6)
 
     def _phone_reply(self):
-        if not phone_reply_row(self.frame[0], Crop.PHONE_MSG) or not self._match(PHONE_THREAD):
+        if self._match(COURTYARD_PHONE_SCENE):
+            return self._read_phone_reply(Crop.PHONE_MSG)
+        if (phone_reply_row(self.frame[0], FERRY_PHONE_REPLY.crop)
+                and self._match(FERRY_PHONE_SCENE) and (target := self._match(FERRY_PHONE_REPLY))):
+            return FERRY_PHONE_REPLY.target, target
+        rows = [crop for crop in PHONE_REPLY_ROWS if phone_reply_row(self.frame[0], crop)]
+        if not rows:
             return None
+        # 刚确认的群聊会滚动正文，后续回复仍须在同一群标题下识别到按钮。
+        confirmed_thread = self.movie_phone_header is not None and self._match(self.movie_phone_header)
+        if not confirmed_thread:
+            for scene, (header, _) in FOLLOWUP_PHONE_THREADS.items():
+                if self._match(scene):
+                    self.movie_phone_header = header
+                    confirmed_thread = True
+                    break
+        for crop in rows:
+            if (confirmed_thread or self._match(PHONE_THREAD) or self._match(STUDIO_PHONE_SCENE)
+                    or (crop == Crop.PHONE_MSG and self._match(MARCH_PHONE_SCENE))):
+                if reply := self._read_phone_reply(crop):
+                    return reply
+        return None
+
+    def _read_phone_reply(self, crop):
         previous = auto.ocr_result
         try:
-            with self._crop(Crop.PHONE_MSG):
+            with self._crop(crop):
                 auto.perform_ocr()
                 label = "".join(text.strip() for _, (text, confidence) in auto.ocr_result if confidence >= .75)
                 if not label:
@@ -2047,6 +4759,25 @@ class WindowsRouteDriver:
                 return label, target
         finally:
             auto.ocr_result = previous
+
+    def dismiss_story_reward(self):
+        """任务栏可能露在物品弹窗后面。确认弹窗收尾后再恢复走位。"""
+        close = self._match(STORY_ITEM_DISMISS)
+        if not close or not self._match(STORY_ITEM_TITLE):
+            if self.story_reward_clicked:
+                log.info("已确认剧情物品弹窗关闭")
+            self.story_reward_frame = None
+            self.story_reward_clicked = False
+            return None
+        if self.story_reward_clicked or self.story_reward_frame is self.frame:
+            return False
+        previous, self.story_reward_frame = self.story_reward_frame, self.frame
+        if previous is None or not self._click(close):
+            return False
+        self.story_reward_clicked = True
+        self.steer_action = self.movie_pending = None
+        log.info("已点击剧情物品弹窗，等待关闭")
+        return True
 
     def _watch_field_report(self, close_phone, now):
         self.movie_present = now
@@ -2075,16 +4806,53 @@ class WindowsRouteDriver:
             self.action_status = "已翻阅外勤专员短信，等待末条消息"
             log.info(self.action_status)
 
+    def _story_option_key(self, target):
+        """Return the key for a matched row in top-to-bottom order."""
+        with self._crop(OPTIONS[0].crop):
+            boxes = [box for marker in OPTIONS for box in (
+                auto.find_element(marker.target, "image_with_multiple_targets", marker.threshold,
+                                  take_screenshot=False) or ())]
+        if not boxes:
+            return None
+        centers = sorted((top + bottom) / 2 for (_, top), (_, bottom) in boxes)
+        tolerance = max(bottom - top for (_, top), (_, bottom) in boxes) / 2
+        rows = []
+        for y in centers:
+            if not rows or y - rows[-1] > tolerance:
+                rows.append(y)
+        if len(rows) > 4:
+            return None
+        target_y = (target[0][1] + target[1][1]) / 2
+        matches = [index for index, y in enumerate(rows, start=1) if abs(y - target_y) <= tolerance]
+        return str(matches[0]) if len(matches) == 1 else None
+
+    def _choose_story_option(self, target, now):
+        if self.movie_option_key is None and (key := self._story_option_key(target)):
+            if not self._has_focus():
+                return False
+            self.movie_option_key = now, target
+            if auto.press_key(key, .12) is not False:
+                log.info(f"已按 {key} 选择对话选项，等待画面确认")
+            return False
+        if self.movie_option_key is not None:
+            sent_at, original = self.movie_option_key
+            if (now - sent_at < STORY_KEY_RECEIPT_DELAY
+                    or abs(target[0][1] - original[0][1]) > max(8, original[1][1] - original[0][1])):
+                return False
+        return self._click(target)
+
     def play_story(self):
-        """让游戏自动播完语音和过场。仅对已识别的控件或对话选项发送输入。"""
+        """让语音原速播完，并报告可见的剧情进展或已提交的短信操作。"""
         if self.frame is None or not self._has_focus():
             self.movie_pending = None
-            return
+            return False
+        if (receipt := self.dismiss_story_reward()) is not None:
+            return receipt
         now = time.monotonic()
         close_phone = self._match(PHONE_CLOSE)
         if close_phone and self._match(FIELD_REPORT_PHONE_SCENE):
             self._watch_field_report(close_phone, now)
-            return
+            return False
         if close_phone and self._match(PHONE_FINISHED):
             self.movie_present = now
             if self.movie_pending is None or self.movie_pending[0] != "close-phone":
@@ -2092,8 +4860,10 @@ class WindowsRouteDriver:
             elif (now - self.movie_pending[1] >= CHOICE_DELAY and "close-phone" not in self.movie_acted
                   and self._click(close_phone)):
                 self.movie_acted.add("close-phone")
+                self.movie_phone_header = None
                 log.info("短信已显示对话结束，关闭短信并继续播放剧情")
-            return
+                return True
+            return False
         if reply := self._phone_reply():
             label, target = reply
             candidate = "phone-reply", label
@@ -2102,18 +4872,26 @@ class WindowsRouteDriver:
                 self.movie_pending = candidate, now
             elif (now - self.movie_pending[1] >= CHOICE_DELAY and candidate not in self.movie_acted
                   and self._click(target)):
+                # 新回复成功发送后，下一封短信也要能独立确认并关闭。
+                self.movie_acted.discard("close-phone")
                 self.movie_acted.add(candidate)
                 self.action_status = "已选择剧情短信回复"
                 log.info(self.action_status)
-            return
+                return True
+            return False
         battle_off = self._match(AUTO_BATTLE_OFF)
         if battle_off:
             self.movie_pending = None
             if not self.battle_toggled and self._has_focus():
                 self.battle_toggled = auto.press_key(cfg.get_game_hotkey("hotkey_auto_battle", "v")) is not False
-            return
+            return False
         self.battle_toggled = False
 
+        if self._match(FIELD):
+            self.movie_pending = self.movie_observation = None
+            self.movie_option_key = None
+            self.movie_acted.difference_update(("option", "space"))
+            return False
         advance = bool(self._match(CONTINUE))
         option = next((box for marker in OPTIONS if (box := self._match(marker))), None)
         if not self._match(HIDE) and not ((advance or option) and self._match(DIALOG_LOG)):
@@ -2121,12 +4899,21 @@ class WindowsRouteDriver:
             self.movie_observation = None
             if self.movie_present is not None and now - self.movie_present > 3:
                 self.movie_acted.clear()
-            return
+                self.movie_option_key = None
+            return False
         self.movie_present = now
         play_off, speed_on = dialogue_buttons(self.frame[0])
         if option is None and self._match(MEETING_SUBTITLE):
             option = self._match(MEETING_CHOICE)
         observation = (play_off, speed_on, advance, bool(option))
+        # 遮挡的倍速按钮不影响对进度的判断。是否操作播放控件仍由各自的证据决定。
+        previous = self.movie_observation
+        progress = bool(previous and ((advance and not previous[2]) or (previous[3] and not option)))
+        if not option and (advance or (previous is not None and not previous[3])):
+            self.movie_acted.discard("option")
+            self.movie_option_key = None
+        if not advance and (option or (previous is not None and not previous[2])):
+            self.movie_acted.discard("space")
         if observation != self.movie_observation:
             log.info(f"剧情控件检查：自动播放关闭={play_off}，倍速开启={speed_on}，继续={advance}，选项={bool(option)}")
             self.movie_observation = observation
@@ -2136,21 +4923,36 @@ class WindowsRouteDriver:
         elif play_off and speed_on is False and advance and "play" not in self.movie_acted:
             candidate, target = "play", self._toolbar_button(PLAY_X)
         elif option:
-            candidate, target, delay = ("option", option), option, CHOICE_DELAY
+            # 同一个菜单的匹配位置可能轻微漂移，也可能在两行间切换。
+            # 连续确认菜单，按键未接续时使用当前帧刚识别到的按钮框。
+            candidate, target, delay = "option", option, CHOICE_DELAY
+        elif advance and play_off is True and speed_on is False:
+            # 游戏原速自动播放优先。只有确认自动播放关闭且可继续时才用空格。
+            candidate, delay = "space", CHOICE_DELAY
         if not candidate:
             self.movie_pending = None
             self.movie_acted = {key for key in self.movie_acted if isinstance(key, str)}
             self.action_status = "对话由游戏自动播放" if "play" in self.movie_acted else "等待可确认的剧情控件"
-            return
+            return progress
         if self.movie_pending is None or self.movie_pending[0] != candidate:
             self.movie_pending = candidate, now
-            return
-        if now - self.movie_pending[1] >= delay and candidate not in self.movie_acted and self._click(target):
+            return progress
+        if now - self.movie_pending[1] < delay or candidate in self.movie_acted:
+            return progress
+        if candidate == "option":
+            acted = self._choose_story_option(target, now)
+        elif candidate == "space":
+            acted = self._has_focus() and auto.press_key("space", .12) is not False
+        else:
+            acted = self._click(target)
+        if acted:
             self.movie_acted.add(candidate)
-            self.action_status = {"speed": "已请求恢复原速", "play": "已请求启用游戏自动播放"}.get(
+            self.action_status = {"speed": "已请求恢复原速", "play": "已请求启用游戏自动播放",
+                                  "space": "已按空格推进对白"}.get(
                 candidate, "已选择画面上的对话选项")
             log.info(self.action_status)
             self.movie_pending = None
+        return progress
 
 
 class WindowsChestDriver(WindowsRouteDriver):
@@ -2376,6 +5178,52 @@ class WindowsChestDriver(WindowsRouteDriver):
         return False
 
 
+def _ensure_visible_game_client(controller):
+    """Keep foreground captures and clicks inside the current monitor."""
+    import pywintypes
+    import win32api
+    import win32con
+
+    handle = controller.get_window_handle()
+    if not handle:
+        return False
+    try:
+        monitor = win32api.MonitorFromWindow(handle, win32con.MONITOR_DEFAULTTONEAREST)
+        info = win32api.GetMonitorInfo(monitor)
+        screen_left, screen_top, screen_right, screen_bottom = info["Monitor"]
+
+        def client_visible():
+            _, _, width, height = win32gui.GetClientRect(handle)
+            x, y = win32gui.ClientToScreen(handle, (0, 0))
+            return (width > 0 and height > 0 and screen_left <= x <= screen_right - width
+                    and screen_top <= y <= screen_bottom - height)
+
+        if client_visible():
+            return True
+        left, top, right, bottom = win32gui.GetWindowRect(handle)
+        work_left, work_top, work_right, work_bottom = info["Work"]
+        width, height = right - left, bottom - top
+        if not (0 < width <= work_right - work_left and 0 < height <= work_bottom - work_top):
+            return False
+        x = min(max(left, work_left), work_right - width)
+        y = min(max(top, work_top), work_bottom - height)
+        if (x, y) == (left, top):
+            return False
+        flags = win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER | win32con.SWP_NOSIZE | win32con.SWP_ASYNCWINDOWPOS
+        pause_ctl.checkpoint()
+        win32gui.SetWindowPos(handle, 0, x, y, 0, 0, flags)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            pause_ctl.checkpoint()
+            if client_visible():
+                log.info("已将游戏窗口移回显示器可见范围")
+                return True
+            time.sleep(.05)
+    except pywintypes.error as error:
+        log.debug(f"无法核对游戏窗口的可见范围：{error}")
+    return False
+
+
 def run(mode, run_session):
     path = Path(data_dir()) / "field_routes" / f"{mode}.json"
     if mode == "story" and not path.exists():
@@ -2394,6 +5242,11 @@ def run(mode, run_session):
     controller = game.get_game_controller()
     if not controller.switch_to_game(force=True):
         run_session.note(reason="field_route_game_not_ready", error="无法切换到前台游戏窗口")
+        return False
+    if not _ensure_visible_game_client(controller):
+        message = "游戏画面超出屏幕可见范围，请将游戏窗口移回屏幕内或在游戏内切换全屏"
+        log.warning(message)
+        run_session.note(reason="field_route_window_clipped", error=message)
         return False
     active_clock = lambda: time.monotonic() - pause_ctl.paused_seconds
     pause_time = lambda: pause_ctl.paused_seconds

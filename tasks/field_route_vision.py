@@ -1,7 +1,7 @@
 """从前台游戏画面读取任务标记，并逐次判断走位是否推进。"""
 
 from dataclasses import dataclass
-from math import atan2, degrees, hypot
+from math import atan2, cos, degrees, hypot, sin
 import re
 from unicodedata import normalize
 
@@ -28,14 +28,132 @@ def _edge_pointer(mask, x, y):
                for _, _, w, h, count in stats[1:])
 
 
-def _world_markers(image, *, relaxed=False, primary=False):
-    """返回屏幕上的候选标记。宽松匹配必须由下方距离读数确认。"""
-    left, top, right, bottom = 228, 72 if primary else 105, 1692, 924
+def _passage_arrow(hsv, yellow, center_x, center_y):
+    """通行标记的金色上下尖角之间有一支白色横箭头。"""
+    x, y = round(center_x), round(center_y)
+    if not (21 <= x < hsv.shape[1] - 21 and 18 <= y < hsv.shape[0] - 19):
+        return False
+    area = hsv[y - 18:y + 19, x - 13:x + 9]
+    highlights = (area[:, :, 1] <= 77) & (area[:, :, 2] >= 213)
+    if highlights[:11].mean() > .20 or highlights[26:].mean() > .20:
+        return False  # 灯具的高亮会延伸到箭头上下，不只出现在中央。
+    pale = highlights[12:25]
+    if pale.mean() < .055 or pale.mean() > .35 or np.max(pale.sum(axis=1)) < 7:
+        return False
+    if any(np.count_nonzero(piece) < 3 for piece in np.array_split(pale, 3, axis=1)):
+        return False
+    # 同一个图标右边有独立竖线。利用它排除吊灯和座椅的短反光。
+    edge = hsv[y - 8:y + 9, x + 6:x + 12]
+    bright_edge = (edge[:, :, 1] <= 89) & (edge[:, :, 2] >= 197)
+    if np.max(bright_edge.sum(axis=0)) < 10:
+        return False
+    caps = (yellow[y - 15:y - 6, x - 7:x + 7], yellow[y + 5:y + 16, x - 7:x + 7])
+    return all(.18 <= np.count_nonzero(cap) / cap.size <= .76 for cap in caps)
+
+
+def _compact_passage_arrow(pale, yellow, x, y):
+    """贴近下层入口时，缩小的白箭头与右侧竖线会在闭运算后相连。"""
+    if not (11 <= x < pale.shape[1] - 11 and 13 <= y < pale.shape[0] - 13):
+        return False
+    shaft = pale[y - 3:y + 4, x - 8:x + 4]
+    line = pale[y - 6:y + 7, x + 4:x + 9]
+    if np.max(np.count_nonzero(shaft, axis=1)) < 8 or np.max(np.count_nonzero(line, axis=0)) < 10:
+        return False
+    if np.count_nonzero(pale[y - 5:y + 6, x + 4:x + 5]) > 3:
+        return False  # 原始掩码必须保留箭身与竖线之间的间隔。
+    caps = (yellow[y - 12:y - 5, x - 7:x + 6], yellow[y + 5:y + 12, x - 7:x + 6])
+    return all(.20 <= np.count_nonzero(cap) / cap.size <= .73 for cap in caps)
+
+
+def _lit_exit_arrow(image):
+    """Find a centered passage arrow even when the door glow joins the gold outline."""
+    left, top, right, bottom = 795, 179, 1128, 701
+    width, height = image.size
+    tile = image.crop((round(left * width / 1920), round(top * height / 1080),
+                       round(right * width / 1920), round(bottom * height / 1080)))
+    rgb = np.asarray(tile.resize((right - left, bottom - top)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    pale = cv2.inRange(hsv, (0, 0, 213), (179, 77, 255))
+    gold = cv2.inRange(hsv, (10, 74, 150), (43, 255, 255))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(pale, 8)
+    targets = []
+    for x, y, w, h, count in shapes[1:]:
+        if not (11 <= w <= 17 and 7 <= h <= 13 and 32 <= count <= 105):
+            continue
+        cx, cy = x + w // 2 + 1, y + h // 2
+        if not (20 <= cx < pale.shape[1] - 20 and 20 <= cy < pale.shape[0] - 20):
+            continue
+        arrow = pale[y:y + h, x:x + w]
+        if (np.count_nonzero(arrow[:, :3]) < 5 or np.count_nonzero(arrow[:2, w // 2:]) < 3
+                or np.count_nonzero(arrow[-2:, w // 2:]) < 2):
+            continue
+        bar = pale[cy - 8:cy + 9, x + w + 2:x + w + 7]
+        if np.max(np.count_nonzero(bar, axis=0)) < 12:
+            continue
+        caps = (gold[cy - 15:cy - 6, cx - 7:cx + 7], gold[cy + 5:cy + 16, cx - 7:cx + 7])
+        if all(.20 <= np.count_nonzero(cap) / cap.size <= .76 for cap in caps):
+            targets.append((float(left + cx), float(top + cy)))
+    return targets[0] if len(targets) == 1 else None
+
+
+def _world_hsv(image, primary, *, bottom=924):
+    left, top, right = 228, 72 if primary else 105, 1692
     width, height = image.size
     patch = image.crop((round(left * width / 1920), round(top * height / 1080),
                         round(right * width / 1920), round(bottom * height / 1080)))
     patch = patch.resize((right - left, bottom - top)).convert("RGB")
-    hsv = cv2.cvtColor(np.asarray(patch), cv2.COLOR_RGB2HSV)
+    return cv2.cvtColor(np.asarray(patch), cv2.COLOR_RGB2HSV), left, top
+
+
+def _passage_points(image, *, recover_caps=False):
+    # 金色坐席或灯条可与外圈连成一片。从白色箭身找中心，再核对上下金色尖角。
+    hsv, left, top = _world_hsv(image, True, bottom=1000)
+    yellow = cv2.inRange(hsv, (10, 74, 150), (43, 255, 255))
+    pale = cv2.inRange(hsv, (0, 0, 213), (179, 77, 255))
+    pale[:410 - top, :300 - left] = 0
+    joined = cv2.morphologyEx(pale, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
+    points = []
+
+    def add_point(center_x, center_y):
+        point = float(center_x + left), float(center_y + top)
+        if not any(hypot(point[0] - x, point[1] - y) <= 8 for x, y in points):
+            points.append(point)
+
+    for x, y, width, height, count in stats[1:]:
+        if not (9 <= width <= 23 and 5 <= height <= 15 and 25 <= count <= 130):
+            continue
+        center_x, center_y = x + width / 2 + 2, y + height / 2
+        if not _passage_arrow(hsv, yellow, center_x, center_y):
+            center_x = x + width / 2
+            if not (12 <= width <= 17 and 11 <= height <= 15
+                    and _compact_passage_arrow(pale, yellow, round(center_x), round(center_y))):
+                continue
+        add_point(center_x, center_y)
+    # 在亮窗和植物边缘，闭运算可能把箭头与旁边白斑连成一片。复核原始的独立箭身。
+    _, _, raw_stats, _ = cv2.connectedComponentsWithStats(pale, 8)
+    for x, y, width, height, count in raw_stats[1:]:
+        if not (9 <= width <= 14 and 8 <= height <= 13 and 31 <= count <= 96):
+            continue
+        center_x, center_y = x + width / 2, y + height / 2
+        if _compact_passage_arrow(pale, yellow, round(center_x), round(center_y)):
+            add_point(center_x, center_y)
+    if recover_caps and not points:
+        # 肩膀或白墙可能把箭身与背景连成一块。先找完整的金色外形，再核对白箭和竖线。
+        for _, (screen_x, screen_y), edge in _world_markers(image, relaxed=True, primary=True):
+            if edge or not 240 <= screen_y <= 710:
+                continue
+            x, y = round(screen_x - left), round(screen_y - top)
+            for dx, dy in ((0, 0), (-1, -1), (0, -2), (-2, 0), (1, -1)):
+                if _compact_passage_arrow(pale, yellow, x + dx, y + dy):
+                    add_point(x + dx, y + dy)
+                    break
+    return points
+
+
+def _world_markers(image, *, relaxed=False, primary=False, bottom=924):
+    """返回屏幕上的候选标记。宽松匹配必须由下方距离读数确认。"""
+    hsv, left, top = _world_hsv(image, primary, bottom=bottom)
     lower = (10, 74, 150) if relaxed else (13, 107, 189)
     yellow = cv2.inRange(hsv, lower, (43, 255, 255))
     # 目标在视野外时会留在左右两侧。屏蔽左上 HUD，保留界面边缘的指向标记。
@@ -67,9 +185,322 @@ def _world_markers(image, *, relaxed=False, primary=False):
     return sorted(candidates)
 
 
+def quest_vertical_pointer(image):
+    """Read the detached upper or lower triangle on an off-screen main quest diamond."""
+    candidates = _world_markers(image, primary=True, bottom=1000)
+    hsv, left, top = _world_hsv(image, True, bottom=1000)
+    pale = cv2.inRange(hsv, (10, 45, 211), (44, 255, 255))
+    pointers = []
+    for score, (x, y), _ in candidates:
+        if score > 13 or not 339 <= x <= 1581:
+            continue
+        if y <= 295:
+            direction = -1
+        elif y >= 793:
+            direction = 1
+        else:
+            continue
+        cx, cy = round(x - left), round(y - top)
+        y0 = cy + 14 if direction > 0 else cy - 37
+        _, _, shapes, centers = cv2.connectedComponentsWithStats(pale[y0:y0 + 24, cx - 28:cx + 29], 8)
+        for (px, py, width, height, count), (tx, ty) in zip(shapes[1:], centers[1:]):
+            if not (0 < px < 57 - width and 0 < py < 24 - height
+                    and 5 <= width <= 14 and 5 <= height <= 14 and 14 <= count <= 105
+                    and .35 <= count / (width * height) <= .85):
+                continue
+            if abs(y0 + ty - cy) >= .75 * abs(tx - 28):
+                pointers.append((x, y, direction))
+                break
+    return pointers[0] if len(pointers) == 1 else None
+
+
 def distance_label(text):
     match = re.fullmatch(r"([0-9]{1,4})\s*[米m]", normalize("NFKC", text).strip(), re.IGNORECASE)
     return int(match[1]) if match else None
+
+
+def _primary_diamonds(image, *, allow_edge=False):
+    """Read the main quest diamond even when its gold edge blends with the wall."""
+    hsv, left, top = _world_hsv(image, True, bottom=1000 if allow_edge else 924)
+    x_min, x_max = (left + 16, left + hsv.shape[1] - 17) if allow_edge else (305, 1605)
+    y_max = 968 if allow_edge else 875
+    centers = cv2.inRange(hsv, (13, 53, 245), (42, 145, 255))
+    gold = cv2.inRange(hsv, (13, 102, 205), (43, 255, 255))
+    dark = hsv[:, :, 2] <= 105
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(centers, 8)
+    points = []
+    for x, y, width, height, area in boxes[1:]:
+        if not (3 <= width <= 9 and 3 <= height <= 9 and 7 <= area <= 43):
+            continue
+        cx, cy = round(x + (width - 1) / 2), round(y + (height - 1) / 2)
+        if not (x_min <= cx + left <= x_max and 105 <= cy + top <= y_max):
+            continue
+        tips = (
+            gold[cy - 15:cy - 9, cx - 3:cx + 4], gold[cy + 10:cy + 16, cx - 3:cx + 4],
+            gold[cy - 3:cy + 4, cx - 15:cx - 9], gold[cy - 3:cy + 4, cx + 10:cx + 16],
+        )
+        if any(np.count_nonzero(tip) < 8 for tip in tips):
+            continue
+        rim = dark[cy - 8:cy + 9, cx - 8:cx + 9].copy()
+        rim[5:12, 5:12] = False
+        quadrants = (rim[:8, :8], rim[:8, 9:], rim[9:, :8], rim[9:, 9:])
+        if all(np.count_nonzero(part) >= 8 for part in quadrants):
+            points.append((cx + left, cy + top))
+    return points
+
+
+def quest_passage_reading(image, read_distance, *, downstairs=False, max_distance=50, recover_caps=False):
+    """按已确认的楼层选取有白箭头的通行路标。"""
+    points = _passage_points(image, recover_caps=recover_caps)
+    if len(points) > 4:
+        return None, None
+    if downstairs:
+        low = [point for point in points if point[1] >= 675]
+        if len(low) != 1:
+            return None, None
+        point = low[0]
+        meters = read_distance(point) if point[1] < 920 else None
+        return point, meters if meters is not None and meters <= 8 else None
+    # 站在上层也能隔墙看到楼下的箭头，屏幕下沿的提示不用于决定走向。
+    points = [point for point in points if point[1] < 780]
+    readings = [(point, read_distance(point)) for point in points]
+    confirmed = [(point, meters) for point, meters in readings if meters is not None and 0 <= meters <= max_distance]
+    if len(confirmed) == 1:
+        return confirmed[0]
+    if len(confirmed) == 2:
+        near, ahead = sorted(confirmed, key=lambda reading: reading[1])
+        # 路口会短暂重叠显示两枚路标；脚边的一枚已经走到，接着走向前方一枚。
+        separation = near[0][1] - ahead[0][1]
+        if ahead[1] >= 5:
+            if near[1] <= 2 and separation >= 110:
+                return ahead
+            if near[1] <= 4 and separation >= 65 and near[0][1] < 600:
+                return near  # 近处的门框路标仍在前方，另一枚在餐厅更远处。
+    if len(readings) == 1 and readings[0][1] is None:
+        return readings[0]
+    return None, None
+
+
+def restaurant_planter(image, *, allow_clipped=False):
+    """下行入口的背光凹窗藏在深色木墙中，下沿有绿植。"""
+    hsv = cv2.cvtColor(np.asarray(image.resize((480, 270)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    orange = cv2.inRange(hsv, (5, 100, 175), (34, 255, 255))
+    top_edge = orange[:28].copy() if allow_clipped else None
+    orange[:28] = orange[166:] = 0
+    orange[:, :51] = orange[:, 427:] = 0
+    panel = cv2.morphologyEx(orange, cv2.MORPH_CLOSE, np.ones((13, 13), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(panel, 8)
+    leaves = cv2.inRange(hsv, (25, 80, 38), (87, 255, 211))
+    planters = []
+    for left, top, width, height, area in regions[1:]:
+        if not (38 <= width <= 330 and 27 <= height <= 137 and .97 <= width / height <= 4.6
+                and area >= .46 * width * height):
+            continue
+        # 吧台也有橙色背光和绿植。检查灯板正上方的深木墙，排除窗边吧台。
+        wall = hsv[max(0, top - 22):top - 4, left + width // 7:left + width - width // 7]
+        hue, saturation, value = wall.transpose(2, 0, 1)
+        walnut = (hue <= 31) & (saturation >= 43) & (value < 126)
+        daylight = (72 <= hue) & (hue <= 116) & (value >= 110)
+        clipped = (top_edge is not None and top == 28
+                   and np.count_nonzero(top_edge[:, left:left + width]) >= .30 * 28 * width)
+        if (not clipped and walnut.mean() < .48) or daylight.mean() > .20:
+            continue
+        inner = slice(left + width // 8, left + width - width // 8)
+        bottom = top + height
+        orange_rows = (orange[top:bottom, inner] > 0).mean(axis=1)
+        dark_rows = (hsv[top:bottom, inner, 2] < 110).mean(axis=1)
+        shelves = any(dark_rows[row] >= .57 and max(orange_rows[:row - 1]) >= .44
+                      and max(orange_rows[row + 2:]) >= .44 for row in range(4, height - 4))
+        if shelves:
+            continue
+        # 凹窗的枝叶遮住中下部背光。吧台下方或旁边的盆栽不能确认通道。
+        plants = leaves[top + height // 3:bottom, left:left + width]
+        if np.count_nonzero(plants) >= .058 * plants.size:
+            planters.append((4 * (int(left) + int(width) / 2), 4 * int(width)))
+    return planters[0] if len(planters) == 1 else None
+
+
+def restaurant_bar_exit(image):
+    """酒架与外窗分居弧墙两侧时，选择外窗侧的通道绕过吧台。"""
+    hsv = cv2.cvtColor(np.asarray(image.resize((480, 270)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    hue, saturation, value = hsv.transpose(2, 0, 1)
+    tiles = ((hue <= 14) | (hue >= 173)) & (saturation >= 70) & (value < 158)
+    if tiles[45:102, 170:280].mean() < .62:
+        return None
+    window = (hue >= 72) & (hue <= 112) & (saturation >= 34) & (value >= 135)
+    shelves = (hue >= 5) & (hue <= 33) & (saturation >= 100) & (value >= 164)
+    left, right = slice(63, 147), slice(332, 416)
+    for direction, open_side, bar_side in (("a", left, right), ("d", right, left)):
+        if (window[45:102, open_side].mean() >= .46 and window[45:102, bar_side].mean() <= .12
+                and shelves[65:128, bar_side].mean() >= .20):
+            return direction
+    return None
+
+
+def restaurant_doorway(image, waypoint=None, *, around=None, nearby_arch=False):
+    """用门柱和外窗定位开口。已确认过的门可在米数暂时消失时重新识别。"""
+    hsv = cv2.cvtColor(np.asarray(image.resize((480, 270)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    hue, saturation, value = hsv[55:108].transpose(2, 0, 1)
+    daylight = ((hue >= 72) & (hue <= 112) & (saturation >= 34) & (value >= 135)).mean(axis=0)
+    trim = ((saturation < 76) & (value >= 64) & (value <= 150)).mean(axis=0)
+    wood = ((hue <= 31) & (saturation >= 75) & (value < 130)).mean(axis=0)
+    if nearby_arch and (waypoint is not None or around is not None):
+        # 走近后路标在门洞内，而外窗侧的门柱移至路标外。分别找两根连续的门柱。
+        edges = np.flatnonzero(np.diff(np.r_[False, trim >= .53, False]))
+        jambs = [(lo, hi) for lo, hi in zip(edges[::2], edges[1::2]) if 3 <= hi - lo <= 35]
+        openings = []
+        for index, (left, inside_left) in enumerate(jambs):
+            for inside_right, right in jambs[index + 1:]:
+                width = inside_right - inside_left
+                if not 35 <= width <= 143 or inside_left < 45 or inside_right > 435:
+                    continue
+                center = (inside_left + inside_right) / 2
+                if waypoint is not None and not inside_left + 7 <= waypoint[0] / 4 <= inside_right - 7:
+                    continue
+                if around is not None and abs(center * 4 - around) > 145:
+                    continue
+                if wood[inside_left + 3:inside_right - 3].mean() < .78:
+                    continue
+                left_daylight = daylight[max(0, left - 40):left].mean()
+                right_daylight = daylight[right:min(480, right + 40)].mean()
+                if max(left_daylight, right_daylight) >= .36 and min(left_daylight, right_daylight) <= .12:
+                    openings.append(center * 4)
+        if openings and max(openings) - min(openings) <= 72:
+            return float(np.median(openings))
+    if waypoint is not None:
+        posts = [round(waypoint[0] / 4)]
+    elif around is not None:
+        # 向连续外窗的边缘找门柱。范围足以容纳一次转镜头，且不接受远处另一扇门。
+        posts = sorted(range(max(98, round(around / 4) - 70), min(382, round(around / 4) + 71)),
+                       key=lambda column: abs(column * 4 - around))
+    else:
+        return None
+    for post in posts:
+        if not 98 <= post < 382 or wood[post - 3:post + 4].mean() < .60:
+            continue
+        for side in (1, -1):
+            exterior = post + side * np.arange(31, 76)
+            if daylight[exterior].mean() < .45:
+                continue
+            for jamb in post - side * np.arange(20, 70):
+                if trim[jamb - 1:jamb + 2].min() < .52:
+                    continue
+                opening = np.arange(min(jamb, post) + 5, max(jamb, post) - 5)
+                if wood[opening].mean() >= .62 and daylight[opening].mean() <= .10:
+                    return 4 * (jamb + (post - jamb) * .54)
+    return None
+
+
+def restaurant_stair_beacon(image):
+    """识别脚边带向下尖角的主线指示，供凹窗旁的楼梯走位使用。"""
+    left, top, right, bottom = 350, 760, 1595, 1010
+    width, height = image.size
+    patch = image.crop((round(left * width / 1920), round(top * height / 1080),
+                        round(right * width / 1920), round(bottom * height / 1080)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((right - left, bottom - top)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    gold = cv2.inRange(hsv, (12, 83, 158), (40, 255, 255))
+    linked = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((4, 4), dtype=np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(linked, 8)
+    beacons = []
+    for x, y, w, h, area in components[1:]:
+        if not (27 <= w <= 34 and 27 <= h <= 34 and .42 <= area / (w * h) <= .66):
+            continue
+        center = x + w // 2
+        tip = linked[y + h + 3:y + h + 16, max(0, center - 17):center + 18]
+        if tip.size == 0:
+            continue
+        _, _, tips, _ = cv2.connectedComponentsWithStats(tip, 8)
+        if any(6 <= tw <= 14 and 5 <= th <= 12 and ta >= 27 for _, _, tw, th, ta in tips[1:]):
+            beacons.append((int(left + center), int(top + y + h // 2)))
+    return beacons[0] if len(beacons) == 1 else None
+
+
+def restaurant_upstairs_exit(image):
+    """找到向上排列的台阶和顶端窄窗，确认当前镜头朝着楼梯上端。"""
+    rgb = np.asarray(image.resize((480, 270)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    blue = cv2.inRange(hsv, (73, 45, 127), (111, 255, 255))
+    blue[:6] = blue[87:] = 0
+    blue[:, :64] = blue[:, 416:] = 0
+    windows = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(windows, 8)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    exits = []
+    for x, y, width, height, area in components[1:]:
+        if not (24 <= width <= 80 and 11 <= height <= 55 and area >= .52 * width * height):
+            continue
+        center = x + width // 2
+        sill = y + height
+        steps = gray[sill + 3:sill + 67, center - 28:center + 29]
+        if (steps < 47).mean() <= .84:
+            continue
+        edges = cv2.Canny(steps, 8, 22)
+        rows = np.flatnonzero(np.count_nonzero(edges, axis=1) >= 15)
+        treads = 1 + np.count_nonzero(np.diff(rows) >= 4) if len(rows) else 0
+        if treads >= 4:
+            exits.append((int(center * 4), int(sill * 4)))
+    return exits[0] if len(exits) == 1 else None
+
+
+def restaurant_stair_side(image):
+    """Read the low, sloped boundary of the treads against the striped stairwell wall."""
+    rgb = np.asarray(image.resize((480, 270)).convert("RGB"))
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    smooth = cv2.blur(gray, (5, 3))
+    above = np.roll(cv2.blur(smooth, (1, 7)), 5, axis=0)
+    below = np.roll(cv2.blur(smooth, (1, 9)), -6, axis=0)
+    drop = above - below
+    peaks = drop == cv2.dilate(drop, np.ones((5, 1), np.uint8))
+    edge = ((above >= 29) & (below <= 51) & (drop >= 7) & peaks).astype(np.uint8)
+    # Isolate the floor line from the HUD, companions and avatar.
+    edge[:141] = edge[255:] = 0
+    edge[:, :20] = edge[:, 222:258] = edge[:, 409:] = 0
+    lines = cv2.HoughLinesP(edge, 1, np.pi / 180, 16, minLineLength=50, maxLineGap=27)
+    if lines is None:
+        return None
+    horizontal = np.abs(np.diff(gray, axis=1))
+    vertical = np.abs(np.diff(gray, axis=0))
+    red, green, blue = rgb.astype(np.int16).transpose(2, 0, 1)
+    wall = (red > green + 3) & (green > blue + 3) & (red < 115)
+    directions = set()
+    for x1, y1, x2, y2 in lines[:, 0]:
+        if x2 - x1 < 47 or (x1 < 222) != (x2 < 222):
+            continue
+        if x2 < 177 or x1 > 303:
+            continue
+        slope = (y2 - y1) / (x2 - x1)
+        if not .15 <= abs(slope) <= .72:
+            continue
+        columns = np.arange(x1, x2 + 1)
+        rows = np.rint(y1 + slope * (columns - x1)).astype(int) - np.arange(9, 43)[:, None]
+        # The striped wall changes much more across the stripes than along them.
+        if wall[rows, columns].mean() < .80:
+            continue
+        if horizontal[rows, columns].mean() < max(2.4, 2.0 * vertical[rows, columns].mean()):
+            continue
+        directions.add("d" if slope > 0 else "a")
+    if len(directions) == 1:
+        side = directions.pop()
+        return side, side
+    return None
+
+
+def restaurant_motion_frame(image):
+    """Sample scenery above both shoulders, outside the avatar and the HUD."""
+    gray = np.asarray(image.convert("L").resize((240, 135)), dtype=np.int16)
+    return np.concatenate((gray[9:57, 39:94], gray[9:57, 148:200]), axis=1)
+
+
+def restaurant_motion_clear(before, after):
+    return np.count_nonzero(np.abs(before - after) > 6) >= .07 * before.size
+
+
+def restaurant_window_ahead(image):
+    """朝向明亮的餐厅外窗时，没有面向木墙内的下楼通道。"""
+    width, height = image.size
+    view = image.crop((width * .34, height * .10, width * .66, height * .39)).resize((160, 80))
+    hue, saturation, value = cv2.cvtColor(np.asarray(view.convert("RGB")), cv2.COLOR_RGB2HSV).transpose(2, 0, 1)
+    return ((hue >= 72) & (hue <= 112) & (saturation >= 34) & (value >= 135)).mean() >= .31
 
 
 def interaction_row(key_box, label_box):
@@ -84,6 +515,28 @@ def interaction_row(key_box, label_box):
     if 34 <= abs(delta) <= 84:
         return -1 if delta > 0 else 1
     return None
+
+
+def anonymous_dialogue_prompt(image, key_center):
+    """Read a selected speech-bubble row when OCR misses the three question marks."""
+    width, height = image.size
+    x, y = key_center
+    patch = image.crop((round(x + 60 * width / 1920), round(y - 15 * height / 1080),
+                        round(x + 191 * width / 1920), round(y + 15 * height / 1080))).resize((131, 30))
+    rgb = np.asarray(patch.convert("RGB"))
+    white = (rgb.min(axis=2) >= 182) & (np.ptp(rgb, axis=2) <= 37)
+    # The speech bubble sits left of the label. Each hook has a detached dot underneath.
+    if np.count_nonzero(white[:, :39]) < 180:
+        return False
+    _, _, stats, _ = cv2.connectedComponentsWithStats(white[:, 48:].astype(np.uint8), 8)
+    hooks = sorted((left + w / 2, top + h) for left, top, w, h, count in stats[1:]
+                   if 7 <= w <= 16 and 10 <= h <= 19 and 28 <= count <= 132)
+    dots = [(left + w / 2, top) for left, top, w, h, count in stats[1:]
+            if 2 <= w <= 6 and 2 <= h <= 6 and 4 <= count <= 25]
+    if len(hooks) != 3 or not all(19 <= b[0] - a[0] <= 30 for a, b in zip(hooks, hooks[1:])):
+        return False
+    return all(any(abs(hook_x - dot_x) <= 4 and 0 <= dot_y - bottom <= 6 for dot_x, dot_y in dots)
+               for hook_x, bottom in hooks)
 
 
 def jump_gate_prompt_row(key_box, labels, level):
@@ -116,6 +569,21 @@ def jump_gate_prompt_row(key_box, labels, level):
 def fraction_label(text, target):
     text = re.sub(r"\s+", "", normalize("NFKC", text))
     return bool(re.search(rf"(?<![0-9]){re.escape(target)}(?![0-9])", text))
+
+
+def map_quest_pin(image):
+    """Find a single yellow quest pin inside a navigation-map crop."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2HSV)
+    gold = cv2.inRange(hsv, (14, 105, 170), (40, 255, 255))
+    joined = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
+    pins = []
+    for x, y, width, height, area in stats[1:]:
+        if (20 <= min(width, height) <= max(width, height) <= 46 and .70 <= width / height <= 1.43
+                and .19 <= area / (width * height) <= .79 and x > 1 and y > 1
+                and x + width < image.width - 1 and y + height < image.height - 1):
+            pins.append((x + width / 2, y + height / 2))
+    return pins[0] if len(pins) == 1 else None
 
 
 def quest_marker_above_distance(image, text_center):
@@ -204,6 +672,128 @@ def _gravity_ramp_guide(image, near, ahead):
     return False
 
 
+def gravity_waypoint_reading(image):
+    """Locate the intermediate pin with a rounded top, taper and hollow gold center."""
+    hsv, left, top = _world_hsv(image, primary=True, bottom=836)
+    gold = cv2.inRange(hsv, (9, 28, 158), (43, 255, 255))
+    gold[:410 - top, :312 - left] = 0
+    _, _, stats, _ = cv2.connectedComponentsWithStats(gold, 8)
+    pins = []
+    for x, y, w, h, count in stats[1:]:
+        if not (13 <= w <= 23 and 17 <= h <= 28 and h >= w and .22 <= count / (w * h) <= .46):
+            continue
+        glyph = gold[y:y + h, x:x + w]
+        if (np.count_nonzero(glyph[h // 3:h // 2, :3]) < 4
+                or np.count_nonzero(glyph[h // 3:h // 2, -3:]) < 4
+                or np.count_nonzero(glyph[-3:, :w // 4]) + np.count_nonzero(glyph[-3:, -w // 4:]) > 2
+                or np.count_nonzero(glyph[-3:, w // 3:2 * w // 3]) < 3):
+            continue
+        inner = glyph[3:h - 5, 4:w - 4]
+        if inner.size == 0 or not .08 <= np.count_nonzero(inner) / inner.size <= .50:
+            continue
+        if np.count_nonzero(glyph[h // 3:h // 2 + 1, w // 2 - 1:w // 2 + 2]) > 3:
+            continue
+        px, py = x + w / 2, y + h / 2
+        pins.append((float(left + px), float(top + py), _edge_pointer(gold, px, py)))
+    return pins[0] if len(pins) == 1 else None
+
+
+def studio_floor_quest_marker(image):
+    """Recognize the main objective after the gravity change, without the elevation chevron."""
+    diamonds = _primary_diamonds(image)
+    if not diamonds:
+        # The same icon gains an arrow through its center when the next room
+        # is near the edge of the viewport. Reuse the passage glyph geometry.
+        diamonds = _passage_points(image, recover_caps=True)
+    if len(diamonds) != 1:
+        return None
+    x, y = diamonds[0]
+    if not (280 <= x <= 1640 and 120 <= y <= 778):
+        return None
+    sx, sy = image.width / 1920, image.height / 1080
+    patch = image.crop((round((x - 33) * sx), round((y - 46) * sy),
+                        round((x + 34) * sx), round((y - 15) * sy)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((67, 31)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    gold = cv2.inRange(hsv, (12, 54, 153), (43, 255, 255))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(gold, 8)
+    elevated = any(6 <= w <= 15 and 5 <= h <= 14 and 18 <= count <= 105
+                   for _, _, w, h, count in regions[1:])
+    return (x, y) if not elevated else None
+
+
+@dataclass(frozen=True)
+class GravityRampEntrance:
+    x: int
+    y: int
+    uphill_x: int
+
+    def agrees_with(self, other):
+        return (max(abs(self.x - other.x), abs(self.y - other.y)) <= 44
+                and abs(self.uphill_x - other.uphill_x) <= 60)
+
+
+def gravity_ramp_entrance(image):
+    """Locate the walkable foot of the studio ramp before it fills the foreground."""
+    rgb = np.asarray(image.resize((480, 270)).convert("RGB"), dtype=np.int16)
+    red, green, blue = rgb.transpose(2, 0, 1)
+    surface = ((green >= 37) & (green - red >= 23) & (green - blue >= 7)).astype(np.uint8)
+    # Skip the ceiling, but keep the sides. Turning around a ramp can put its
+    # raised end against the edge of the view while the foot is still visible.
+    surface[:26, :] = 0
+    surface = cv2.morphologyEx(surface, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, components, regions, _ = cv2.connectedComponentsWithStats(surface, 8)
+
+    def span(region, top, bottom, minimum=11):
+        rows = region[top:bottom]
+        rows = rows[rows.sum(axis=1) >= minimum]
+        if len(rows) < (bottom - top) * .65:
+            return None
+        return float(np.median(rows.argmax(axis=1))), float(np.median(479 - rows[:, ::-1].argmax(axis=1)))
+
+    entries = []
+    for label, (_, top, width, height, area) in enumerate(regions[1:], 1):
+        foot = top + height
+        if not (top <= 66 and 49 <= width <= 264 and height >= 83
+                and 120 <= foot <= 250 and area >= 1650):
+            continue
+        region = components == label
+        upper_top = max(26, top + 3)
+        upper = span(region, upper_top, upper_top + 17, minimum=7)
+        bend = span(region, foot - 30, foot - 16)
+        base = span(region, foot - 12, foot - 4)
+        if upper is None or bend is None or base is None:
+            continue
+        # Flat mats lack an elevated panel. Tall shelves do not curve out onto the floor.
+        overhang = max(upper[0] - bend[0], bend[1] - upper[1])
+        upper_width = upper[1] - upper[0]
+        oblique = top < 40 and upper_width >= 8 and overhang >= 55
+        if base[1] - base[0] < 17 or overhang < 13 or (upper_width < 34 and not oblique):
+            continue
+        # The bottommost pixels may be a single corner at an oblique angle. The
+        # wider band above that corner gives a steadier entry point beside the player.
+        uphill = sum(upper) / 2
+        centerline = sum(bend) / 2
+        if uphill - centerline > 50:
+            aim = round((2 * base[0] + base[1]) / 3)
+        elif centerline - uphill > 50:
+            aim = round((base[0] + 2 * base[1]) / 3)
+        else:
+            aim = round(centerline)
+        # At a shallow angle or behind the avatar, only one side of the lip may
+        # expose the flat floor. Keep the sample alongside the same component.
+        offsets = (0, -25, 25) if oblique else (0,)
+        for offset in offsets:
+            center = aim + offset
+            if not 18 <= center <= 461:
+                continue
+            floor = rgb[foot + 4:foot + 14, center - 18:center + 19]
+            adjacent_floor = (floor[:, :, 1] >= 67) & (np.ptp(floor, axis=2) <= 33)
+            if adjacent_floor.mean() >= .46:
+                entries.append(GravityRampEntrance(4 * aim, 4 * int(foot), round(4 * uphill)))
+                break
+    return entries[0] if len(entries) == 1 else None
+
+
 def gravity_ramp_path(image):
     """从连续的近处和远处路面估计可通行方向。"""
     width, height = image.size
@@ -253,15 +843,21 @@ def gravity_ramp_path(image):
 
 class GravityRampSteering:
     MAX_MISSED_FRAMES = 5
+    MAX_TURNS = 16
+    MAX_UNPRODUCTIVE_TURNS = 3
 
     def __init__(self):
         self.previous = None
         self.last_forward = None
         self.active = False
         self.missed = 0
-        self.turns = 0
+        self._reset_turns()
         self.stalls = 0
         self.corrections = 0
+
+    def _reset_turns(self):
+        self.turns = self.turn_stalls = 0
+        self.best_turn_offset = None
 
     def forget_frame(self):
         self.previous = self.last_forward = None
@@ -278,7 +874,8 @@ class GravityRampSteering:
                     return True, None
             self.forget_frame()
             self.active = False
-            self.turns = self.corrections = 0
+            self._reset_turns()
+            self.corrections = 0
             return False, None
         self.missed = 0
         guided = path.glowing or path.guided
@@ -288,10 +885,14 @@ class GravityRampSteering:
             return True, None
         self.active = True
         offset = path.forward_offset()
-        if abs(offset) > 26:
-            if self.turns >= 8:
+        error = abs(offset)
+        if error > 26:
+            if self.best_turn_offset is None or self.best_turn_offset - error >= 8:
+                self.best_turn_offset = error
+                self.turn_stalls = 0
+            if self.turns >= self.MAX_TURNS or self.turn_stalls >= self.MAX_UNPRODUCTIVE_TURNS:
                 return True, None
-            amount = round(min(110, max(28, abs(offset) * .35)))
+            amount = round(min(145, max(28, error * .55)))
             return True, ("turn", amount if offset > 0 else -amount)
         if self.stalls >= 1 and self._same_view(path):
             if self.corrections >= 2:
@@ -324,7 +925,7 @@ class GravityRampSteering:
     def moved(self, operation, path):
         # 坡道长度不固定。只限制连续原地转向和未能推进的绕行。
         if operation == "w":
-            self.turns = 0
+            self._reset_turns()
             if self._same_view(path):
                 self.stalls += 1
             else:
@@ -337,8 +938,9 @@ class GravityRampSteering:
             self.stalls = 0
             if operation == "turn":
                 self.turns += 1
+                self.turn_stalls += 1
             elif operation in ("a", "d"):
-                self.turns = 0
+                self._reset_turns()
                 self.corrections += 1
 
 
@@ -376,18 +978,488 @@ def _exit_beacon(image):
     return targets[0] if len(targets) == 1 else None
 
 
+@dataclass(frozen=True)
+class SummitPlatformReading:
+    x: int
+    bottom: int
+    width: int
+    inside: int = 0  # Direction toward the deck from a visible near rim.
+    beacon: bool = False
+
+
+def _summit_platform_beacon(image):
+    # The crossing control has a tall uninterrupted light column ending in a round floor socket.
+    left, top, right, bottom = 335, 390, 1900, 1040
+    width, height = image.size
+    patch = image.crop((round(left * width / 1920), round(top * height / 1080),
+                        round(right * width / 1920), round(bottom * height / 1080)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((right - left, bottom - top)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    gold = (cv2.inRange(hsv, (21, 56, 225), (38, 255, 255)) != 0).astype(np.uint8)
+    window = cv2.boxFilter(gold, cv2.CV_16U, (49, 1), normalize=False)
+    support = np.count_nonzero(window[65:470] >= 7, axis=0)
+    candidates = np.flatnonzero(support >= 215)
+    sockets = []
+    for peak in np.split(candidates, np.flatnonzero(np.diff(candidates) > 1) + 1):
+        if not peak.size:
+            continue
+        x = int(peak[np.argmax(support[peak])])
+        x1, x2 = max(0, x - 57), min(gold.shape[1], x + 58)
+        floor = gold[:, x1:x2]
+        row_width = floor.sum(axis=1)
+        rows = np.flatnonzero(window[255:, x] >= 8) + 255
+        for run in np.split(rows, np.flatnonzero(np.diff(rows) > 7) + 1):
+            if run.size < 125:
+                continue
+            y = int(run[-1])
+            if not 765 <= y + top <= 1006:
+                continue
+            column_width = np.median(row_width[y - 110:y - 48])
+            socket_width = np.percentile(row_width[y - 36:y - 5], 70)
+            if socket_width < max(39, column_width * 1.25) or np.median(row_width[y + 5:y + 24]) > 18:
+                continue
+            _, socket_columns = np.nonzero(floor[y - 32:y - 5])
+            center = int(np.median(socket_columns)) + x1 + left
+            sockets.append(SummitPlatformReading(center, y + top, int(socket_width), beacon=True))
+    return sockets[0] if len(sockets) == 1 else None
+
+
+def summit_platform_reading(image):
+    """Read the platform rim at foot level before considering distant contours."""
+    if (beacon := _summit_platform_beacon(image)) is not None:
+        return beacon
+    width, height = image.size
+    left, top, right, bottom = 350, 580, 1670, 1040
+    bounds = (round(left * width / 1920), round(top * height / 1080),
+              round(right * width / 1920), round(bottom * height / 1080))
+    patch = image.crop(bounds).resize((right - left, bottom - top)).convert("RGB")
+    hsv = cv2.cvtColor(np.asarray(patch), cv2.COLOR_RGB2HSV)
+    gold = cv2.inRange(hsv, (20, 65, 196), (39, 255, 255))
+    linked = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 17), np.uint8))
+    _, labels, boxes, _ = cv2.connectedComponentsWithStats(linked, 8)
+    edges = []
+    rims = []
+    for label, (x, y, w, h, count) in enumerate(boxes[1:], start=1):
+        if not (w >= 215 and h >= 42 and .026 <= count / (w * h) <= .46):
+            continue
+        component = (labels[y:y + h, x:x + w] == label) & (gold[y:y + h, x:x + w] != 0)
+        rim_bottom = top + y + h
+        if rim_bottom >= 930 and h >= 100:
+            # The rim is narrow at foot level. Above it, the gold stripe extends into the deck.
+            # A clipped box has no usable center.
+            foot = component[-min(90, h // 3):]
+            columns = np.flatnonzero(foot.any(axis=0))
+            if foot.any(axis=1).mean() >= .68 and len(columns) >= 8 and columns[-1] - columns[0] <= 115:
+                edge = int(np.median(np.nonzero(foot)[1]))
+                left_span, right_span = edge, w - 1 - edge
+                if max(left_span, right_span) >= 225 and min(left_span, right_span) <= 115:
+                    direction = 1 if right_span > left_span else -1
+                    edges.append(SummitPlatformReading(int(left + x + edge), int(rim_bottom), int(w), direction))
+            continue
+        if (rim_bottom < 930 and h <= 350 and x > 2 and x + w < right - left - 2
+                and component.any(axis=0).mean() >= .68 and component[2 * h // 3:].any(axis=0).mean() >= .18):
+            rims.append(SummitPlatformReading(left + x + w // 2, rim_bottom, int(w)))
+    if edges:
+        return edges[0] if len(edges) == 1 else None
+    return rims[0] if len(rims) == 1 else None
+
+
+@dataclass
+class SummitPlatformSteering:
+    sample: SummitPlatformReading | None = None
+    last_move: SummitPlatformReading | None = None
+    near: bool = False
+    moves: int = 0
+    stalls: int = 0
+
+    def forget_frame(self):
+        self.sample = self.last_move = None
+
+    def choose(self, reading):
+        previous, self.sample = self.sample, reading
+        if reading is None or (self.near and not (reading.inside or reading.beacon)):
+            self.sample = None
+            return self.near or previous is not None or self.last_move is not None, None
+        if (previous is None or reading.inside != previous.inside or reading.beacon != previous.beacon
+                or abs(reading.x - previous.x) > 190):
+            return True, None
+        if reading.inside or reading.beacon:
+            self.near = True
+        if self.last_move is not None:
+            moved = (abs(reading.x - self.last_move.x) >= 10 or abs(reading.bottom - self.last_move.bottom) >= 9
+                     or abs(reading.width - self.last_move.width) >= 16)
+            self.stalls = 0 if moved else self.stalls + 1
+            self.last_move = None
+        if self.moves >= 14 or self.stalls >= 2:
+            return True, None
+        if reading.beacon:
+            offset = reading.x - 960
+            if abs(offset) > 115:
+                seconds = .56 if abs(offset) > 380 else .32
+                return True, ("d" if offset > 0 else "a", seconds)
+            if reading.bottom < 870:
+                return True, ("w", .32)
+            if reading.bottom > 980:
+                return True, ("s", .26)
+            return True, None  # At the socket. Wait for its prompt or the current objective to change.
+        if reading.inside:
+            if reading.inside * (960 - reading.x) >= 145:
+                return True, None  # Give the platform transition or prompt time to appear.
+            return True, ("d" if reading.inside > 0 else "a", .40)
+        offset = reading.x - 960
+        if abs(offset) > 145:
+            return True, ("turn", round(max(-280, min(280, offset * .46))))
+        return True, ("w", .46)
+
+    def sent(self, reading):
+        self.last_move = reading
+        self.moves += 1
+
+
+def office_exit_orb(image):
+    """识别办公室出口的青粉球体和它正上方的金色提示。"""
+    left, top, right, bottom = 280, 150, 1640, 806
+    width, height = image.size
+    crop = image.crop((round(left * width / 1920), round(top * height / 1080),
+                       round(right * width / 1920), round(bottom * height / 1080)))
+    hsv = cv2.cvtColor(np.asarray(crop.resize((680, 328)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    purple = cv2.inRange(hsv, (137, 41, 218), (174, 255, 255))
+    cyan = cv2.inRange(hsv, (82, 42, 223), (115, 255, 255))
+    glow = cv2.morphologyEx(purple | cyan, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(glow, 8)
+    targets = []
+    for x, y, w, h, area in components[1:]:
+        if not (22 <= w <= 245 and .70 <= w / h <= 1.34 and .37 <= area / (w * h) <= .87):
+            continue
+        cx = x + w // 2
+        if y < round(h * .55) or not (x > 1 and y + h < 327 and x + w < 679):
+            continue
+        # 球体上半带青光，下半为粉紫。单色的走廊反光不应触发走位。
+        core = slice(x + w // 5, x + w - w // 5)
+        if ((cyan[y:y + h // 2, core] != 0).mean() < .26
+                or (purple[y + h // 2:y + h, core] != 0).mean() < .19):
+            continue
+        marker = hsv[y - round(.47 * h):y - round(.08 * h), cx - w // 6:cx + w // 6]
+        gold = cv2.inRange(marker, (10, 63, 153), (43, 255, 255))
+        if cv2.countNonZero(gold) < max(10, gold.size * .035):
+            continue
+        targets.append((int(left + 2 * cx), int(top + 2 * y + h), int(2 * w)))
+    return targets[0] if len(targets) == 1 else None
+
+
+def close_exit_beacon(image):
+    """识别贴近门口时被角色挡住中间和下缘的通行标记。"""
+    left, top, right, bottom = 360, 160, 1580, 800
+    width, height = image.size
+    patch = image.crop((round(left * width / 1920), round(top * height / 1080),
+                        round(right * width / 1920), round(bottom * height / 1080)))
+    rgb = np.asarray(patch.resize((right - left, bottom - top)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    orange = cv2.inRange(hsv, (4, 145, 186), (31, 255, 255))
+    # 只横向连接两翼。保留原始像素用来验证外侧和中央上方的标记。
+    linked = cv2.morphologyEx(orange, cv2.MORPH_CLOSE, np.ones((1, 131), dtype=np.uint8))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(linked, 8)
+    targets = []
+    for x, y, w, h, _ in shapes[1:]:
+        if not (176 <= w <= 320 and 35 <= h <= 135 and 1.6 <= w / h <= 5.0):
+            continue
+        peak = y + int(np.argmax(np.count_nonzero(orange[y:y + h, x:x + w], axis=1)))
+        center = x + w // 2
+        if not (83 <= peak < orange.shape[0] - 5 and 28 <= center < orange.shape[1] - 28):
+            continue
+        wings = orange[peak - 5:peak + 6, x:x + w]
+        side = w // 3
+        if min(np.count_nonzero(wings[:, :side]), np.count_nonzero(wings[:, -side:])) < .55 * 11 * side:
+            continue
+        crest = hsv[peak - 83:peak - 28, center - 28:center + 28]
+        gold = cv2.inRange(crest, (10, 45, 181), (43, 255, 255))
+        core = rgb[peak - 28:peak + 1, center - 20:center + 20]
+        pale = np.all(core >= (227, 210, 170), axis=2)
+        if np.count_nonzero(gold) >= 165 and pale.mean() >= .12:
+            targets.append((left + center, top + peak - 45))
+    return targets[0] if len(targets) == 1 else None
+
+
+def open_exit_threshold(image):
+    """确认绿色通道两侧都露出了门后的红地毯。"""
+    width, height = image.size
+    patch = image.crop((round(570 * width / 1920), round(630 * height / 1080),
+                        round(1390 * width / 1920), round(960 * height / 1080)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((164, 66)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    for strip in (hsv[:, :51], hsv[:, 105:]):
+        carpet = cv2.inRange(strip[:32], (4, 110, 70), (26, 255, 255))
+        floor = cv2.inRange(strip[49:], (73, 50, 35), (102, 255, 255))
+        if np.count_nonzero(carpet) < .30 * carpet.size or np.count_nonzero(floor) < .55 * floor.size:
+            return False
+    return True
+
+
+def tower_lobby_threshold(image):
+    """Recognize walkable green lobby tiles beyond the warm-colored sill."""
+    width, height = image.size
+    tile = image.crop((round(550 * width / 1920), round(485 * height / 1080),
+                       round(1260 * width / 1920), round(980 * height / 1080)))
+    hsv = cv2.cvtColor(np.asarray(tile.resize((142, 99)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    green = cv2.inRange(hsv, (42, 29, 34), (104, 255, 255))
+    warm = cv2.inRange(hsv, (5, 33, 25), (34, 255, 255))
+    # The character can hide the center. Both sides must open up beyond the sill.
+    for columns in (slice(18, 59), slice(93, 132)):
+        ahead, approach = green[22:55, columns], warm[85:97, columns]
+        if np.count_nonzero(ahead) < .36 * ahead.size or np.count_nonzero(approach) < .60 * approach.size:
+            return False
+    return True
+
+
+def studio_threshold(image):
+    """Confirm the open recording-room doorway from the outside."""
+    rgb = np.asarray(image.resize((320, 180)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    walls = cv2.inRange(hsv, (9, 68, 95), (37, 255, 255)) != 0
+    inside = cv2.inRange(hsv, (88, 18, 32), (169, 255, 205)) != 0
+    floor = cv2.inRange(hsv, (44, 32, 27), (104, 255, 200)) != 0
+    return (walls[20:60, 47:70].mean() >= .55 and walls[20:60, 247:278].mean() >= .42
+            and inside[23:61, 89:137].mean() >= .48 and inside[23:61, 181:220].mean() >= .22
+            and floor[150:171, 174:215].mean() >= .43)
+
+
+def studio_console_marker(image, read_distance):
+    """Pair the recording device's gold ring and broad center with its nearby quest diamond."""
+    markers = _primary_diamonds(image)
+    if not markers:
+        markers = [point for _, point, edge in _world_markers(image, primary=True) if not edge]
+    if not 0 < len(markers) <= 5:
+        return None
+    rgb = np.asarray(image.resize((960, 540)).convert("RGB"))
+    targets = []
+    for point in markers:
+        x, y = (round(value / 2) for value in point)
+        left, right = max(4, x - 220), min(956, x + 180)
+        top, bottom = max(75, y - 37), min(506, y + 155)
+        if bottom - top < 40 or right - left < 55:
+            continue
+        hsv = cv2.cvtColor(rgb[top:bottom, left:right], cv2.COLOR_RGB2HSV)
+        gold = cv2.inRange(hsv, (10, 78, 228), (40, 255, 255))
+        # At the edge of the screen the device can overlap the HUD and distance text.
+        # Its white pointing-hand icon sits over the wide, luminous face of the device.
+        pale = cv2.inRange(hsv, (0, 0, 214), (179, 52, 255))
+        _, _, hands, _ = cv2.connectedComponentsWithStats(pale, 8)
+        hand_on_console = False
+        for hx, hy, width, height, area in hands[1:]:
+            if not (12 <= width <= 27 and 8 <= height <= 21 and .37 <= area / (width * height) <= .76
+                    and abs(hx + width / 2 + left - x) <= 95 and 8 <= hy + top - y <= 85):
+                continue
+            face = gold[hy + height:min(gold.shape[0], hy + 70), max(0, hx - 90):hx + 90] != 0
+            if face.size and np.count_nonzero(face) >= 520 and np.max(face.sum(axis=1)) >= 39:
+                hand_on_console = True
+                break
+        # Rotation can separate the ring and fins vertically, even at the same distance.
+        joined = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((13, 5), np.uint8))
+        _, _, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
+        ring = False
+        for bx, by, width, height, area in stats[1:]:
+            if not (44 <= width <= 185 and 29 <= height <= 131 and .63 <= width / height <= 2.75
+                    and .14 <= area / (width * height) <= .73
+                    and bx - 20 <= x - left <= bx + width + 20 and y - 35 <= top + by <= y + 75):
+                continue
+            shape = gold[by:by + height, bx:bx + width] != 0
+            arc = shape[:height // 4]
+            center = shape[height // 4:3 * height // 4]
+            if .035 <= arc.mean() <= .45 and np.max(center.mean(axis=1)) >= .36:
+                ring = True
+                break
+        if ring or hand_on_console:
+            meters = read_distance(point)
+            if (meters is not None and 0 <= meters <= 5) or (meters is None and hand_on_console):
+                targets.append((point, meters))
+    return targets[0] if len(targets) == 1 else None
+
+
+def tower_hall_threshold(image):
+    """Read the open hall entrance on both sides of the character."""
+    rgb = np.asarray(image.resize((480, 270)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    edges = []
+    for left, right in ((140, 205), (275, 338)):
+        strip = hsv[:, left:right]
+        carpet = (cv2.inRange(strip, (78, 43, 42), (108, 255, 200)) != 0).mean(axis=1)
+        sill = (cv2.inRange(strip, (3, 105, 75), (23, 255, 225)) != 0).mean(axis=1)
+        floor = (cv2.inRange(strip, (6, 22, 25), (38, 220, 175)) != 0).mean(axis=1)
+        for y in range(145, 203):
+            if (carpet[y - 24:y - 6].mean() >= .68 and carpet[y + 4:y + 16].mean() < .18
+                    and sill[y + 2:y + 14].mean() >= .60 and floor[y + 20:y + 38].mean() >= .62):
+                edges.append(y)
+                break
+    if len(edges) == 2 and abs(edges[0] - edges[1]) <= 24:
+        return tuple(edges)
+    return None
+
+
+def tower_office_opening(image):
+    """Read the elevator's floor span above the warm lobby floor, in 1920-wide coordinates."""
+    rgb = np.asarray(image.resize((480, 270)).convert("RGB"))
+    hsv = cv2.cvtColor(rgb[117:227, 70:410], cv2.COLOR_RGB2HSV)
+    floor = cv2.inRange(hsv, (93, 22, 16), (124, 175, 106))
+    floor = cv2.morphologyEx(floor, cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(floor, 8)
+    warm = cv2.inRange(hsv, (9, 25, 66), (35, 255, 255))
+    spans = []
+    for left, top, width, height, area in components[1:]:
+        bottom = top + height
+        if not (60 <= width <= 205 and 16 <= height <= 75 and 40 <= bottom <= 91
+                and area >= width * height * .35 and 0 < left < left + width < hsv.shape[1]):
+            continue
+        band = warm[bottom + 14:bottom + 39, left:left + width]
+        # An exposed carpet inside the car alone isn't an entrance.
+        if band.shape[0] < 12 or min((part != 0).mean() for part in np.array_split(band, 3, axis=1)[::2]) < .48:
+            continue
+        spans.append((4 * (left + 70), 4 * (left + width + 70), 4 * (bottom + 117)))
+    return spans[0] if len(spans) == 1 else None
+
+
+def tower_office_cabin(image):
+    """The dark blue cabin floor must extend beneath both sides of the character."""
+    width, height = image.size
+    box = (round(.28 * width), round(.76 * height), round(.72 * width), round(.95 * height))
+    floor = image.crop(box).resize((176, 76)).convert("RGB")
+    hsv = cv2.cvtColor(np.asarray(floor), cv2.COLOR_RGB2HSV)
+    blue = cv2.inRange(hsv, (93, 22, 16), (124, 175, 106))
+    return all((side != 0).mean() >= .60 for side in (blue[:, :57], blue[:, -57:]))
+
+
+def tower_office_cabin_panel(image):
+    """Facing the central floor display means the exit is directly behind the player."""
+    width, height = image.size
+    panel = image.crop((round(.25 * width), round(.092 * height),
+                        round(.69 * width), round(.215 * height))).resize((110, 33)).convert("RGB")
+    hsv = cv2.cvtColor(np.asarray(panel), cv2.COLOR_RGB2HSV)
+    dark = cv2.inRange(hsv[:, 28:79], (0, 0, 0), (179, 120, 70))
+    if (dark != 0).mean() < .79:
+        return False
+    jambs = (hsv[:, :17], hsv[:, 96:])
+    return all((cv2.inRange(side, (2, 105, 40), (28, 255, 220)) != 0).mean() >= .73 for side in jambs)
+
+
+def tower_office_clear_side(image):
+    """Find the continuous green walkway on one side of the office-door obstruction."""
+    width, height = image.size
+    floor = image.crop((round(.25 * width), round(.68 * height),
+                        round(.75 * width), round(.88 * height)))
+    hsv = cv2.cvtColor(np.asarray(floor.resize((120, 40)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    green = cv2.inRange(hsv, (43, 47, 40), (104, 255, 255)) != 0
+    left, right = (min(band[:, columns].mean() for band in (green[:20], green[20:]))
+                   for columns in (slice(0, 40), slice(80, 120)))
+    if max(left, right) >= .60 and abs(left - right) >= .42:
+        return "a" if left > right else "d"
+    return None
+
+
+def ferry_hall_floor(image):
+    """Confirm that the character is on the hall carpet, past the green threshold."""
+    width, height = image.size
+    patch = image.crop((round(.30 * width), round(.78 * height),
+                        round(.70 * width), round(.89 * height)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((160, 38)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    for strip in (hsv[:, :54], hsv[:, -54:]):
+        carpet = cv2.inRange(strip, (4, 110, 64), (27, 255, 255))
+        if np.count_nonzero(carpet) < .64 * carpet.size:
+            return False
+    return True
+
+
+def ferry_corridor_floor(image):
+    """Recognize the green walking surface under the character near the ferry door."""
+    width, height = image.size
+    patch = image.crop((round(.33 * width), round(.84 * height),
+                        round(.67 * width), round(.95 * height)))
+    hsv = cv2.cvtColor(np.asarray(patch.resize((136, 40)).convert("RGB")), cv2.COLOR_RGB2HSV)
+    for strip in (hsv[:, :48], hsv[:, -48:]):
+        floor = cv2.inRange(strip, (72, 37, 33), (104, 255, 255))
+        if np.count_nonzero(floor) < .60 * floor.size:
+            return False
+    return True
+
+
+def ferry_ticket_marker(image, read_distance):
+    """Find a single close main objective at counter height."""
+    points = [point for _, point, edge in _world_markers(image, relaxed=True, primary=True)
+              if not edge and 550 <= point[0] <= 1370 and 130 <= point[1] <= 440]
+    if len(points) != 1:
+        return None
+    point = points[0]
+    distance = read_distance(point)
+    return point if distance is not None and 1 <= distance <= 5 else None
+
+
+def ferry_station_stair_reading(image, read_distance):
+    """Find a nearby route arrow over a climbable run of stair treads."""
+    markers = [(x, y) for x, y in _passage_points(image) if 810 <= x <= 1120 and 235 <= y <= 650]
+    if len(markers) != 1:
+        return None
+    marker = markers[0]
+    x, y = (round(coordinate / 2) for coordinate in marker)
+    gray = np.asarray(image.convert("L").resize((960, 540)))
+    top, bottom = max(90, y - 35), min(380, y + 76)
+    gradient = cv2.Sobel(gray[top:bottom, x - 100:x + 100], cv2.CV_16S, 0, 1, ksize=3)
+    # Both sides must have the same edge polarity. Ignore the arrow near the middle.
+    left, right = gradient[:, :85], gradient[:, -85:]
+    strength = np.maximum(np.minimum((left > 13).mean(1), (right > 13).mean(1)),
+                          np.minimum((left < -13).mean(1), (right < -13).mean(1)))
+    treads = []
+    for row in np.argsort(strength)[::-1]:
+        if strength[row] < .48:
+            break
+        if all(abs(row - previous) > 3 for previous in treads):
+            treads.append(row)
+    treads.sort()
+    if not any(23 <= last - first <= 62 and max(np.diff(treads[index:index + 6])) <= 15
+               for index, (first, last) in enumerate(zip(treads, treads[5:]))):
+        return None
+    meters = read_distance(marker)
+    return (marker, meters) if meters is not None and 0 <= meters <= 12 else None
+
+
 def quest_reading(image, read_distance, *, nearest=False, primary=False, distance_labels=None, exit_marker=False,
-                  ordinary_exit=False, previous_exit=None):
+                  ordinary_exit=False, previous_exit=None, read_compact_distance=None, minimum_meters=0,
+                  strict_primary=False):
     """结合黄色标记和正下方的米数。只把真正的游戏距离当作移动进度。"""
+    def usable(meters):
+        return meters is not None and meters >= minimum_meters
+
+    def read_passage(point):
+        local = read_compact_distance(point) if read_compact_distance is not None else None
+        return local if usable(local) else read_distance(point)
+
+    if strict_primary:
+        points = _primary_diamonds(image, allow_edge=True) if image is not None else ()
+        if len(points) != 1:
+            return None, None
+        point = points[0]
+        # 边缘星标只提供方位，避免把旁边可选目标的米数配给它。
+        meters = read_passage(point) if abs(point[0] - 960) <= 520 and point[1] <= 875 else None
+        return point, meters if usable(meters) else None
+
+    if ordinary_exit and primary and exit_marker and image is not None:
+        if (beacon := _exit_beacon(image)) is not None:
+            return beacon, read_passage(beacon)
+        if (arrow := _lit_exit_arrow(image)) is not None:
+            return arrow, read_passage(arrow)
+    checked = []
+    if primary and image is not None:
+        diamonds = _primary_diamonds(image)
+        if 0 < len(diamonds) <= 4:
+            read_compact = read_compact_distance or read_distance
+            paired = [(point, meters) for point in diamonds if usable(meters := read_compact(point))]
+            if len(paired) == 1:
+                return paired[0]
+            if paired:
+                return None, None
+            if read_compact_distance is None:
+                checked = diamonds
     strict = _world_markers(image, primary=primary)
     if ordinary_exit and primary and exit_marker:
         edges = [point for _, point, pointer in strict if pointer]
         if len(edges) == 1 and not any(305 <= point[0] <= 1605 for _, point, _ in strict):
             # 边缘箭头只给方向，没有距离。中央也有候选时仍用距离区分两者。
             return edges[0], None
-        if (beacon := _exit_beacon(image)) is not None:
-            return beacon, read_distance(beacon)
-    checked = []
     confirmed = []
     pointers = []
     crowded = False
@@ -406,7 +1478,7 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
                 continue
             checked.append(point)
             meters = read_distance(point)
-            if meters is not None:
+            if usable(meters):
                 confirmed.append((point, meters))
     if len(confirmed) == 1:
         return confirmed[0]
@@ -422,16 +1494,25 @@ def quest_reading(image, read_distance, *, nearest=False, primary=False, distanc
                 and max(abs(exit_point[0] - previous_exit[0]), abs(exit_point[1] - previous_exit[1])) <= 24):
             # 仍然识别本帧的标记和局部米数。入口居中且未变化时，可等下一轮大范围补查。
             return exit_point, None
+        if not confirmed and ordinary_exit and image is not None:
+            # 入口下方的橙色光效会盖住米数。白箭和两端的金色尖角仍能确认通行目标。
+            arrows = _passage_points(image, recover_caps=True)
+            if len(arrows) == 1:
+                point = arrows[0]
+                if abs(point[0] - 960) <= 530 and 200 <= point[1] <= 680:
+                    meters = read_passage(point)
+                    if meters is not None or abs(point[0] - 960) <= 145:
+                        return point, meters
         if not confirmed and distance_labels is not None:
             outlined = [(point, meters) for center, meters in distance_labels()
-                        if (point := quest_marker_above_distance(image, center)) is not None]
+                        if usable(meters) and (point := quest_marker_above_distance(image, center)) is not None]
             if len(outlined) == 1:
                 return outlined[0]
         if not confirmed and len(pointers) == 1:
             return pointers[0], None
         if exit_point is not None:
             return exit_point, None
-        if not confirmed and len(strict) == 1 and abs(strict[0][1][0] - 960) > 145:
+        if not confirmed and not minimum_meters and len(strict) == 1 and abs(strict[0][1][0] - 960) > 145:
             return strict[0][1], None  # 没有距离的侧向标记只用于转动视角。
         return None, None
     if nearest and confirmed:
@@ -502,6 +1583,7 @@ def chest_reading(image, read_distance, previous_distance=None):
 MINIMAP_PLAYER = (140, 152)
 _MAP_ANGLES = np.deg2rad(np.arange(0, 360, 5))
 _MAP_RADII = np.arange(28, 65, 4)[:, None]
+_MAP_VIEW_RADII = np.arange(18, 53, 4)[:, None]
 _MINIMAP_BOUNDS = (35, 62, 235, 242)
 _MAP_CENTER = (MINIMAP_PLAYER[0] - _MINIMAP_BOUNDS[0], MINIMAP_PLAYER[1] - _MINIMAP_BOUNDS[1])
 
@@ -539,10 +1621,793 @@ def _relative_bearing(delta_x, delta_y, camera):
     return (degrees(atan2(delta_y, delta_x) - camera) + 180) % 360 - 180
 
 
-def minimap_quest_reading(image, *, jump_gate=False, exit_marker=False):
-    """Return the quest bearing relative to the camera and its map radius."""
+def _minimap_fading_camera_angle(rgb):
+    # 镜头扇面由近到远逐渐变淡，底图上的青色则可能在远处同样明亮。
+    player_x, player_y = _MAP_CENTER
+    cosines, sines = np.cos(_MAP_ANGLES), np.sin(_MAP_ANGLES)
+    xs = np.rint(player_x + _MAP_VIEW_RADII * cosines).astype(int)
+    ys = np.rint(player_y + _MAP_VIEW_RADII * sines).astype(int)
+    red, green, blue = rgb[ys, xs].astype(np.int16).transpose(2, 0, 1)
+    tint = (np.minimum(green, blue) - red).reshape(3, 3, -1)
+    near, middle, far = np.median(tint, axis=1)
+    wedge = (near >= 16) & (near - middle >= 4) & (middle - far >= 4)
+    if not 9 <= np.count_nonzero(wedge) <= 23:
+        return None
+    direction_x, direction_y = cosines[wedge].mean(), sines[wedge].mean()
+    return atan2(direction_y, direction_x) if hypot(direction_x, direction_y) >= .89 else None
+
+
+@dataclass(frozen=True)
+class StreetBridgeReading:
+    # 角色相对桥中央隔挡的位置。小地图向右、向下为正。
+    x: int
+    y: int
+    camera: float | None
+    western_corridor: bool = False
+    ferry_north: bool = False
+
+    @property
+    def at_west_exit(self):
+        return (self.x <= -60 and -20 <= self.y <= 10) or (self.x <= -54 and self.y <= -22)
+
+
+def _outline_kernel(points, *, half_width=26, half_height=57):
+    kernel = np.zeros((2 * half_height + 1, 2 * half_width + 1), dtype=np.float32)
+    for x, y in points:
+        kernel[y + half_height, x + half_width] = 1
+    return kernel
+
+
+_BRIDGE_RAILS = tuple(_outline_kernel(
+    [(x, y) for x in (-20, -13, -6, 3, 10, 17, 23)]
+    + [(x, y + direction * offset) for x in (-25, 25) for offset in (8, 15, 22)]
+) for y, direction in ((-55, 1), (54, -1)))
+_BRIDGE_DIVIDER = _outline_kernel(
+    [(x, y) for x in (-7, 7) for y in (-15, -10, -4, 3, 9, 15)]
+    + [(0, y) for y in (-34, -30, -25, 24, 28, 33)]
+)
+
+# 相对西侧交叉口中心的小地图轮廓。西梯有上下两条横边，北侧有两条弯曲的墙线。
+_FERRY_WEST_JUNCTION = tuple(_outline_kernel(points, half_width=82, half_height=81) for points in (
+    [(x, -23) for x in (-77, -67, -56, -45, -34, -23)] + [(-12, -20)],
+    [(x, 22) for x in (-72, -62, -52, -42, -32, -22)] + [(-12, 18)],
+    [(-20, -80), (-18, -70), (-16, -60), (-14, -50), (-12, -40), (-11, -30)],
+    [(10, -80), (11, -70), (13, -60), (14, -50), (16, -40), (17, -30)],
+))
+_FERRY_NORTH_BEND = tuple(_outline_kernel(points, half_width=72, half_height=65) for points in (
+    [(-16, -20), (-13, -13), (-10, -5), (-8, 1), (-5, 9), (-3, 16), (-1, 23),
+     (1, 32), (3, 40), (5, 48), (7, 56)],
+    [(27, 5), (29, 12), (30, 19), (31, 26), (33, 35), (34, 43), (36, 53)],
+    [(32, -10), (39, -15), (46, -20), (52, -24), (57, -28), (52, -38), (47, -48), (42, -58)],
+))
+# 长椅落点仍能看见内侧弧线和外侧折角，但西梯的南侧轮廓已离开小地图。
+_FERRY_NORTH_LANDING = tuple(_outline_kernel(points, half_width=80, half_height=76) for points in (
+    [(-44, -56), (-38, -48), (-32, -40), (-26, -32), (-20, -23), (-14, -13),
+     (-7, 0), (1, 16), (7, 32), (11, 40), (15, 56), (19, 64)],
+    [(10, -56), (16, -48), (22, -38), (28, -34), (36, -34), (45, -36), (51, -40)],
+    [(54, -36), (59, -24), (63, -16), (67, -8), (71, 0), (74, 8), (78, 16)],
+))
+# 北端楼梯和两侧曲线。在落地画面中，原有的外墙折角会被任务标记挡住。
+_FERRY_NORTH_STAIRS = tuple(_outline_kernel(points, half_width=79, half_height=80) for points in (
+    [(-65, -47), (-55, -38), (-45, -29), (-35, -19), (-25, -9), (-16, 2),
+     (-8, 12), (0, 23), (6, 33), (13, 45), (19, 56), (24, 66)],
+    [(-25, -71), (-16, -62), (-7, -54), (2, -44), (11, -34), (19, -24),
+     (27, -14), (34, -4), (41, 6), (48, 16)],
+    [(-45, 67), (-38, 67), (-32, 66), (-28, 72), (56, 22), (64, 22), (72, 19)],
+))
+
+
+# 一楼地图上的稀疏墙边地标。相邻观察区重叠，楼梯离开小地图时仍可接续定位。
+_FERRY_MAP_ORIGIN = (915, 780)
+_FERRY_MAP_LANDMARKS = (
+    ((746, 516), (720, 795, 484, 563), (
+        ((665, 515), (674, 512), (684, 513), (695, 517), (705, 523), (716, 531),
+         (727, 542), (737, 551), (747, 561), (757, 570), (766, 583)),
+        ((713, 441), (712, 451), (718, 464), (725, 474), (734, 485), (746, 498),
+         (758, 511), (770, 524), (781, 538), (793, 552), (803, 565), (814, 581)),
+    )),
+    ((704, 455), (668, 748, 435, 507), (
+        ((665, 349), (661, 360), (656, 372), (650, 386), (644, 398), (638, 410),
+         (630, 424), (620, 434), (607, 440), (598, 451)),
+        ((757, 357), (751, 369), (745, 382), (738, 397), (732, 410), (725, 423),
+         (719, 435), (713, 444), (713, 454), (718, 464), (725, 476), (735, 487)),
+        ((653, 549), (658, 539), (664, 527), (674, 516), (685, 514), (697, 517),
+         (707, 521), (719, 528), (732, 539)),
+    )),
+    ((720, 392), (645, 782, 336, 442), (
+        ((675, 311), (675, 322), (671, 333), (666, 343), (661, 353), (656, 365),
+         (651, 376), (646, 387), (640, 399), (633, 412), (624, 422), (613, 432)),
+        ((776, 313), (775, 325), (774, 337), (773, 350), (768, 355), (758, 360),
+         (751, 370), (745, 382), (739, 395), (733, 408), (727, 421), (721, 433),
+         (715, 445), (713, 454), (721, 471)),
+    )),
+    ((735, 293), (685, 810, 255, 361), (
+        ((710, 241), (712, 252), (708, 264), (701, 279), (691, 288), (680, 296),
+         (673, 307), (677, 320), (673, 332), (667, 347), (661, 361)),
+        ((834, 252), (827, 262), (815, 268), (802, 276), (790, 286), (781, 300),
+         (777, 313), (775, 328), (774, 342), (773, 353), (759, 358), (751, 370)),
+    )),
+    ((784, 220), (711, 836, 161, 277), (
+        ((747, 155), (752, 169), (759, 181), (765, 189), (754, 193), (742, 189),
+         (729, 183), (717, 187), (710, 198), (709, 212), (713, 228), (714, 241),
+         (712, 254), (706, 267), (698, 280), (688, 288), (678, 297)),
+        ((881, 155), (867, 175), (855, 184), (843, 192), (830, 199), (818, 204),
+         (819, 228), (833, 241), (835, 250), (829, 261), (817, 267), (805, 273),
+         (792, 283), (784, 295), (778, 307)),
+    )),
+    ((796, 178), (754, 884, 132, 210), (
+        ((745, 114), (747, 122), (747, 132), (747, 143), (748, 154), (751, 163),
+         (755, 172), (761, 180), (765, 187), (757, 191), (746, 186), (735, 183)),
+        ((818, 108), (831, 112), (840, 120), (844, 128), (852, 134), (863, 141),
+         (876, 149), (885, 159), (884, 169), (873, 176), (865, 184), (854, 192),
+         (844, 198), (834, 201), (824, 204), (813, 205)),
+    )),
+    ((907, 175), (824, 957, 137, 214), (
+        ((845, 132), (858, 139), (873, 146), (879, 154), (892, 161), (907, 168),
+         (922, 176), (936, 183), (941, 171), (947, 158), (953, 146), (959, 133)),
+        ((834, 196), (847, 191), (859, 182), (869, 176), (881, 182), (896, 189),
+         (911, 197), (926, 205), (944, 213), (951, 200), (957, 186), (964, 171)),
+    )),
+    ((963, 158), (917, 1030, 101, 199), (
+        ((909, 169), (923, 177), (936, 183), (941, 171), (948, 157), (954, 143),
+         (961, 129), (967, 117)),
+        ((906, 195), (919, 201), (932, 208), (944, 213), (951, 201), (957, 187),
+         (963, 173), (970, 159), (977, 145), (984, 131)),
+        ((984, 132), (998, 140), (1014, 150), (1029, 160), (1042, 170), (1055, 181),
+         (1067, 192), (1078, 204)),
+    )),
+    ((1069, 182), (986, 1130, 103, 261), (
+        ((983, 132), (999, 141), (1014, 150), (1029, 160), (1042, 170), (1054, 180),
+         (1065, 191), (1075, 200), (1084, 210), (1094, 220), (1102, 230), (1110, 240), (1118, 250)),
+        ((1071, 119), (1085, 131), (1097, 142), (1107, 152), (1117, 162), (1125, 172),
+         (1134, 182), (1142, 192), (1150, 204), (1158, 215), (1166, 225), (1173, 236)),
+    )),
+    ((1164, 274), (1080, 1231, 214, 346), (
+        ((1094, 221), (1104, 232), (1113, 244), (1121, 255), (1128, 266), (1136, 277),
+         (1143, 289), (1150, 301), (1157, 314), (1164, 326), (1170, 339), (1176, 353)),
+        ((1165, 224), (1173, 237), (1181, 250), (1188, 262), (1195, 274), (1202, 287),
+         (1209, 300), (1215, 313), (1220, 325), (1226, 340), (1231, 354), (1236, 368)),
+    )),
+    ((1211, 383), (1148, 1251, 326, 424), (
+        ((1164, 324), (1170, 338), (1177, 352), (1183, 368), (1189, 383), (1193, 398),
+         (1198, 413), (1201, 427), (1213, 423), (1226, 419), (1240, 415), (1251, 411)),
+        ((1221, 323), (1227, 339), (1232, 354), (1237, 370), (1242, 385), (1247, 401), (1252, 410)),
+    )),
+)
+
+
+def _ferry_map_sections():
+    sections = []
+    for origin, bounds, outlines in _FERRY_MAP_LANDMARKS:
+        for scale in (1.0, 1.2):
+            groups = [tuple((round((x - origin[0]) / scale), round((y - origin[1]) / scale))
+                            for x, y in outline) for outline in outlines]
+            half_width = max(abs(x) for group in groups for x, _ in group)
+            half_height = max(abs(y) for group in groups for _, y in group)
+            kernels = tuple(_outline_kernel(group, half_width=half_width, half_height=half_height)
+                            for group in groups)
+            sections.append((origin, bounds, scale, kernels))
+    return tuple(sections)
+
+
+_FERRY_MAP_SECTIONS = _ferry_map_sections()
+
+
+def _ferry_outline_pose(edges, visible, xy, kernels, origin, allowed_y, *, allowed_x=None,
+                        scale=1, minimum=.87, minimum_hits=18, return_score=False,
+                        allow_clipped=False, peak_radius=7):
+    xs, ys = xy
+    hits = np.zeros_like(visible)
+    total = np.zeros_like(visible)
+    visible_sides = np.zeros_like(visible)
+    relative_y = (_MAP_CENTER[1] - ys) * scale + origin[1]
+    valid = (relative_y >= allowed_y[0]) & (relative_y <= allowed_y[1]) & np.ones_like(visible, dtype=bool)
+    if allowed_x is not None:
+        relative_x = (_MAP_CENTER[0] - xs) * scale + origin[0]
+        valid &= (relative_x >= allowed_x[0]) & (relative_x <= allowed_x[1])
+    for kernel in kernels:
+        have = np.rint(cv2.filter2D(edges, -1, kernel, borderType=cv2.BORDER_CONSTANT))
+        count = np.rint(cv2.filter2D(visible, -1, kernel, borderType=cv2.BORDER_CONSTANT))
+        if allow_clipped:
+            in_view = count >= 4
+            visible_sides += in_view
+            valid &= ~in_view | ((have >= 3) & (have >= .65 * count))
+        else:
+            valid &= (have >= 3) & (have >= .72 * count)
+        hits += have
+        total += count
+    if allow_clipped:
+        valid &= visible_sides >= 2
+    score = np.where(valid & (hits >= minimum_hits), hits / np.maximum(1, total), -1)
+    y, x = np.unravel_index(score.argmax(), score.shape)
+    separated = (abs(xs - x) > peak_radius) | (abs(ys - y) > peak_radius)
+    if score[y, x] < minimum or np.any((score >= score[y, x] - .05) & separated):
+        return None
+    peak_y, peak_x = np.where(score >= score[y, x] - .02)
+    position = (round((_MAP_CENTER[0] - float(peak_x.mean())) * scale + origin[0]),
+                round((_MAP_CENTER[1] - float(peak_y.mean())) * scale + origin[1]))
+    return (*position, float(score[y, x])) if return_score else position
+
+
+def _ferry_north_camera(rgb):
+    # 室外蓝色背景会干扰全圆统计，保留唯一连续且从近到远变淡的扇面。
+    xs = np.rint(_MAP_CENTER[0] + _MAP_VIEW_RADII * np.cos(_MAP_ANGLES)).astype(int)
+    ys = np.rint(_MAP_CENTER[1] + _MAP_VIEW_RADII * np.sin(_MAP_ANGLES)).astype(int)
+    red, green, blue = rgb[ys, xs].astype(np.int16).transpose(2, 0, 1)
+    near, middle, far = np.median((np.minimum(green, blue) - red).reshape(3, 3, -1), axis=1)
+    wedge = (near >= 17) & (near - middle >= 4) & (middle - far >= 4)
+    arcs = []
+    for start in np.flatnonzero(wedge & ~np.roll(wedge, 1)):
+        size = int(np.argmin(np.roll(wedge, -start)))
+        if 9 <= size <= 21:
+            arcs.append((start + (size - 1) / 2) * 5)
+    return float((arcs[0] + 180) % 360 - 180) if len(arcs) == 1 else None
+
+
+def _ferry_north_reading(rgb, edges, visible, xy, prior):
+    found = []
+    for origin, (left, right, top, bottom), scale, kernels in _FERRY_MAP_SECTIONS:
+        if prior is not None:
+            x, y = prior.x + _FERRY_MAP_ORIGIN[0], prior.y + _FERRY_MAP_ORIGIN[1]
+            left, right = max(left, x - 46), min(right, x + 46)
+            top, bottom = max(top, y - 46), min(bottom, y + 46)
+            if left > right or top > bottom:
+                continue
+        pose = _ferry_outline_pose(edges, visible, xy, kernels, origin, (top, bottom),
+                                  allowed_x=(left, right), scale=scale, minimum=.80, minimum_hits=13,
+                                  return_score=True, allow_clipped=True, peak_radius=11)
+        if pose is not None:
+            found.append(pose)
+    if not found:
+        return None
+    x, y, score = max(found, key=lambda pose: pose[2])
+    if any(other_score >= score - .05 and hypot(other_x - x, other_y - y) > 16
+           for other_x, other_y, other_score in found):
+        return None
+    return StreetBridgeReading(x - _FERRY_MAP_ORIGIN[0], y - _FERRY_MAP_ORIGIN[1],
+                               _ferry_north_camera(rgb), western_corridor=True, ferry_north=True)
+
+
+def _ferry_west_junction_reading(rgb, hsv, prior=None):
+    ys, xs = np.ogrid[:rgb.shape[0], :rgb.shape[1]]
+    radius = (xs - _MAP_CENTER[0]) ** 2 + (ys - _MAP_CENTER[1]) ** 2
+    visible = ((radius >= 12**2) & (radius <= 83**2)).astype(np.float32)
+    edges = cv2.inRange(hsv, (0, 0, 150), (179, 63, 255))
+    edges = (cv2.dilate(edges, np.ones((5, 5), dtype=np.uint8)) != 0) * visible
+    if prior is None or prior.ferry_north or prior.y <= -184:
+        north = _ferry_north_reading(rgb, edges, visible, (xs, ys), prior)
+        if north is not None or (prior is not None and prior.ferry_north):
+            return north
+    sections = (
+        (_FERRY_WEST_JUNCTION, (-66, 0), (-69, 26), (-100, -44)),
+        (_FERRY_NORTH_BEND, (-89, -110), (-160, -52), (-143, -56)),
+        (_FERRY_NORTH_LANDING, (-110, -153), (-215, -136), (-164, -84)),
+        (_FERRY_NORTH_STAIRS, (-131, -206), (-263, -186), (-186, -105)),
+    )
+    for kernels, origin, (top, bottom), (left, right) in sections:
+        if prior is not None:
+            # 一步能走约 20 像素。保留少量余量，排除相似的远处墙线。
+            top, bottom = max(top, prior.y - 34), min(bottom, prior.y + 34)
+            left, right = max(left, prior.x - 34), min(right, prior.x + 34)
+        if top > bottom or left > right:
+            continue
+        pose = _ferry_outline_pose(edges, visible, (xs, ys), kernels, origin, (top, bottom),
+                                  allowed_x=(left, right))
+        if pose is not None:
+            camera = _minimap_camera_angle(rgb)
+            if camera is None:
+                camera = _minimap_fading_camera_angle(rgb)
+            return StreetBridgeReading(*pose, degrees(camera) if camera is not None else None,
+                                       western_corridor=True)
+    return None
+
+
+def street_bridge_reading(image) -> StreetBridgeReading | None:
+    return _street_bridge_reading(_minimap_rgb(image))
+
+
+def _street_bridge_reading(rgb) -> StreetBridgeReading | None:
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    outline = cv2.inRange(hsv, (0, 0, 150), (179, 63, 255))
+    ys, xs = np.ogrid[:rgb.shape[0], :rgb.shape[1]]
+    radius_squared = (xs - _MAP_CENTER[0]) ** 2 + (ys - _MAP_CENTER[1]) ** 2
+    # 外圈会被裁掉，角色箭头和视野扇面中心会挡住轮廓。只匹配可读的部分。
+    visible = ((12**2 <= radius_squared) & (radius_squared < 84**2)).astype(np.float32)
+    outline = (cv2.dilate(outline, np.ones((5, 5), dtype=np.uint8)) != 0) * visible
+
+    def matches(patch, kernel):
+        return np.rint(cv2.filter2D(patch, -1, kernel, borderType=cv2.BORDER_CONSTANT))
+
+    north, south, divider = (matches(outline, kernel) for kernel in (*_BRIDGE_RAILS, _BRIDGE_DIVIDER))
+    north_total, south_total, divider_total = (matches(visible, kernel)
+                                              for kernel in (*_BRIDGE_RAILS, _BRIDGE_DIVIDER))
+    rails, rails_total = north + south, north_total + south_total
+    recognizable = ((np.maximum(north, south) >= 8) & (divider >= 10)
+                    & (rails >= .76 * rails_total) & (divider >= .72 * divider_total))
+    score = np.where(recognizable, (rails + divider) / np.maximum(1, rails_total + divider_total), -1)
+    y, x = np.unravel_index(score.argmax(), score.shape)
+    peak = score[y, x]
+    if peak < .80:
+        return None
+    near_peak = (abs(xs - x) <= 7) & (abs(ys - y) <= 7)
+    if np.any((score >= peak - .06) & ~near_peak):
+        return None
+    peak_y, peak_x = np.where(score >= peak - .01)
+    camera = _minimap_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_fading_camera_angle(rgb)
+    return StreetBridgeReading(_MAP_CENTER[0] - round(float(peak_x.mean())),
+                               _MAP_CENTER[1] - round(float(peak_y.mean())),
+                               degrees(camera) if camera is not None else None)
+
+
+def ferry_hall_reading(image, *, past_door, prior=None):
+    """用固定锚点和楼梯中央分隔墙定位大厅的西侧通道。"""
+    rgb = _minimap_rgb(image)
+    bridge = _street_bridge_reading(rgb)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    if prior is not None or bridge is None or bridge.x <= -48:
+        west = _ferry_west_junction_reading(rgb, hsv, prior)
+        if west is not None:
+            return west
+        if prior is not None:
+            return None
+    blue = cv2.inRange(hsv, (88, 105, 175), (117, 255, 255))
+    expanded = cv2.dilate(blue, np.ones((3, 3), dtype=np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(expanded, 8)
+    anchors = []
+    for index, (_, _, width, height, _) in enumerate(stats[1:], 1):
+        if not (29 <= width <= 39 and 30 <= height <= 41):
+            continue
+        ys, xs = np.nonzero((labels == index) & (blue != 0))
+        if len(xs) < 220:
+            continue
+        dx = round(float(np.median(xs))) - _MAP_CENTER[0]
+        dy = round(float(np.median(ys))) - _MAP_CENTER[1]
+        if 16 <= dy <= 62:
+            # 锚点在分隔墙东侧 46、南侧 23 小地图像素。
+            anchors.append((46 - dx, 23 - dy))
+    if len(anchors) == 1 and bridge is not None:
+        x, y = anchors[0]
+        return bridge if hypot(x - bridge.x, y - bridge.y) <= 9 else None
+    if len(anchors) > 1:
+        return None
+    if bridge is not None:
+        # 走过分隔墙后，锚点会出画，此时接着跟踪分隔墙。
+        return bridge if not anchors and (bridge.at_west_exit or past_door and bridge.x <= 30) else None
+    if not past_door or not anchors:
+        return None
+    x, y = anchors[0]
+    if not (18 <= x <= 94 and -34 <= y <= 14):
+        return None
+    camera = _minimap_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_fading_camera_angle(rgb)
+    return StreetBridgeReading(x, y, degrees(camera) if camera is not None else None)
+
+
+def _street_bridge_vector(x, y):
+    """Follow the north opening, then leave the bridge through the west junction."""
+    if x <= -10:
+        if y <= -35 and x > -15:
+            return -17 - x, 0
+        if not -15 <= y <= 10:
+            return 0, -8 - y
+        return -64 - x, 0
+    if y <= -37 and x <= 24:
+        return -17 - x, 0
+    if x >= 23:
+        if y < -23 or -16 <= y <= 10:
+            return 18 - x, 0
+        return 0, -8 - y
+    if x >= 11:
+        return 0, -43 - y
+    return None  # 此位置在隔挡内，轮廓有可能读错。
+
+
+def _ferry_bridge_vector(x, y):
+    if -12 <= x <= -6 and -34 <= y <= -16:
+        # 先离开分隔墙西北角，再转入西侧通道。
+        return -17 - x, 0
+    if x <= 30:
+        return _street_bridge_vector(x, y)
+    if -13 <= y <= 13:
+        return 24 - x, -2 - y
+    if -34 <= y < -13 and x <= 76:
+        # 北侧弯道先绕开环形商区内圈，再对准西梯。
+        if x > 64 and y < -22:
+            return 61 - x, 0
+        return 0, -8 - y
+    return None
+
+
+_FERRY_NORTH_CENTERLINE = ((-252, -163), (-212, -136), (-173, -117), (-153, -107), (-118, -86),
+                          (-88, -78), (-55, -72), (-24, -68), (16, -67))
+_FERRY_NORTH_END = _FERRY_NORTH_CENTERLINE[0][0]
+
+
+# 各点经过斜梯、庭院拐弯、北梯，再到广场。转弯处缩短前视距离以留出墙边余量。
+_FERRY_STAIR_EXIT = (980, 109)
+_FERRY_NORTH_WAYPOINTS = ((783, 563), (760, 538), (730, 500), (702, 471), (689, 449),
+                         (700, 416), (709, 385), (726, 351), (738, 300), (750, 275),
+                         (763, 237), (777, 207), (793, 181), (822, 172), (862, 164),
+                         (892, 175), (938, 194), (956, 158), (970, 130), _FERRY_STAIR_EXIT,
+                         (1013, 123), (1057, 151), (1095, 179), (1134, 221),
+                         (1171, 274), (1195, 323), (1213, 372), (1225, 411))
+
+
+def _ferry_north_vector(x, y):
+    candidates = []
+    for index, ((ax, ay), (bx, by)) in enumerate(zip(_FERRY_NORTH_WAYPOINTS, _FERRY_NORTH_WAYPOINTS[1:])):
+        dx, dy = bx - ax, by - ay
+        length = hypot(dx, dy)
+        fraction = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / length**2))
+        candidates.append((hypot(ax + dx * fraction - x, ay + dy * fraction - y), -index, fraction))
+    offset, reverse_index, fraction = min(candidates)
+    index = -reverse_index
+    if offset > 45:
+        return None
+    ax, ay = _FERRY_NORTH_WAYPOINTS[index]
+    bx, by = _FERRY_NORTH_WAYPOINTS[index + 1]
+    length = hypot(bx - ax, by - ay)
+    if (1 - fraction) * length <= 8 and offset <= 10 and index + 2 < len(_FERRY_NORTH_WAYPOINTS):
+        ax, ay = bx, by
+        bx, by = _FERRY_NORTH_WAYPOINTS[index + 2]
+        length, fraction = hypot(bx - ax, by - ay), 0.0
+    # Keep the right-angle stair corners inside the route instead of cutting across the rail.
+    lookahead = 19 if 870 <= x <= 985 or 414 <= y <= 488 and x < 800 else 29
+    target = min(1.0, fraction + lookahead / length)
+    return ax + (bx - ax) * target - x, ay + (by - ay) * target - y
+
+
+def _at_ferry_outer_exit(reading):
+    return reading.ferry_north and 1207 <= reading.x + _FERRY_MAP_ORIGIN[0] <= 1247 and (
+        402 <= reading.y + _FERRY_MAP_ORIGIN[1] <= 424
+    )
+
+
+def on_ferry_promenade(reading):
+    return reading is not None and reading.ferry_north and reading.x >= 84 and -675 <= reading.y <= -350
+
+
+@dataclass(frozen=True)
+class FerryPromenadeReading:
+    bearing: float
+    meters: int | None
+    map_bearing: float
+    paired_edges: bool = True
+
+
+def _promenade_minimap_passage(hsv):
+    gold = cv2.inRange(hsv, (10, 74, 150), (43, 255, 255))
+    pale = cv2.inRange(hsv, (0, 0, 213), (179, 84, 255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(pale, 8)
+    points = []
+    for left, top, width, height, area in stats[1:]:
+        if not (1 <= width <= 5 and 12 <= height <= 23 and area >= 21):
+            continue
+        x, y = int(left + width // 2 - 8), int(top + height // 2)
+        dx, dy = x - _MAP_CENTER[0], y - _MAP_CENTER[1]
+        if not 17 <= hypot(dx, dy) <= 94:
+            continue
+        if any(_compact_passage_arrow(pale, gold, x + ox, y + oy)
+               for ox in (-1, 0, 1) for oy in (-2, 0, 2)):
+            points.append(degrees(atan2(dy, dx)))
+    return points[0] if len(points) == 1 else None
+
+
+_PROMENADE_Y = np.arange(_MINIMAP_BOUNDS[3] - _MINIMAP_BOUNDS[1])[:, None] - _MAP_CENTER[1]
+_PROMENADE_X = np.arange(_MINIMAP_BOUNDS[2] - _MINIMAP_BOUNDS[0])[None, :] - _MAP_CENTER[0]
+_PROMENADE_DISK = _PROMENADE_X ** 2 + _PROMENADE_Y ** 2 <= 81 ** 2
+_PROMENADE_WIDTH = 60
+
+
+def _promenade_lane(hsv, angle):
+    """Fit the curbs in coordinates aligned with the quest's passage arrow."""
+    radians = np.deg2rad(angle)
+    cosine, sine = np.cos(radians), np.sin(radians)
+    depth = _PROMENADE_X * cosine + _PROMENADE_Y * sine
+    lateral = -_PROMENADE_X * sine + _PROMENADE_Y * cosine
+    outline = cv2.inRange(hsv, (0, 0, 160), (179, 110, 255))
+    outline[~(_PROMENADE_DISK & (depth >= -23) & (depth <= 67))] = 0
+    segments = cv2.HoughLinesP(outline, 1, np.pi / 180, 15, minLineLength=23, maxLineGap=11)
+    if segments is None:
+        return None
+
+    edges = []
+    for x1, y1, x2, y2 in segments[:, 0]:
+        start, end = depth[y1, x1], depth[y2, x2]
+        span = abs(end - start)
+        if span < 42 or min(start, end) > 15 or max(start, end) < 34:
+            continue
+        slope = (lateral[y2, x2] - lateral[y1, x1]) / (end - start)
+        offset = lateral[y1, x1] + (18 - start) * slope
+        if abs(slope) <= .62 and abs(offset) <= 65:
+            edges.append((float(offset), float(slope), float(span)))
+
+    pairs = []
+    for left, left_slope, left_span in edges:
+        for right, right_slope, right_span in edges:
+            width = right - left
+            if left > 4 or right < -4 or not 46 <= width <= 76 or abs(left_slope - right_slope) > .23:
+                continue
+            confidence = min(left_span, right_span) - abs(width - _PROMENADE_WIDTH) - 42 * abs(left_slope - right_slope)
+            pairs.append((confidence, (left + right) / 2, (left_slope + right_slope) / 2))
+    if pairs:
+        _, center, slope = max(pairs)
+        return degrees(atan2(center + 28 * slope, 46)), True
+
+    # 只见一侧时用已校准的路宽短步回中，拒绝互相冲突的边线。
+    single = [(span, offset, slope) for offset, slope, span in edges if span >= 58 and 22 <= abs(offset) <= 61]
+    if not single or (min(edge[1] for edge in single) < 0 < max(edge[1] for edge in single)):
+        return None
+    _, offset, slope = max(single)
+    center = offset - np.copysign(_PROMENADE_WIDTH / 2, offset)
+    return degrees(atan2(center + 28 * slope, 46)), False
+
+
+def ferry_promenade_reading(image, read_distance, *, active=False):
+    """Follow a marked passage only when the minimap shows room to walk toward it."""
+    if not active:
+        scene = np.asarray(image.resize((480, 270)).convert("RGB"))[16:104, 97:408]
+        hsv = cv2.cvtColor(scene, cv2.COLOR_RGB2HSV)
+        sky = cv2.inRange(hsv, (83, 48, 179), (109, 188, 255))
+        if cv2.countNonZero(sky) < .065 * sky.size:
+            return None  # 独立恢复必须先看到外廊上方的开阔天空。
     rgb = _minimap_rgb(image)
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    target = _promenade_minimap_passage(hsv)
+    camera = _ferry_north_camera(rgb)
+    if camera is None and active:
+        alternate = _minimap_fading_camera_angle(rgb)
+        if alternate is not None:
+            camera = degrees(alternate)
+    if camera is None:
+        return None
+    point, meters = quest_passage_reading(image, read_distance, max_distance=115, recover_caps=True)
+    if target is None and (point is None or meters is None):
+        return None
+    if not active and target is None and (abs(point[0] - 960) > 535 or point[1] > 570 or meters < 15):
+        return None
+    if target is None:
+        target = camera + degrees(atan2(point[0] - 960, 1020))
+    goal = (target - camera + 180) % 360 - 180
+    if point is not None and abs((goal - degrees(atan2(point[0] - 960, 1020)) + 180) % 360 - 180) > 27:
+        meters = None  # 屏幕上的另一枚箭头不能充当小地图目标的距离。
+    lane = _promenade_lane(hsv, target)
+    if lane is None:
+        if active and meters is not None and meters <= 13:
+            return FerryPromenadeReading(goal, meters, target, paired_edges=False)
+        return None
+    bias, paired = lane
+    if not active and not paired and meters is None:
+        return None
+    return FerryPromenadeReading((goal + bias + 180) % 360 - 180, meters, target, paired)
+
+
+@dataclass
+class FerryPromenadeSteering:
+    previous: FerryPromenadeReading | None = None
+    last_walk: int | None = None
+    active: bool = False
+    complete: bool = False
+    moves: int = 0
+    stalls: int = 0
+    turns: int = 0
+    verified_walk: bool = False
+    blind_walks: int = 0
+
+    def forget_frame(self):
+        self.previous = None
+
+    def choose(self, reading):
+        previous, self.previous = self.previous, reading
+        if reading is None or previous is None:
+            return None
+        if abs((previous.map_bearing - reading.map_bearing + 180) % 360 - 180) > 22:
+            return None
+        if previous.meters is not None and reading.meters is not None and abs(previous.meters - reading.meters) > 9:
+            return None
+        if reading.meters is not None and reading.meters <= 13:
+            self.complete = previous.meters is not None and previous.meters <= 13
+            return None
+        heading_change = (reading.bearing - previous.bearing + 180) % 360 - 180
+        if abs(heading_change) > 12:
+            return None
+        if self.last_walk is not None and reading.meters is not None:
+            self.verified_walk = reading.meters < self.last_walk
+            self.stalls = 0 if self.verified_walk else self.stalls + 1
+            self.blind_walks = 0
+            self.last_walk = None
+        self.active = True
+        if self.stalls >= 3 or self.moves >= 32 or self.turns >= 4:
+            return None
+        bearing = (reading.bearing - heading_change / 2 + 180) % 360 - 180
+        if abs(bearing) > 12:
+            return "turn", round(14 * max(-30, min(30, bearing)))
+        if reading.meters is None:
+            return None if self.blind_walks >= 6 else ("w", .82 if reading.paired_edges else .55)
+        if not reading.paired_edges:
+            return "w", .55
+        return "w", (1.32 if reading.meters > 24 else .76) if self.verified_walk else .66
+
+    def sent(self, operation, reading):
+        self.moves += 1
+        if operation == "turn":
+            self.turns += 1
+            self.previous = None
+        else:
+            self.turns = 0
+            if reading.meters is None:
+                self.blind_walks += 1
+            else:
+                self.last_walk = reading.meters
+
+
+def at_ferry_station_stairs(reading):
+    return reading is not None and reading.ferry_north and (
+        825 <= reading.x + _FERRY_MAP_ORIGIN[0] <= 932 and 132 <= reading.y + _FERRY_MAP_ORIGIN[1] <= 206
+    )
+
+
+def _ferry_west_vector(x, y):
+    # 出厅后沿北侧通道走。大厅正东的远处任务标记会隔着楼层把人带回室内。
+    if y <= _FERRY_NORTH_END:
+        return None
+    target_y = max(_FERRY_NORTH_END, y - 27)
+    for (start_y, start_x), (end_y, end_x) in zip(_FERRY_NORTH_CENTERLINE, _FERRY_NORTH_CENTERLINE[1:]):
+        if start_y <= target_y <= end_y:
+            fraction = (target_y - start_y) / (end_y - start_y)
+            return start_x + fraction * (end_x - start_x) - x, target_y - y
+    return None
+
+
+@dataclass
+class StreetBridgeSteering:
+    previous: StreetBridgeReading | None = None
+    last_move: tuple[StreetBridgeReading, str] | None = None
+    heading: float | None = None
+    strokes: int = 0
+    stalls: int = 0
+    crossing: bool = False
+    complete: bool = False
+    probing: bool = False
+    west_entered: bool = False
+    north_entered: bool = False
+    north_pose: StreetBridgeReading | None = None
+
+    def forget_frame(self):
+        self.previous = self.last_move = self.heading = None
+        self.north_pose = None
+
+    def choose(self, reading, *, ferry_hall=False):
+        """Return (owns movement, command); wait rather than moving on an ambiguous frame."""
+        if self.complete:
+            return False, None
+        previous, self.previous = self.previous, reading
+        if ferry_hall and self.west_entered and reading is not None and not reading.western_corridor:
+            reading = None
+        if reading is None:
+            self.previous = None
+            if ferry_hall:
+                if self.west_entered and self.last_move is not None:
+                    # 只保留一次有效位移的复核。漏掉第二帧就重新确认站位。
+                    if previous is None:
+                        self.last_move = self.heading = None
+                else:
+                    self.forget_frame()
+            return self.crossing, None
+        west = ferry_hall and reading.western_corridor
+        north = west and reading.ferry_north
+        if self.north_entered and not north:
+            return self.crossing, None
+        if west and not north:
+            if not (-186 <= reading.x <= -44 and _FERRY_NORTH_END - 12 <= reading.y <= 26):
+                return self.crossing, None
+        elif not west and not (-75 <= reading.x <= (94 if ferry_hall else 70) and -58 <= reading.y <= 36):
+            return self.crossing, None
+        last, self.last_move = self.last_move, None
+        if north and (previous is None or not previous.ferry_north):
+            return True, None
+        if west and not self.west_entered:
+            last = None
+            if previous is None or not previous.western_corridor:
+                return True, None
+        if last is not None:
+            before, key = last
+            dx, dy = reading.x - before.x, reading.y - before.y
+            if hypot(dx, dy) < 3.5:
+                self.stalls += 1
+            elif self.heading is None or hypot(dx, dy) >= 10:
+                self.stalls = 0
+                angle = degrees(atan2(dy, dx)) - {"w": 0, "d": 90, "s": 180, "a": -90}[key]
+                expected = self.heading if self.heading is not None else before.camera
+                if expected is None or abs((angle - expected + 180) % 360 - 180) <= 18:
+                    self.heading = angle
+            else:
+                self.stalls = 0
+        elif previous is None or hypot(reading.x - previous.x, reading.y - previous.y) > 5:
+            return True, None
+        elif (west and previous.camera is not None and reading.camera is not None
+              and abs((reading.camera - previous.camera + 180) % 360 - 180) > 12):
+            return True, None
+        self.crossing = True
+        if west:
+            self.west_entered = True
+        if north:
+            self.north_entered = True
+            self.north_pose = reading
+            if _at_ferry_outer_exit(reading):
+                if previous is not None and _at_ferry_outer_exit(previous) and hypot(
+                        previous.x - reading.x, previous.y - reading.y) <= 7:
+                    self.complete = True
+                    return False, None
+                return True, None
+        if reading.at_west_exit and not ferry_hall:
+            self.complete = True
+            return False, None
+        if reading.at_west_exit and not west:
+            return True, None
+        if self.stalls >= 3 or self.strokes >= (56 if north else 36 if west else 22):
+            return True, None
+        stair_threshold = False
+        if north:
+            x = reading.x + _FERRY_MAP_ORIGIN[0]
+            y = reading.y + _FERRY_MAP_ORIGIN[1]
+            stair_threshold = 960 <= x <= 1004 and 115 < y <= 145
+            if stair_threshold:
+                # 先穿过折返梯的门洞。越过门框前，外廊更近的线段实际在墙后。
+                vector = _FERRY_STAIR_EXIT[0] - x, _FERRY_STAIR_EXIT[1] - y
+            else:
+                vector = _ferry_north_vector(x, y)
+        else:
+            vector_for = _ferry_west_vector if west else _ferry_bridge_vector if ferry_hall else _street_bridge_vector
+            vector = vector_for(reading.x, reading.y)
+        if vector is None:
+            return True, None
+        camera = self.heading
+        if camera is None or ferry_hall and reading.camera is not None:
+            camera = reading.camera
+        if north and camera is not None:
+            self.heading = camera
+        if camera is None:
+            # 只在传送落点的开阔地上校准一次，通过前后两帧的位移得出镜头朝向。
+            if not ferry_hall and not self.probing and reading.x >= 32 and -16 <= reading.y <= 10:
+                return True, ("s", .48)
+            return True, None
+        bearing = (degrees(atan2(vector[1], vector[0])) - camera + 180) % 360 - 180
+        face_path = west or ferry_hall and reading.x > 30
+        axis = 0 if face_path else round(bearing / 90)
+        if stair_threshold and abs(bearing + 90) <= 18:
+            # 镜头已朝向右门框时，向左移出墙角，然后重新确认落点。
+            axis = -1
+        remainder = bearing - axis * 90
+        if abs(remainder) > (18 if west else 13 if face_path else 20):
+            if west:
+                # 使用实机的转向比例，每次最多转约 55°，下一帧复核镜头方向。
+                return True, ("turn", round(15 * max(-55, min(55, remainder))))
+            if face_path:
+                remainder = max(-75, min(75, remainder))
+            return True, ("turn", round(remainder * 6))
+        key = ("w", "d", "s", "a")[axis % 4]
+        if stair_threshold:
+            maximum_hold = .65
+        else:
+            maximum_hold = 1.65 if north and abs(remainder) <= 12 else 1.25 if ferry_hall else 1.7
+        duration = min(maximum_hold, max(.32, hypot(*vector) / 18 if north else hypot(*vector) / 16))
+        return True, (key, round(duration, 2))
+
+    def moved(self, reading, operation):
+        self.strokes += 1
+        if operation == "turn":
+            self.previous = self.last_move = self.heading = None
+            return
+        if self.heading is None and reading.camera is None:
+            self.probing = True
+        self.last_move = reading, operation
+
+
+def _minimap_quest_target(hsv, *, jump_gate=False, exit_marker=False):
     gold = cv2.inRange(hsv, (14, 138, 175), (40, 255, 255))
     _, _, stats, _ = cv2.connectedComponentsWithStats(gold, 8)
     player_x, player_y = _MAP_CENTER
@@ -555,26 +2420,500 @@ def minimap_quest_reading(image, *, jump_gate=False, exit_marker=False):
                 and .66 <= box_width / box_height <= 1.52 and 14 <= radius <= 96
                 and .17 <= area / (box_width * box_height) <= .64):
             goals.append((dx, dy, radius))
-    if (jump_gate or exit_marker) and not goals:
-        # 入口或出口与主线标记重叠时，游戏加上外层的浅金色菱形。
+    if not goals:
+        # 小地图边缘的任务标记可以分成上下两个金色尖角。用浅金色外框
+        # 确认两者属于同一个标记，也保留入口和出口的近距离识别。
         outline = cv2.inRange(hsv, (12, 25, 148), (43, 255, 255))
         outline = cv2.dilate(outline, np.ones((5, 5), dtype=np.uint8))
         scores = cv2.filter2D(outline.astype(np.float32) / 255, -1, _GATE_DIAMOND,
                               borderType=cv2.BORDER_CONSTANT)
-        _, _, regions, _ = cv2.connectedComponentsWithStats((scores >= .72).astype(np.uint8), 8)
-        for x, y, box_width, box_height, _ in regions[1:]:
-            dx = x + box_width / 2 - player_x
-            dy = y + box_height / 2 - player_y
-            radius = hypot(dx, dy)
-            core = gold[max(0, y - 10):y + 15, max(0, x - 10):x + 15]
-            if 9 <= radius <= (96 if exit_marker else 65) and np.count_nonzero(core) >= 36:
-                goals.append((dx, dy, radius))
-    if len(goals) != 1:
+        if jump_gate or exit_marker:
+            _, _, regions, _ = cv2.connectedComponentsWithStats((scores >= .72).astype(np.uint8), 8)
+            for x, y, box_width, box_height, _ in regions[1:]:
+                dx = x + box_width / 2 - player_x
+                dy = y + box_height / 2 - player_y
+                radius = hypot(dx, dy)
+                core = gold[max(0, y - 10):y + 15, max(0, x - 10):x + 15]
+                if 9 <= radius <= (96 if exit_marker else 65) and np.count_nonzero(core) >= 36:
+                    goals.append((dx, dy, radius))
+        else:
+            tips = [(x + w / 2, y + h / 2) for x, y, w, h, area in stats[1:]
+                    if 10 <= w <= 21 and 8 <= h <= 17 and .25 <= area / (w * h) <= .69]
+            for i, (left_x, upper_y) in enumerate(tips):
+                for right_x, lower_y in tips[i + 1:]:
+                    if abs(left_x - right_x) > 5 or not 12 <= abs(upper_y - lower_y) <= 27:
+                        continue
+                    x, y = round((left_x + right_x) / 2), round((upper_y + lower_y) / 2)
+                    dx, dy = x - player_x, y - player_y
+                    radius = hypot(dx, dy)
+                    if (58 <= radius <= 96
+                            and scores[max(0, y - 10):y + 11, max(0, x - 8):x + 9].max() >= .65):
+                        goals.append((dx, dy, radius))
+    return goals[0] if len(goals) == 1 else None
+
+
+def minimap_quest_reading(image, *, jump_gate=False, exit_marker=False):
+    """Return the quest bearing relative to the camera and its map radius."""
+    rgb = _minimap_rgb(image)
+    goal = _minimap_quest_target(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV),
+                                jump_gate=jump_gate, exit_marker=exit_marker)
+    if goal is None:
         return None
-    if (camera := _minimap_camera_angle(rgb)) is None:
+    camera = None if jump_gate or exit_marker else _minimap_fading_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_camera_angle(rgb)
+    if camera is None:
         return None
-    dx, dy, radius = goals[0]
+    dx, dy, radius = goal
     return _relative_bearing(dx, dy, camera), radius
+
+
+def _tower_landing_outline(half_width, depth):
+    outline = np.zeros((2 * depth + 1, 2 * (half_width + 20) + 1), dtype=np.float32)
+    center = half_width + 20
+    for start, stop in ((0, 18), (2 * center - 17, 2 * center + 1)):
+        outline[depth, start:stop] = .125 / (stop - start)
+    for side in (center - half_width, center + half_width):
+        outline[depth + 3:2 * depth - 2, side] = .25 / (depth - 5)
+    outline[-1, center - half_width + 1:center + half_width] = .25 / (2 * half_width - 1)
+    return outline
+
+
+_TOWER_LANDING_OUTLINES = tuple(_tower_landing_outline(width, depth) for width, depth in ((7, 17), (8, 21)))
+
+
+def tower_office_landing(image, world, distance):
+    """Locate the white elevator alcove outline and the camera on the office landing."""
+    rgb = _minimap_rgb(image)
+    low, high = rgb.min(axis=2), rgb.max(axis=2)
+    white = (low >= 145) & (high <= 239) & (high - low <= 25)
+    floor = (low >= 31) & (high <= 116) & (high - low <= 11)
+    white = cv2.dilate(white.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(np.float32)
+    candidates = []
+    for outline in _TOWER_LANDING_OUTLINES:
+        depth = outline.shape[0] // 2
+        score = cv2.filter2D(white, -1, outline, borderType=cv2.BORDER_CONSTANT)
+        ys, xs = np.nonzero((score >= .86) & _PROMENADE_DISK)
+        for y, x in zip(ys, xs):
+            if not (22 <= x < 178 and 39 <= y <= 149):
+                continue
+            inside = floor[y + 5:y + depth - 3, x - 4:x + 5]
+            approach = floor[y - 8:y - 2, x - 12:x + 13]
+            if inside.mean() >= .60 and approach.mean() >= .65:
+                candidates.append((float(score[y, x]), int(x), int(y)))
+    if not candidates:
+        return None
+    best, x, y = max(candidates)
+    if any(score >= best - .07 and max(abs(x - other_x), abs(y - other_y)) > 7
+           for score, other_x, other_y in candidates):
+        return None
+
+    camera = _minimap_fading_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_camera_angle(rgb)
+    if camera is None and world is not None and distance is not None and abs(world[0] - 960) <= 480:
+        goal = _minimap_quest_target(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV), exit_marker=True)
+        if goal is not None and goal[2] >= 20:
+            # The landing wall can hide the camera tint. Pair the same quest's two pins.
+            camera = atan2(goal[1], goal[0]) - atan2(world[0] - 960, 1020)
+    return (x - _MAP_CENTER[0], y - _MAP_CENTER[1]), None if camera is None else degrees(camera)
+
+
+def _tower_hall_stair_outline(radius):
+    angles = np.deg2rad(np.arange(0, 61, 5))
+    rails = [(round(radius - rail * np.cos(angle)), round(rail * np.sin(angle)))
+             for rail in (radius, radius - 17) for angle in angles]
+    shoulders = [(x, 0) for x in (-30, -24, -18, -12, -6, 22, 27, 32, 37, 42)]
+    outline = _outline_kernel(rails + shoulders, half_width=51, half_height=61)
+    return outline / outline.sum()
+
+
+_TOWER_HALL_STAIRS = tuple(_tower_hall_stair_outline(radius) for radius in (62, 68))
+
+
+def _tower_hall_upper_outline():
+    # 上层入口两侧的扶栏不对称：内侧长直边，外侧短边和向下的折角。
+    groups = (
+        [(x, 0) for x in range(3, 37, 4)],
+        [(x, 0) for x in range(-27, -14, 2)],
+        [(0, y) for y in range(3, 11, 2)],
+        [(-28, 4), (-28, 7), (-26, 10), (-22, 13), (-17, 16)],
+        [(-15, 4), (-15, 8), (-14, 12), (-13, 16)],
+    )
+    outline = np.zeros((37, 75), dtype=np.float32)
+    for points in groups:
+        for x, y in points:
+            outline[y + 18, x + 37] = 1 / (len(groups) * len(points))
+    return outline
+
+
+_TOWER_HALL_UPPER = _tower_hall_upper_outline()
+
+
+def _tower_hall_upper_stair(white, sides):
+    player_x, player_y = _MAP_CENTER
+    edges = cv2.dilate(white, np.ones((3, 3), dtype=np.uint8)).astype(np.float32)
+    candidates = []
+    for side in sides:
+        outline = _TOWER_HALL_UPPER if side == 1 else np.fliplr(_TOWER_HALL_UPPER)
+        scores = cv2.filter2D(edges, -1, outline, borderType=cv2.BORDER_CONSTANT)
+        ys, xs = np.nonzero(scores[player_y - 32:player_y + 23] >= .90)
+        for y, x in zip(ys + player_y - 32, xs):
+            if not -24 <= side * (player_x - x) <= 10:
+                continue
+            gap = x + side * np.arange(-12, -3)
+            if np.count_nonzero(white[y - 2:y + 3, gap]) > 5:
+                continue  # 连起来的横边是墙，不能作为楼梯开口。
+            candidates.append((float(scores[y, x]), side, int(x), int(y)))
+    if not candidates:
+        return None
+    score = max(candidate[0] for candidate in candidates)
+    peaks = [(side, x, y) for value, side, x, y in candidates if value >= score - .04]
+    peak_sides, xs, ys = zip(*peaks)
+    if len(set(peak_sides)) > 1 or max(xs) - min(xs) > 6 or max(ys) - min(ys) > 6:
+        return None
+    side = peak_sides[0]
+    x, y = round(float(np.mean(xs))), round(float(np.mean(ys)))
+    return side, side * (player_x - x), player_y - y
+
+
+@dataclass(frozen=True)
+class TowerHallStairReading:
+    # 左右梯镜像，x 向楼梯内侧为正，y 向楼梯脚为正。换层时参考点随轮廓改变。
+    side: int
+    x: int
+    y: int
+    camera: float | None
+    upper: bool = False
+
+
+def tower_hall_stair_reading(image, preferred_side=None, previous=None):
+    rgb = _minimap_rgb(image)
+    low, high = rgb.min(axis=2), rgb.max(axis=2)
+    white = ((low >= 140) & (high - low <= 48)).astype(np.uint8)
+    sides = (1, -1) if preferred_side is None else (preferred_side,)
+    player_x, player_y = _MAP_CENTER
+    stairs = []
+    upper = None
+    if previous is None or previous.upper or (0 <= previous.x <= 35 and previous.y <= 36):
+        upper = _tower_hall_upper_stair(white, sides)
+    if upper is None and (previous is None or not previous.upper):
+        edges = cv2.dilate(white, np.ones((5, 5), dtype=np.uint8)).astype(np.float32)
+        for side in sides:
+            scores = np.maximum.reduce([
+                cv2.filter2D(edges, -1, outline if side == 1 else np.fliplr(outline),
+                             borderType=cv2.BORDER_CONSTANT)
+                for outline in _TOWER_HALL_STAIRS
+            ])
+            # Discard matches which could not put the character on this stair's approach or landing.
+            offsets = side * (player_x - np.arange(scores.shape[1]))
+            scores[:, (offsets < -75) | (offsets > 86)] = 0
+            scores[:player_y - 81] = scores[player_y + 19:] = 0
+            if previous is not None and side == previous.side:
+                scores[:, abs(offsets - previous.x) > 30] = 0
+                scores[abs(player_y - np.arange(scores.shape[0]) - previous.y) > 30] = 0
+            _, score, _, (x, y) = cv2.minMaxLoc(scores)
+            if score < .76:
+                continue
+            scores[max(0, y - 6):y + 7, max(0, x - 8):x + 9] = 0
+            if scores.max() >= score - .025:
+                continue
+            local_x, local_y = side * (player_x - x), player_y - y
+            stairs.append((hypot(local_x - 38, local_y - 59), side, local_x, local_y))
+    if upper is not None:
+        side, x, y = upper
+    elif stairs:
+        _, side, x, y = min(stairs)
+    else:
+        return None
+    camera = _minimap_fading_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_camera_angle(rgb)
+    if camera is None:
+        target = _minimap_quest_target(cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV), exit_marker=True)
+        if target is not None and target[2] >= 30:
+            point, _ = quest_reading(image, lambda _: None, primary=True, exit_marker=True, ordinary_exit=True)
+            if point is not None and abs(point[0] - 960) <= 575:
+                camera = atan2(target[1], target[0]) - atan2(point[0] - 960, 1020)
+    return TowerHallStairReading(side, x, y, None if camera is None else degrees(camera), upper is not None)
+
+
+@dataclass
+class TowerHallStairSteering:
+    previous: TowerHallStairReading | None = None
+    last_pose: TowerHallStairReading | None = None
+    walked_from: TowerHallStairReading | None = None
+    side: int | None = None
+    stalls: int = 0
+    inputs: int = 0
+    complete: bool = False
+    landing_hits: int = 0
+    last_turn: int = 0
+    camera_searches: int = 0
+
+    def forget_frame(self):
+        self.previous = self.last_pose = self.walked_from = None
+        self.landing_hits = 0
+        self.last_turn = self.camera_searches = 0
+
+    def choose(self, reading):
+        if self.complete:
+            return False, None
+        previous, self.previous = self.previous, reading
+        if reading is None:
+            return self.side is not None, None
+        x, y = reading.x, reading.y
+        if previous is None or previous.side != reading.side or previous.upper != reading.upper:
+            self.landing_hits = 0
+            return True, None
+        displacement = max(abs(x - previous.x), abs(y - previous.y))
+        changing_floor = self.last_pose is not None and self.last_pose.upper != reading.upper
+        if ((self.side is None or changing_floor) and displacement > 5) or displacement > 30:
+            return True, None
+        if self.side is None:
+            self.side = reading.side
+        if changing_floor:
+            self.walked_from = None
+            self.stalls = self.last_turn = self.camera_searches = 0
+        self.last_pose = reading
+        if self.walked_from is not None:
+            displacement = hypot(x - self.walked_from.x, y - self.walked_from.y)
+            self.stalls = self.stalls + 1 if displacement < 3 else 0
+            self.walked_from = None
+        on_landing = -20 <= x <= 3 if reading.upper else 0 <= x <= 22
+        if y <= -7 and on_landing:
+            self.landing_hits += 1
+            self.complete = self.landing_hits >= 2
+            return not self.complete, None
+        self.landing_hits = 0
+        if self.stalls >= 3 or self.inputs >= 60:
+            return True, None
+        if reading.camera is None:
+            if self.last_turn and self.camera_searches < 4:
+                return True, ("turn", self.last_turn)
+            return True, None
+
+        stair_center = 65 - max(0, 56**2 - max(0, y)**2) ** .5
+        if reading.upper:
+            target = -7, -13
+        elif 34 <= y < 64 and x < 13:
+            # The curved rail and the chairs pinch off the inside of this approach.
+            # Use the open outer aisle and pass the chairs before heading across.
+            target = (-18, y) if x > -12 else (-17, 69)
+        elif y >= 61 and x < 31:
+            target = 39, max(66, y)
+        elif y < 46 and abs(x - stair_center) > 13:
+            target = x, 43
+        elif y >= 49 and abs(x - 38) > 8:
+            target = 38, 55
+        elif y > 43:
+            target = 20, 37
+        elif y > 28:
+            target = 12, 23
+        elif y > 13:
+            target = 9, 8
+        else:
+            target = 9, -14
+        dx, dy = (target[0] - x) * reading.side, target[1] - y
+        bearing = (degrees(atan2(dy, dx)) - reading.camera + 180) % 360 - 180
+        if abs(bearing) > 14:
+            return True, ("turn", round(max(-430, min(430, bearing * 11))))
+        max_walk = .80 if reading.upper else 1.08
+        seconds = round(max(.32, min(max_walk, hypot(dx, dy) / 18)), 2)
+        return True, ("w", seconds)
+
+    def sent(self, command, reading):
+        self.inputs += 1
+        self.camera_searches = self.camera_searches + 1 if reading.camera is None else 0
+        if command[0] == "w":
+            self.walked_from = reading
+            self.last_turn = 0
+        else:
+            self.last_turn = command[1]
+
+
+@dataclass(frozen=True)
+class StreetLaneReading:
+    bearing: float
+    offset: float
+    goal: tuple[float, float]
+
+
+def _street_edge_target(hsv):
+    # 花坛弯道处小地图上的任务标记有一部分会被裁掉。
+    gold = cv2.inRange(hsv, (14, 138, 175), (40, 255, 255))
+    connected = cv2.dilate(gold, np.ones((7, 7), dtype=np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(connected, 8)
+    player_x, player_y = _MAP_CENTER
+    candidates = []
+    for index, (_, _, width, height, _) in enumerate(stats[1:], 1):
+        if not (22 <= width <= 48 and 20 <= height <= 49):
+            continue
+        ys, xs = np.nonzero((labels == index) & (gold != 0))
+        if len(xs) < 105:
+            continue
+        dx, dy = float(np.median(xs)) - player_x, float(np.median(ys)) - player_y
+        radius = hypot(dx, dy)
+        if dy < -42 and 69 <= radius <= 100:
+            candidates.append((dx, dy, radius))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def street_lane_reading(image) -> StreetLaneReading | None:
+    """Read the northbound lane around the planter after the west bridge exit."""
+    rgb = _minimap_rgb(image)
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    goal = _minimap_quest_target(hsv) or _street_edge_target(hsv)
+    if goal is None or goal[1] >= -24:
+        return None
+    outline = cv2.inRange(hsv, (0, 0, 145), (179, 94, 255))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(outline, 8)
+    # 忽略图标和短边。只接受能在多个前视距离见到的成对护栏。
+    tall = (stats[:, cv2.CC_STAT_HEIGHT] >= 35) & (stats[:, cv2.CC_STAT_AREA] >= 50)
+    tall[0] = False
+    player_x, player_y = _MAP_CENTER
+    gaps = []
+    for depth in (17, 24, 31, 38):
+        edges = np.flatnonzero(tall[labels[player_y - depth]]) - player_x
+        options = [(int(left), int(right)) for left, right in zip(edges, edges[1:])
+                   if 25 <= right - left <= 100 and left <= 5 and right >= -5
+                   and max(abs(left), abs(right)) <= 75]
+        if not options:
+            continue
+        left, right = min(options, key=lambda pair: max(0, pair[0], -pair[1]))
+        if gaps and max(abs(left - gaps[-1][1]), abs(right - gaps[-1][2])) > 14:
+            break
+        gaps.append((depth, left, right))
+    if len(gaps) < 3 or gaps[0][0] > 24:
+        return None
+    dx, dy, radius = goal
+    if radius <= 71 and all(left + 7 <= -depth * dx / dy <= right - 7
+                            for depth, left, right in gaps if depth < -dy):
+        return None  # 金标与当前车道之间已有通路，交回常规接近逻辑。
+    offsets = [max(left + 13, min(0, right - 13)) for _, left, right in gaps]
+    offset = float(np.median(offsets))
+    camera = _minimap_fading_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_camera_angle(rgb)
+    if camera is None:
+        return None
+    return StreetLaneReading(_relative_bearing(offset, -27, camera), offset, (dx, dy))
+
+
+@dataclass
+class StreetLaneSteering:
+    previous: StreetLaneReading | None = None
+    engaged: bool = False
+    misses: int = 0
+    turns: int = 0
+
+    def forget_frame(self):
+        self.previous = None
+        self.misses = 0
+
+    def choose(self, reading):
+        previous, self.previous = self.previous, reading
+        if reading is None:
+            self.misses += 1
+            if self.misses >= 3:
+                self.engaged = False
+                self.turns = 0
+            return self.engaged, None
+        self.misses = 0
+        if not self.engaged:
+            if previous is None or hypot(*(a - b for a, b in zip(reading.goal, previous.goal))) > 9:
+                return True, None
+            self.engaged = True
+        if abs(reading.bearing) <= 13:
+            return True, ("w", 1.05)
+        if self.turns >= 8:
+            return True, None
+        if (previous is not None and reading.bearing * previous.bearing < 0
+                and abs(previous.bearing) > 13):
+            return True, None  # 转向反号时先复核，避免边界附近两帧来回甩镜头。
+        amount = max(55, min(480, round(abs(reading.bearing) * 7)))
+        return True, ("turn", amount if reading.bearing > 0 else -amount)
+
+    def moved(self, operation):
+        self.turns = self.turns + 1 if operation == "turn" else 0
+
+
+def street_stair_reading(image):
+    """Recognize the near, elevated objective and the lit path up to it."""
+    rgb = _minimap_rgb(image)
+    minimap = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    px, py = _MAP_CENTER
+    center = minimap[py - 19:py + 20, px - 19:px + 20]
+    if np.count_nonzero(cv2.inRange(center, (14, 105, 169), (40, 255, 255))) < 34:
+        return None
+
+    hsv, left, top = _world_hsv(image, True, bottom=847)
+    upper = cv2.inRange(hsv[:215 - top], (10, 57, 184), (42, 246, 255))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(upper, 8)
+    beacons = []
+    for x, y, width, height, area in shapes[1:]:
+        center_x = x + width // 2
+        if not (590 <= center_x + left <= 1330 and 9 <= width <= 14 and 6 <= height <= 12
+                and 34 <= area <= 74 and .33 <= area / (width * height) <= .67):
+            continue
+        tip = upper[y:y + height, x:x + width]
+        if np.count_nonzero(tip[:height // 2]) >= np.count_nonzero(tip[height // 2:]):
+            continue
+        body = upper[y + height + 4:y + height + 34, center_x - 14:center_x + 15]
+        if body.shape[0] >= 23 and 84 <= np.count_nonzero(body) <= 340:
+            beacons.append((center_x + left, y + top))
+    if len(beacons) != 1:
+        return None
+
+    tread_top = 378 - top
+    lights = cv2.inRange(hsv[tread_top:], (10, 37, 157), (39, 226, 255))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(lights, 8)
+    banks = [[], []]
+    for x, y, width, height, area in shapes[1:]:
+        screen_x = x + left
+        if not (width >= 60 and 4 <= height <= .25 * width and area >= .18 * width * height):
+            continue
+        if screen_x + width <= 980:
+            banks[0].append(y)
+        elif screen_x >= 1080:
+            banks[1].append(y)
+    # 两侧都应看到从平台到脚下连续向下排列的踏步灯，排除招牌和水平墙饰。
+    if any(len(bank) < 3 or max(bank) - min(bank) < 70 for bank in banks):
+        return None
+    if abs(min(banks[0]) - min(banks[1])) > 54:
+        return None
+    return tuple(map(int, beacons[0]))
+
+
+def street_detour_side(image):
+    """Prefer the side with room when the camera-facing route is obstructed."""
+    rgb = _minimap_rgb(image)
+    camera = _minimap_fading_camera_angle(rgb)
+    if camera is None:
+        camera = _minimap_camera_angle(rgb)
+    if camera is None:
+        return None
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    outline = cv2.inRange(hsv, (0, 0, 145), (179, 94, 255))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(outline, 8)
+    walls = (stats[:, 2:4].max(axis=1) >= 32) & (stats[:, cv2.CC_STAT_AREA] >= 54)
+    walls[0] = False
+    mask = cv2.dilate(walls[labels].astype(np.uint8), np.ones((3, 3), dtype=np.uint8))
+    px, py = _MAP_CENTER
+    radii = np.arange(7, 37)[:, None]
+    forward_offsets = np.array([-3, 0, 3])[None, :]
+
+    def clearance(direction):
+        lateral = camera + direction * np.pi / 2
+        xs = np.rint(px + radii * np.cos(lateral) + forward_offsets * np.cos(camera)).astype(int)
+        ys = np.rint(py + radii * np.sin(lateral) + forward_offsets * np.sin(camera)).astype(int)
+        blocked = np.flatnonzero(mask[ys, xs].sum(axis=1) >= 2)
+        return int(radii[blocked[0], 0]) if blocked.size else int(radii[-1, 0])
+
+    left, right = clearance(-1), clearance(1)
+    if min(left, right) <= 17 and abs(left - right) >= 13:
+        return "a" if left > right else "d"
+    return None
 
 
 def minimap_search_area(image):
@@ -930,6 +3269,889 @@ def _terrace_return_player(hsv, left, right, floor, scale):
         return None
     score, player = max(candidates)
     return None if any(abs(player - x) > 11 * scale and score - value < .08 for value, x in candidates) else player
+
+
+@dataclass(frozen=True)
+class StudioJumpFloor:
+    player: int
+    left: int
+    right: int
+    height: int
+
+    def agrees_with(self, other):
+        return all(abs(a - b) <= 10 for a, b in zip(
+            (self.player, self.left, self.right, self.height), (other.player, other.left, other.right, other.height)))
+
+
+def _studio_jump_player(hsv, left, right, floor, *, x_range=(266, 716), max_torso_coverage=1.0):
+    # In the brightly lit studio the cape's glow blends into the set. Read the
+    # helmet, dark torso and boots together, close to the platform surface.
+    _, saturation, value = np.moveaxis(hsv, 2, 0)
+    neutral = (saturation <= 75) & (value >= 123) & (value <= 239)
+
+    def coverage(mask, top, bottom, width):
+        columns = np.mean(mask[floor - top:floor - bottom], axis=0)
+        return np.convolve(columns, np.full(width, 1 / width), mode="same")
+
+    head = coverage(neutral, 55, 31, 27)
+    torso = coverage(value < 140, 27, 12, 23)
+    boots = coverage(value < 143, 10, 1, 17)
+    scores = .8 * head + .3 * torso + boots
+    scores[(head < .27) | (torso < .16) | (torso > max_torso_coverage) | (boots < .20)] = 0
+    scores[:max(left, x_range[0])] = 0
+    scores[min(right, x_range[1]) + 1:] = 0
+    player = int(np.argmax(scores))
+    if scores[player] < .54:
+        return None
+    best = scores[player]
+    scores[max(0, player - 21):player + 22] = 0
+    return player if best - scores.max() >= .11 else None
+
+
+def studio_jump_floor(image):
+    """Find a grounded helmet on a horizontal blue tile platform (960 by 540)."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    top = 155
+    blue = cv2.inRange(hsv[top:497], (109, 142, 155), (134, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 10), dtype=np.uint8))
+    rail = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((2, 37), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(rail)
+    grounded = []
+    for x, y, width, height, area in regions[1:]:
+        if width < 70 or not 3 <= height <= 40 or area < width * 2:
+            continue
+        left, right, floor = int(x), int(x + width - 1), int(y + top)
+        player = _studio_jump_player(hsv, left, right, floor)
+        if player is not None:
+            grounded.append(StudioJumpFloor(player, left, right, floor))
+    if len(grounded) == 1:
+        return grounded[0]
+    return None
+
+
+@dataclass(frozen=True)
+class StudioWindowLanding:
+    floor: StudioJumpFloor
+    console: int
+    aligned: bool = False
+
+    @property
+    def offset(self):
+        return self.console - self.floor.player
+
+    def agrees_with(self, other):
+        return (self.floor.agrees_with(other.floor) and abs(self.console - other.console) <= 10
+                and self.aligned == other.aligned)
+
+
+STUDIO_WINDOW_CENTER = (475, 245)
+STUDIO_WINDOW_LEFT = (195, 419)
+STUDIO_WINDOW_BOTTOM = (481, 463)
+
+
+def studio_window_layout(image):
+    """Confirm the studio's three windows and read the two wheels to be exchanged."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    brackets = cv2.inRange(hsv, (77, 85, 160), (114, 255, 255)) | cv2.inRange(hsv, (0, 0, 222), (179, 42, 255))
+    rim = cv2.inRange(hsv, (105, 90, 55), (132, 255, 178))
+    layout = []
+    for x, y in (STUDIO_WINDOW_CENTER, STUDIO_WINDOW_LEFT, STUDIO_WINDOW_BOTTOM):
+        for dx, dy in ((-48, -48), (48, -48), (-48, 48), (48, 48)):
+            if np.count_nonzero(brackets[y + dy - 7:y + dy + 8, x + dx - 6:x + dx + 7]) < 25:
+                return None
+        if (x, y) == STUDIO_WINDOW_LEFT:
+            continue
+        sides = [np.mean(rim[y - 15:y + 16, x + dx - 6:x + dx + 7] > 0) for dx in (-43, 43)]
+        if any(.23 < fill < .51 for fill in sides):
+            return None
+        side = {(True, True): "full", (True, False): "left", (False, True): "right"}.get(
+            tuple(fill >= .51 for fill in sides))
+        if side is None:
+            return None
+        layout.append(side)
+    return tuple(layout)
+
+
+_STUDIO_WINDOW_ARC_ANGLES = np.deg2rad(np.arange(158, 241, 5))
+_STUDIO_WINDOW_ARC_RADII = np.arange(216, 242)[:, None]
+_STUDIO_WINDOW_ARC_X = np.rint(330 + _STUDIO_WINDOW_ARC_RADII * np.cos(_STUDIO_WINDOW_ARC_ANGLES)).astype(int)
+_STUDIO_WINDOW_ARC_Y = np.rint(-31 + _STUDIO_WINDOW_ARC_RADII * np.sin(_STUDIO_WINDOW_ARC_ANGLES)).astype(int)
+
+
+def _studio_window_bubble(hsv, right, floor):
+    # Allow small gaps along the animated rim and reject uniformly bright windows.
+    x, y = right + _STUDIO_WINDOW_ARC_X, floor + _STUDIO_WINDOW_ARC_Y
+    if np.min(x) < 0 or np.max(x) >= 960 or np.min(y) < 0 or np.max(y) >= 540:
+        return False
+    pixels = hsv[y, x]
+    glow = (pixels[:, :, 1] >= 42) & (pixels[:, :, 2] >= 203)
+    supported_radii = np.count_nonzero(glow, axis=1) >= 14
+    return 2 <= np.count_nonzero(supported_radii) <= 12
+
+
+def studio_window_landing(image):
+    """Locate the grounded player and the four-arrow device on the same blue platform."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    # Isolate the bright arrow panel from the orange casing and the player's trail.
+    gold = cv2.inRange(hsv[162:416], (22, 90, 223), (44, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 6), dtype=np.uint8))
+    _, _, panels, _ = cv2.connectedComponentsWithStats(gold)
+    consoles = []
+    for x, y, width, height, area in panels[1:]:
+        center, row = int(x + width // 2), int(y + 162 + height // 2)
+        if not (26 <= width <= 43 and 24 <= height <= 37 and 35 <= center <= 914
+                and area >= .65 * width * height):
+            continue
+        casing = hsv[row - 30:row + 13, center + 8:center + 37]
+        if np.count_nonzero(cv2.inRange(casing, (4, 150, 190), (21, 255, 255))) >= 280:
+            consoles.append((center, row))
+    if len(consoles) != 1:
+        return None
+    console, row = consoles[0]
+
+    top = row + 40
+    blue = cv2.inRange(hsv[top:row + 83], (109, 142, 155), (134, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 10), dtype=np.uint8))
+    rail = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((2, 37), dtype=np.uint8))
+    _, _, platforms, _ = cv2.connectedComponentsWithStats(rail)
+    for x, y, width, height, _ in platforms[1:]:
+        left, right, floor = int(x), int(x + width - 1), int(y + top)
+        if width < 220 or not 7 <= height <= 26 or not left + 35 <= console <= right - 25:
+            continue
+        plumes = cv2.inRange(hsv[floor - 63:floor - 5], (64, 45, 160), (94, 255, 255))
+        plumes = cv2.morphologyEx(plumes, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+        _, _, trails, _ = cv2.connectedComponentsWithStats(plumes)
+        players = []
+        for trail_x, trail_y, w, h, area in trails[1:]:
+            if not (12 <= w <= 40 and 21 <= h <= 53 and .14 <= area / (w * h) <= .74
+                    and 36 <= 63 - trail_y <= 59):
+                continue
+            for player in (int(trail_x + w + 18), int(trail_x - 18)):
+                if not max(20, left + 8) <= player <= min(939, right - 8):
+                    continue
+                helmet = hsv[floor - 55:floor - 34, player - 11:player + 11]
+                boots = hsv[floor - 10:floor - 1, player - 8:player + 9, 2]
+                if (np.mean((helmet[:, :, 1] <= 78) & (helmet[:, :, 2] >= 107)) >= .40
+                        and np.mean(boots < 156) >= .28):
+                    players.append(player)
+        aligned = _studio_window_bubble(hsv, right, floor)
+        if not players and aligned:
+            # At the takeoff edge the device can hide the trail. Check the helmet and suit instead.
+            start = max(right - 76, console + 16)
+            end = right - 8
+            if end - start >= 24:
+                helmets = cv2.inRange(hsv[floor - 58:floor - 34, start:end], (0, 0, 111), (179, 83, 255))
+                helmets = cv2.morphologyEx(helmets, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+                _, _, head_regions, centers = cv2.connectedComponentsWithStats(helmets)
+                for (_, y, head_width, head_height, area), (cx, _) in zip(head_regions[1:], centers[1:]):
+                    if not (19 <= head_width <= 43 and 17 <= head_height <= 24 and y <= 4 and area >= 325):
+                        continue
+                    player = start + round(cx)
+                    suit = hsv[floor - 23:floor - 8, player - 8:player + 9]
+                    boots = hsv[floor - 9:floor - 1, player - 7:player + 8, 2]
+                    if (cv2.countNonZero(cv2.inRange(suit, (3, 130, 115), (27, 255, 255))) >= 12
+                            and np.mean(boots < 156) >= .42):
+                        players.append(player)
+        if players and max(players) - min(players) <= 14:
+            return StudioWindowLanding(StudioJumpFloor(round(float(np.mean(players))), left, right, floor),
+                                       console, bool(aligned))
+        break
+    return None
+
+
+@dataclass(frozen=True)
+class StudioScreenJump:
+    floor: StudioJumpFloor
+    coins: tuple[int, ...]
+    portal: int | None = None
+    blue: bool = False
+    portal_obscured: bool = False
+
+    def agrees_with(self, other):
+        if self.blue != other.blue or (self.portal is None) != (other.portal is None):
+            return False
+        target = self.portal if self.portal is not None else self.coins[0]
+        other_target = other.portal if other.portal is not None else other.coins[0]
+        return (abs(self.floor.player - other.floor.player) <= 9 and abs(self.floor.height - other.floor.height) <= 6
+                and abs(target - other_target) <= 8)
+
+
+@dataclass(frozen=True)
+class StudioExitCorridor:
+    floor: StudioJumpFloor
+    chest: int | None
+
+
+def _studio_corridor_chest(rgb, hsv, floor):
+    top = floor.height - 36
+    gold = cv2.inRange(hsv[top:floor.height + 14], (10, 120, 163), (40, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 9), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(gold)
+    candidates = []
+    for x, y, width, height, area in regions[1:]:
+        center = int(x + width // 2)
+        if not (35 <= width <= 66 and 17 <= height <= 47 and area >= 245
+                and floor.left + 14 <= center <= floor.right - 14 and floor.height - 32 <= top + y <= floor.height - 12
+                and top + y + height >= floor.height + 2):
+            continue
+        patch = rgb[top + y:floor.height + 6, max(0, x - 11):x + width + 4].astype(np.int16)
+        red, green, blue = np.moveaxis(patch, 2, 0)
+        metal = (green >= 112) & (blue >= 99) & (green - red >= -6) & (blue - red >= -22)
+        if np.mean(metal) >= .14:
+            candidates.append(center)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def studio_exit_corridor(image):
+    """Read the long, low blue walkway behind the marked TV-wall portal."""
+    rgb = np.asarray(image.convert("RGB").resize((960, 540)))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    top = 417
+    blue = cv2.inRange(hsv[top:511], (109, 142, 155), (134, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 10), dtype=np.uint8))
+    rail = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((2, 37), dtype=np.uint8))
+    _, _, platforms, _ = cv2.connectedComponentsWithStats(rail)
+    matches = []
+    for x, y, width, height, area in platforms[1:]:
+        left, right, row = int(x), int(x + width - 1), int(y + top)
+        if not (width >= 390 and 14 <= height <= 48 and 439 <= row <= 479 and area >= .55 * width * height):
+            continue
+        green = cv2.inRange(hsv[row - 62:row - 7], (64, 45, 172), (96, 255, 255))
+        green = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+        _, _, trails, _ = cv2.connectedComponentsWithStats(green)
+        players = set()
+        for trail, trail_y, w, h, pixels in trails[1:]:
+            if not (12 <= w <= 40 and 19 <= h <= 47 and 6 <= trail_y <= 26 and .16 <= pixels / (w * h) <= .74):
+                continue
+            for center in (int(trail + w + 15), int(trail - 15)):
+                if not left + 12 <= center <= right - 12:
+                    continue
+                if (player := _studio_jump_player(hsv, max(left, center - 9), min(right, center + 9), row,
+                                                  x_range=(22, 937))) is not None:
+                    players.add(player)
+        if players and max(players) - min(players) <= 12:
+            floor = StudioJumpFloor(round(float(np.mean(list(players)))), left, right, row)
+            matches.append(StudioExitCorridor(floor, _studio_corridor_chest(rgb, hsv, floor)))
+    return matches[0] if len(matches) == 1 else None
+
+
+@dataclass(frozen=True)
+class StudioInvertedPipe:
+    player: int
+    marker: tuple[int, int]
+    feet: int
+    on_elbow: bool
+    mouth: int | None = None
+    chest: bool = False
+    raised_landing: bool = False
+
+    @property
+    def offset(self):
+        return self.marker[0] - self.player
+
+    def agrees_with(self, other):
+        if self.mouth is None or other.mouth is None:
+            same_mouth = self.mouth == other.mouth
+        else:
+            same_mouth = abs(self.mouth - other.mouth) <= 7
+        return (same_mouth and self.on_elbow == other.on_elbow and self.chest == other.chest
+                and self.raised_landing == other.raised_landing
+                and abs(self.player - other.player) <= 7 and abs(self.feet - other.feet) <= 5
+                and all(abs(a - b) <= 7 for a, b in zip(self.marker, other.marker)))
+
+
+def _studio_pipe_mouth(hsv, rotated, left, top):
+    # The closed chest extends the rim's gold silhouette, even when the cape occludes it.
+    gold = cv2.inRange(hsv[top - 6:top + 76, left:left + 67], (7, 103, 178), (36, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(gold)
+    rims = [(int(x + left), int(width)) for x, y, width, height, area in shapes[1:]
+            if x <= 6 and y <= 15 and 21 <= width <= 64 and 49 <= height <= 74
+            and area >= .38 * width * height]
+    if len(rims) != 1:
+        return None
+    x, width = rims[0]
+    # The short rightward step clears the lower lip. In inverted gravity the
+    # boots then land higher on the screen, beside the chest and the opening.
+    for height, min_gap, raised in ((7, 32, True), (42, 5, False)):
+        feet = top + height
+        player = _studio_jump_player(rotated, 959 - (x + 100), 959 - (x + min_gap),
+                                     539 - feet, x_range=(20, 940), max_torso_coverage=.87)
+        if player is not None:
+            return 959 - player, feet, x + 12, width >= 35, raised
+    return None
+
+
+def studio_inverted_pipe(image):
+    """Read the end of the inverted blue pipe and the boots beneath it."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    left, top = 280, 45
+    region = hsv[top:267, left:856]
+    caps = cv2.inRange(region, (105, 189, 190), (127, 255, 255))
+    caps = cv2.morphologyEx(caps, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(caps)
+    matches = []
+    for x, y, width, height, area in shapes[1:]:
+        x, y, width, height = int(x + left), int(y + top), int(width), int(height)
+        if not (33 <= width <= 70 and 66 <= height <= 104 and area >= .55 * width * height
+                and left + 90 <= x and top + 30 <= y and x + width + 67 <= 856):
+            continue
+        elbow = hsv[y + 37:y + 63, x - 42:x - 5]
+        stem = hsv[y - 36:y + 8, x - 85:x - 40]
+        connector = hsv[y + 3:y + 51, x + width:x + width + 46]
+        body_range = (110, 145, 120), (138, 255, 255)
+        if (np.mean(cv2.inRange(elbow, *body_range) > 0) < .58
+                or np.mean(cv2.inRange(stem, *body_range) > 0) < .51
+                or np.mean(cv2.inRange(connector, (8, 75, 176), (29, 255, 255)) > 0) < .19):
+            continue
+        end = y + height
+        # The quest diamond belongs to the lower half of the cap, not the orange fixture.
+        gold = cv2.inRange(hsv[end - 34:end - 6, x:x + width], (14, 94, 174), (43, 255, 255))
+        gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+        _, _, marks, _ = cv2.connectedComponentsWithStats(gold)
+        points = [(int(x + mx + w // 2), int(end - 34 + my + h // 2)) for mx, my, w, h, pixels in marks[1:]
+                  if 11 <= w <= 21 and 11 <= h <= 21 and .32 <= pixels / (w * h) <= .76
+                  and 0 < mx < width - w and 0 < my < gold.shape[0] - h
+                  and np.any(gold[my, mx + w // 2 - 2:mx + w // 2 + 3])
+                  and np.any(gold[my + h - 1, mx + w // 2 - 2:mx + w // 2 + 3])
+                  and np.any(gold[my + h // 2 - 2:my + h // 2 + 3, mx])
+                  and np.any(gold[my + h // 2 - 2:my + h // 2 + 3, mx + w - 1])]
+        if len(points) != 1:
+            continue
+        rotated = hsv[::-1, ::-1]
+        at_mouth = _studio_pipe_mouth(hsv, rotated, x + width, y)
+        if at_mouth is not None:
+            player, feet, mouth, chest, raised = at_mouth
+            matches.append(StudioInvertedPipe(player, points[0], feet, False, mouth, chest, raised))
+            continue
+        for floor_left, floor_right, feet, on_elbow in (
+                (x - 76, x - 12, end - 22, True), (x - 10, x + width - 6, end - 2, False)):
+            player = _studio_jump_player(rotated, 959 - floor_right, 959 - floor_left,
+                                         539 - feet, x_range=(20, 940), max_torso_coverage=.87)
+            if player is not None:
+                matches.append(StudioInvertedPipe(959 - player, points[0], feet, on_elbow))
+                # At the bend, the same helmet can also overlap the raised lip's search area.
+                break
+    return matches[0] if len(matches) == 1 else None
+
+
+@dataclass(frozen=True)
+class StudioDeskLane:
+    floor: StudioJumpFloor
+    next_left: int | None
+    texture: bytes
+    dash_wall: int | None = None
+    ascent_x: int | None = None
+    spirit_x: int | None = None
+    inverted: bool = False
+
+    def stayed_at(self, other):
+        if (self.inverted != other.inverted or abs(self.floor.player - other.floor.player) > 10
+                or abs(self.floor.height - other.floor.height) > 5):
+            return False
+        if self.dash_wall is not None and other.dash_wall is not None:
+            return abs(self.dash_wall - other.dash_wall) <= 9
+        return sum(abs(a - b) for a, b in zip(self.texture, other.texture)) < 4 * len(self.texture)
+
+
+def _studio_desk_dash_wall(hsv, floor_y):
+    arrow_top = 170
+    arrow = cv2.inRange(hsv[arrow_top:373], (30, 158, 211), (47, 255, 255))
+    _, _, shapes, _ = cv2.connectedComponentsWithStats(arrow)
+    walls = []
+    for x, y, width, height, area in shapes[1:]:
+        if not (21 <= width <= 34 and 19 <= height <= 33 and .39 <= area / (width * height) <= .70):
+            continue
+        center, arrow_y = int(x + width // 2), int(y + arrow_top)
+        left, right = max(0, center - 77), min(hsv.shape[1], center + 39)
+        blue = cv2.inRange(hsv[arrow_y + height + 7:floor_y - 14, left:right], (92, 54, 52), (115, 255, 250))
+        if blue.shape[0] < 64:
+            continue
+        columns = (np.mean(blue > 0, axis=0) >= .75).astype(np.uint8)
+        columns = cv2.morphologyEx(columns[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), dtype=np.uint8)).ravel()
+        edges = np.flatnonzero(np.diff(np.r_[0, columns, 0]))
+        walls.extend(int(start + left) for start, end in zip(edges[::2], edges[1::2])
+                     if 38 <= end - start <= 76 and start + left + 10 <= center <= end + left - 3)
+    return walls[0] if len(walls) == 1 else None
+
+
+def _studio_desk_ascent(hsv, floor, wall):
+    top = 62
+    gold = cv2.inRange(hsv[top:floor.height - 76, :wall], (15, 137, 206), (39, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(gold)
+    coins = sorted((int(y + height // 2), int(x + width // 2)) for x, y, width, height, area in regions[1:]
+                   if 4 <= width <= 43 and 18 <= height <= 37 and area >= .52 * width * height)
+    paths = set()
+    for y, x in coins:
+        next_coins = [(row, column) for row, column in coins if 67 <= row - y <= 86 and abs(column - x) <= 7]
+        if not any(67 <= row - middle_y <= 86 and abs(column - x) <= 7
+                   for middle_y, _ in next_coins for row, column in coins):
+            continue
+        if floor.left + 20 <= x <= floor.right - 20 and 155 <= wall - x <= 330:
+            paths.add(x)
+    if paths and max(paths) - min(paths) <= 10:
+        return round(float(np.median(tuple(paths))))
+    return None
+
+
+def _studio_desk_spirit(hsv, floor, wall):
+    # The blue Floating Spirit sits above the desk between the coin trail
+    # and the wall. The coins disappear after collecting them; the spirit
+    # is the actionable landmark for the next upward dash.
+    top, bottom = floor.height - 176, floor.height - 126
+    left, right = max(floor.left, wall - 225), wall - 69
+    if right - left < 34:
+        return None
+    cyan = cv2.inRange(hsv[top:bottom, left:right], (81, 70, 210), (112, 255, 255))
+    cyan = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(cyan)
+    candidates = [int(left + x + width // 2) for x, y, width, height, area in regions[1:]
+                  if 24 <= width <= 46 and 22 <= height <= 35 and .70 * width * height <= area
+                  and 1 <= y and y + height < bottom - top and 0 < x and x + width < right - left]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def studio_desk_lane(image):
+    """Read the walkable desk at foot height, independently of the curved front edge."""
+    rgb = np.asarray(image.convert("RGB").resize((960, 540)))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    # The return path is upside down and goes left. Rotate it so the same
+    # geometry describes the grounded player and the next span to travel to.
+    return (_studio_desk_lane(hsv, inverted=False)
+            or _studio_desk_lane(cv2.rotate(hsv, cv2.ROTATE_180), inverted=True))
+
+
+def _studio_desk_lane(hsv, *, inverted):
+    hue, saturation, value = np.moveaxis(hsv, 2, 0)
+    desk = (hue >= 16) & (hue <= 48) & (saturation <= 111) & (value >= 115) & (value <= 227)
+    dark = value <= 108
+    lip_rows = range(390, 421) if inverted else range(441, 472)
+    lip_count, lip = max((np.count_nonzero((desk[y - 7:y - 1].sum(axis=0) >= 5)
+                                          & (dark[y + 1:y + 8].sum(axis=0) >= 5)), y)
+                         for y in lip_rows)
+    if lip_count < (335 if inverted else 220):
+        return None
+    floor_y = lip - (21 if inverted else 31)
+
+    trail_top = floor_y - 77
+    green = cv2.inRange(hsv[trail_top:floor_y + 3], (66, 45, 173), (96, 255, 255))
+    green = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, trails, _ = cv2.connectedComponentsWithStats(green)
+    surface = desk[floor_y + 6:floor_y + 19].sum(axis=0) >= 7
+    pad_y = floor_y + 4
+    pad = cv2.inRange(hsv[pad_y:pad_y + 17], (47, 55, 165), (93, 255, 255))
+    _, pad_labels, pads, _ = cv2.connectedComponentsWithStats(pad)
+    for label, (_, top, width, height, area) in enumerate(pads[1:], start=1):
+        if top <= 4 and width >= 80 and height >= 9 and area >= .57 * width * height:
+            surface |= np.count_nonzero(pad_labels == label, axis=0) >= 7
+    # A rounded lip can hide a joined seam. Only close small gaps at the
+    # walking depth, where there is surface on both sides of the seam.
+    continuous = cv2.morphologyEx(surface.astype(np.uint8)[None, :], cv2.MORPH_CLOSE,
+                                  np.ones((1, 13), dtype=np.uint8)).ravel()
+    edges = np.flatnonzero(np.diff(np.r_[0, continuous, 0]))
+    spans = [(int(left), int(end - 1)) for left, end in zip(edges[::2], edges[1::2]) if end - left >= 44]
+    wall = None if inverted else _studio_desk_dash_wall(hsv, floor_y)
+    # On the inverted set, dark furniture beside the trail can mimic the
+    # helmet and boots. The player's light clothing breaks up the torso band.
+    max_torso_coverage = .82 if inverted else 1.0
+    readings = []
+    for x, top, width, height, area in trails[1:]:
+        # The tail sometimes breaks into a lower arc as its glow animates.
+        # Accept that arc only in the wall scene and still require boots on the desk.
+        min_height, max_top = (15, 67) if wall is not None else (19, 65)
+        if not (12 <= width <= 44 and min_height <= height <= 60 and 9 <= top <= max_top
+                and 125 <= area <= .82 * width * height):
+            continue
+        min_separation = 6 if wall is not None and height < 19 else 10
+        for trail_edge, direction in ((int(x + width - 1), 1), (int(x), -1)):
+            center = trail_edge + direction * 16
+            for index, (left, right) in enumerate(spans):
+                if not left <= center <= right:
+                    continue
+                player = _studio_jump_player(hsv, max(left, center - 11), min(right, center + 11),
+                                             floor_y, x_range=(20, 940), max_torso_coverage=max_torso_coverage)
+                if (player is not None and min_separation <= direction * (player - trail_edge) <= 31
+                        and np.count_nonzero(surface[player - 15:player + 16]) >= 18):
+                    readings.append((player, index))
+    if not readings or len({index for _, index in readings}) > 1:
+        return None
+    players = [player for player, _ in readings]
+    if max(players) - min(players) > 12:
+        return None
+    _, index = readings[0]
+    left, right = spans[index]
+    next_left = next((a for a, b in spans[index + 1:] if b - a >= 90), None)
+    # Track scroll with the underside of the desk. The monitors above it
+    # animate even when the camera and player are completely stationary.
+    texture = cv2.resize(value[lip + 16:lip + 52, 60:720], (24, 4), interpolation=cv2.INTER_AREA).tobytes()
+    player = round(float(np.median(players)))
+    floor = StudioJumpFloor(player, left, right, floor_y)
+    ascent = _studio_desk_ascent(hsv, floor, wall) if wall is not None else None
+    spirit = _studio_desk_spirit(hsv, floor, wall) if wall is not None else None
+    return StudioDeskLane(floor, next_left, texture, wall, ascent, spirit, inverted)
+
+
+def _studio_screen_coin_rows(hsv):
+    gold = cv2.inRange(hsv[120:420], (15, 152, 215), (39, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(gold)
+    coins = sorted((int(x + width // 2), int(y + 120 + height // 2))
+                   for x, y, width, height, area in regions[1:]
+                   if 4 <= width <= 42 and 17 <= height <= 34 and area >= .55 * width * height)
+    for x, y in coins:
+        if any(58 <= x - previous_x <= 76 and abs(previous_y - y) <= 4 for previous_x, previous_y in coins):
+            continue
+        row = [x]
+        for next_x, next_y in coins:
+            if 58 <= next_x - row[-1] <= 76 and abs(next_y - y) <= 4:
+                row.append(next_x)
+        if len(row) >= 3:
+            yield y, tuple(row)
+
+
+def _studio_blue_portals(hsv, portals, *, obscured=False):
+    for center, bottom in portals:
+        # Restrict the rail search to the base of this door.
+        top = bottom - 4
+        blue = cv2.inRange(hsv[top:bottom + 31], (109, 142, 155), (134, 255, 255))
+        blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 10), dtype=np.uint8))
+        rail = cv2.morphologyEx(blue, cv2.MORPH_OPEN, np.ones((2, 37), dtype=np.uint8))
+        _, _, platforms, _ = cv2.connectedComponentsWithStats(rail)
+        for x, y, width, height, area in platforms[1:]:
+            left, right, floor = int(x), int(x + width - 1), int(y + top)
+            if (width < 90 or not 4 <= height <= 26 or area < 2 * width
+                    or not (8 <= floor - bottom <= 25 and left + 12 <= center <= right - 12)):
+                continue
+            limit = 38 if obscured else 260
+            player = _studio_jump_player(hsv, max(left, center - limit), min(right, center + limit), floor)
+            if player is not None:
+                yield StudioScreenJump(StudioJumpFloor(player, left, right, floor), (), center,
+                                       blue=True, portal_obscured=obscured)
+
+
+def _studio_obscured_portals(rgb, hsv):
+    # The interaction bar hides the top and one side of the door. Its round
+    # sign and the surviving lower vertical trim still align with the rail.
+    rim = cv2.inRange(hsv[156:310], (25, 176, 202), (44, 255, 255))
+    rim = cv2.morphologyEx(rim, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, signs, _ = cv2.connectedComponentsWithStats(rim)
+    for x, y, width, height, area in signs[1:]:
+        center, sign_top = int(x + width // 2), int(y + 156)
+        if not (43 <= width <= 61 and 20 <= height <= 58 and 170 <= area <= 750
+                and 37 <= center <= 923):
+            continue
+        green = cv2.inRange(hsv[sign_top:sign_top + 48, center - 22:center + 23], (35, 100, 90), (86, 255, 255))
+        if np.mean(green > 0) < .30:
+            continue
+        trim = rgb[sign_top + 80:sign_top + 108, center - 29:center + 30]
+        red, green, blue = np.moveaxis(trim, 2, 0)
+        pink = (red >= 205) & (red - green >= 65) & (blue - green >= 58)
+        if max(np.count_nonzero(pink[:, :12], axis=0).max(), np.count_nonzero(pink[:, -12:], axis=0).max()) >= 18:
+            yield center, sign_top + 108
+
+
+def studio_screen_jump(image):
+    """Find the grounded character and the TV-wall route's coins or marked portal."""
+    rgb = np.asarray(image.convert("RGB").resize((960, 540)))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    rows = tuple(_studio_screen_coin_rows(hsv))
+    portals = []
+    for x, y, width, height in _side_scroll_doors(rgb.astype(np.int16), rows=(165, 385)):
+        center = int(x + width // 2)
+        if not 32 <= center <= 928:
+            continue
+        sign = hsv[y - 59:y - 7, center - 27:center + 28]
+        bright_rim = cv2.inRange(sign, (25, 176, 202), (44, 255, 255))
+        green_core = cv2.inRange(sign, (35, 100, 90), (86, 255, 255))
+        if np.mean(bright_rim > 0) >= .045 and np.mean(green_core > 0) >= .23:
+            portals.append((center, int(y + height)))
+    blue_landings = list(_studio_blue_portals(hsv, portals))
+    if not blue_landings:
+        blue_landings = list(_studio_blue_portals(hsv, _studio_obscured_portals(rgb.astype(np.int16), hsv), obscured=True))
+    if blue_landings:
+        return blue_landings[0] if len(blue_landings) == 1 else None
+    if not rows and not portals:
+        return None
+
+    orange = cv2.inRange(hsv[160:484], (5, 104, 185), (15, 255, 255))
+    orange = cv2.morphologyEx(orange, cv2.MORPH_CLOSE, np.ones((3, 20), dtype=np.uint8))
+    rails = cv2.morphologyEx(orange, cv2.MORPH_OPEN, np.ones((2, 54), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(rails)
+
+    green = cv2.inRange(hsv[115:462, 40:807], (63, 30, 185), (95, 255, 255))
+    green = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, plumes, _ = cv2.connectedComponentsWithStats(green)
+    players = [(int(x + 40 + width + 14), int(y + 115))
+               for x, y, width, height, area in plumes[1:]
+               if 13 <= width <= 39 and 22 <= height <= 55 and .17 <= area / (width * height) <= .70]
+    matches = []
+    for x, y, width, height, _ in regions[1:]:
+        top, edge = int(y + 160), int(x + width - 1)
+        if width < 90 or not 3 <= height <= 26:
+            continue
+        for player, trail in players:
+            if not (x + 8 <= player <= edge + 8 and 39 <= top - trail <= 59 and 60 <= player <= 800):
+                continue
+            helmet = hsv[top - 55:top - 34, player - 11:player + 10]
+            boots = hsv[top - 8:top + 2, player - 7:player + 8, 2]
+            if np.mean((helmet[:, :, 1] <= 75) & (helmet[:, :, 2] >= 108)) < .36 or np.mean(boots < 158) < .31:
+                continue
+            floor = StudioJumpFloor(player, int(x), edge, top)
+            nearby = [center for center, bottom in portals if -35 <= center - player <= 240 and -14 <= top - bottom <= 28]
+            if nearby:
+                matches.extend(StudioScreenJump(floor, (), center) for center in nearby)
+                continue
+            for coin_y, row in rows:
+                ahead = tuple(coin for coin in row if coin >= player + 18)
+                if len(ahead) >= 3 and 30 <= top - coin_y <= 108 and ahead[0] - player <= 265:
+                    matches.append(StudioScreenJump(floor, ahead))
+    return matches[0] if len(matches) == 1 else None
+
+
+@dataclass(frozen=True)
+class StudioGravityRing:
+    x: int
+    y: int
+    radius: int
+
+
+def studio_gravity_rings(image):
+    """Find the blue discs, each with a golden centre and a coral rim."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    return _studio_ring_centers(hsv)
+
+
+def _studio_ring_centers(hsv):
+    bgr = cv2.inRange(hsv, (89, 129, 170), (111, 255, 255))
+    disk = cv2.morphologyEx(bgr, cv2.MORPH_CLOSE, np.ones((5, 5), dtype=np.uint8))
+    disk = cv2.morphologyEx(disk, cv2.MORPH_OPEN, np.ones((5, 5), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(disk)
+    rings = []
+    for x, y, width, height, area in regions[1:]:
+        if not (86 <= width <= 159 and 46 <= height <= 154 and area >= width * height * .28):
+            continue
+        radius = round(width / 2)
+        center_x = int(x + radius)
+        center_y = int(y + height - radius if y <= 1 else y + height / 2)
+        core = hsv[max(0, center_y - 25):center_y + 25, center_x - 23:center_x + 23]
+        rim = hsv[max(0, y - 8):y + height + 9, max(0, x - 10):x + width + 9]
+        if (core.size and np.mean(cv2.inRange(core, (13, 132, 182), (36, 255, 255)) > 0) >= .32
+                and np.mean(cv2.inRange(rim, (0, 85, 164), (12, 255, 255)) > 0) >= .023):
+            rings.append(StudioGravityRing(center_x, center_y, radius))
+    return tuple(rings)
+
+
+@dataclass(frozen=True)
+class StudioTreasureOrbit:
+    ring: StudioGravityRing
+    trail: tuple[int, int]
+    chest: tuple[int, int] | None
+    downstream: tuple[int, int] | None = None
+    window_wheel: bool = False
+
+    @property
+    def angle(self):
+        return degrees(atan2(self.trail[1] - self.ring.y, self.trail[0] - self.ring.x))
+
+    def agrees_with(self, other):
+        return (self.window_wheel == other.window_wheel
+                and abs(self.ring.x - other.ring.x) <= 12 and abs(self.ring.y - other.ring.y) <= 12
+                and abs((self.angle - other.angle + 180) % 360 - 180) <= 12
+                and (self.chest is None) == (other.chest is None)
+                and (self.downstream is None) == (other.downstream is None))
+
+
+def _studio_ring_trail(hsv, ring):
+    left, top = max(0, ring.x - 155), max(92, ring.y - 155)
+    right, bottom = min(960, ring.x + 156), min(411, ring.y + 156)
+    if right - left < 50 or bottom - top < 50:
+        return None
+    green = cv2.inRange(hsv[top:bottom, left:right], (64, 44, 172), (100, 255, 255))
+    green = cv2.morphologyEx(green, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, regions, centers = cv2.connectedComponentsWithStats(green)
+    matches = []
+    for (_, _, width, height, area), (cx, cy) in zip(regions[1:], centers[1:]):
+        x, y = left + round(cx), top + round(cy)
+        dx, dy = x - ring.x, y - ring.y
+        distance = hypot(dx, dy)
+        if not (13 <= width <= 49 and 11 <= height <= 49 and area >= 98 and 360 <= x <= 610
+                and 152 <= y <= 385 and ring.radius + 23 <= distance <= ring.radius + 74):
+            continue
+        # A character trail is tangent to the wheel. A neutral helmet must sit alongside it.
+        for side in (-1, 1):
+            head_x = x + round((9 * dx - side * 29 * dy) / distance)
+            head_y = y + round((9 * dy + side * 29 * dx) / distance)
+            helmet = hsv[head_y - 10:head_y + 11, head_x - 10:head_x + 11]
+            if np.mean((helmet[:, :, 1] <= 84) & (helmet[:, :, 2] >= 109)) >= .40:
+                matches.append((x, y))
+                break
+    return matches[0] if len(matches) == 1 else None
+
+
+def _studio_ring_chest(rgb, hsv, ring):
+    left, top = ring.x - 46, ring.y - ring.radius - 51
+    right, bottom = ring.x + 47, ring.y - ring.radius - 5
+    gold = cv2.inRange(hsv[top:bottom, left:right], (13, 118, 182), (36, 255, 255))
+    gold = cv2.morphologyEx(gold, cv2.MORPH_CLOSE, np.ones((5, 9), dtype=np.uint8))
+    _, _, regions, _ = cv2.connectedComponentsWithStats(gold)
+    candidates = []
+    for x, y, width, height, area in regions[1:]:
+        center_x = left + x + width // 2
+        if not (33 <= width <= 59 and 16 <= height <= 33 and area >= 300 and abs(center_x - ring.x) <= 24):
+            continue
+        surround = rgb[top + y - 3:top + y + height + 4, left + x - 3:left + x + width + 4].astype(np.int16)
+        r, g, b = np.moveaxis(surround, 2, 0)
+        metal = (g >= 112) & (b >= 99) & (g - r >= -6) & (b - r >= -22)
+        if metal.size and np.mean(metal) >= .12:
+            candidates.append((int(center_x), int(top + y + height // 2)))
+    return candidates
+
+
+_STUDIO_NEXT_RING_ANGLES = np.deg2rad(np.arange(-147, -81, 5))
+_STUDIO_NEXT_RING_RADII = np.arange(194, 219)[:, None]
+_STUDIO_NEXT_RING_X = np.rint(_STUDIO_NEXT_RING_RADII * np.cos(_STUDIO_NEXT_RING_ANGLES)).astype(int)
+_STUDIO_NEXT_RING_Y = np.rint(_STUDIO_NEXT_RING_RADII * np.sin(_STUDIO_NEXT_RING_ANGLES)).astype(int)
+
+
+def _studio_downstream_arc(hsv, ring):
+    """Recognize a visible piece of the second gravity field on the dark TV wall."""
+    center = ring.x + 450, ring.y + 411
+    x = center[0] + _STUDIO_NEXT_RING_X
+    y = center[1] + _STUDIO_NEXT_RING_Y
+    visible = (x >= 650) & (x < 895) & (y >= 240) & (y < 540)
+    pixels = hsv[np.clip(y, 0, 539), np.clip(x, 0, 959)]
+    bright = visible & (pixels[:, :, 1] >= 52) & (pixels[:, :, 2] >= 216)
+    # Several rays must cross the same narrow annulus even while the hue animates.
+    votes = (bright.sum(axis=0) >= 4).sum()
+    # The jump and dash buttons can hide several rays at the takeoff position.
+    return center if votes >= 4 and np.max(bright.sum(axis=1)) >= 3 else None
+
+
+def _studio_window_wheel(hsv):
+    """Read the large cyan brackets and left-side spikes on the swapped wheel."""
+    cyan = cv2.inRange(hsv, (86, 100, 233), (97, 255, 255))
+    closed = cv2.morphologyEx(cyan, cv2.MORPH_CLOSE, np.ones((3, 3), dtype=np.uint8))
+    _, _, parts, _ = cv2.connectedComponentsWithStats(closed)
+    candidates = []
+    for left, top, width, height, area in parts[1:]:
+        if not (104 <= width <= 122 and 100 <= height <= 122 and 340 <= area <= 2350):
+            continue
+        x, y = int(left + width // 2), int(top + height // 2)
+        if not (130 <= x <= 829 and 118 <= y <= 491):
+            continue
+        corners = 0
+        for dy in (-105, 105):
+            for dx in (-105, 105):
+                row, column = y + dy, x + dx
+                if 10 <= row < 530 and 10 <= column < 950:
+                    corners += np.count_nonzero(cyan[row - 10:row + 11, column - 10:column + 11]) >= 65
+        if corners < 3:
+            continue
+        spikes = cv2.inRange(hsv[y - 17:y + 18, x - 99:x - 77], (100, 60, 40), (133, 255, 174))
+        clear_side = cv2.inRange(hsv[y - 17:y + 18, x + 77:x + 99], (100, 60, 40), (133, 255, 174))
+        if np.mean(spikes > 0) < .73 or np.mean(clear_side > 0) > .48:
+            continue
+        ring = StudioGravityRing(x, y, 65)
+        trail = _studio_ring_trail(hsv, ring) or _studio_trail_at_window_corner(hsv, ring)
+        if trail:
+            candidates.append(StudioTreasureOrbit(ring, trail, None, window_wheel=True))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _studio_trail_at_window_corner(hsv, ring):
+    # At touchdown the bracket overlaps the trailing glow. Confirm the helmet beside it.
+    light_trail = cv2.inRange(hsv, (68, 34, 140), (89, 255, 255))
+    matches = []
+    angles = (*range(-144, -109, 3), *range(-76, 78, 3))
+    for angle in np.deg2rad(angles):
+        dx, dy = cos(angle), sin(angle)
+        x, y = ring.x + round(112 * dx), ring.y + round(112 * dy)
+        if not (360 <= x <= 610 and 152 <= y <= 385):
+            continue
+        cape = np.count_nonzero(light_trail[y - 10:y + 11, x - 10:x + 11])
+        if cape < 19:
+            continue
+        for side in (-1, 1):
+            for outward in (0, 7):
+                hx = x + round(outward * dx - side * 28 * dy)
+                hy = y + round(outward * dy + side * 28 * dx)
+                helmet = hsv[hy - 10:hy + 11, hx - 10:hx + 11]
+                neutral = np.mean((helmet[:, :, 1] <= 85) & (helmet[:, :, 2] >= 112))
+                if neutral >= .31:
+                    matches.append((cape * neutral, (x, y)))
+    return max(matches)[1] if matches else None
+
+
+def studio_treasure_orbit(image):
+    """Find the avatar's wheel even after the treasure disappears."""
+    rgb = np.asarray(image.convert("RGB").resize((960, 540)))
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    matches = []
+    for ring in _studio_ring_centers(hsv):
+        if not (275 <= ring.x <= 665 and 130 <= ring.y <= 405 and 53 <= ring.radius <= 74):
+            continue
+        chests = _studio_ring_chest(rgb, hsv, ring)
+        if len(chests) > 1 or not (trail := _studio_ring_trail(hsv, ring)):
+            continue
+        downstream = _studio_downstream_arc(hsv, ring)
+        if chests or downstream is not None:
+            matches.append(StudioTreasureOrbit(ring, trail, chests[0] if chests else None, downstream))
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    orbit = _studio_window_wheel(hsv)
+    if orbit is None or not 20 <= orbit.angle <= 100:
+        return orbit
+    pointers = _passage_points(image, recover_caps=True)
+    if len(pointers) == 1:
+        x, y = (round(value / 2) for value in pointers[0])
+        if 145 <= x - orbit.trail[0] <= 370 and 105 <= y - orbit.trail[1] <= 270:
+            return StudioTreasureOrbit(orbit.ring, orbit.trail, None, (x, y), window_wheel=True)
+    return orbit
+
+
+STUDIO_MELODY_KEYS = ((410, 209, 150), (480, 201, 170), (549, 205, 13),
+                     (400, 278, 124), (558, 279, 23), (411, 350, 102),
+                     (481, 360, 85), (552, 350, 38))
+
+
+def _hue_distance(first, second):
+    difference = np.abs(first.astype(np.float32) - second)
+    return np.minimum(difference, 180 - difference)
+
+
+def _studio_melody_sequence(strip):
+    mask = cv2.inRange(strip, (0, 98, 108), (179, 255, 255))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    notes = []
+    for label, (x, y, width, height, area) in enumerate(stats[1:], 1):
+        if not (6 <= width <= 11 and 6 <= height <= 12 and 25 <= area <= 76 and 1 <= y <= 7):
+            continue
+        hue = np.median(strip[labels == label, 0])
+        distances = _hue_distance(np.array([key[2] for key in STUDIO_MELODY_KEYS]), hue)
+        index = int(np.argmin(distances))
+        if distances[index] <= 7 and np.count_nonzero(distances <= distances[index] + 2) == 1:
+            notes.append((x + width / 2, index))
+    notes.sort()
+    if len(notes) == 8 and all(10 <= right[0] - left[0] <= 16 for left, right in zip(notes, notes[1:])):
+        return tuple(index for _, index in notes)
+    return ()
+
+
+def studio_melody_reading(image):
+    """Return eight note indices, an empty tuple for the board alone, or None."""
+    hsv = cv2.cvtColor(np.asarray(image.convert("RGB").resize((960, 540))), cv2.COLOR_RGB2HSV)
+    hits = 0
+    for x, y, expected in STUDIO_MELODY_KEYS:
+        patch = hsv[y - 5:y + 6, x - 5:x + 6]
+        hue, saturation, value = np.moveaxis(patch, 2, 0)
+        hits += np.mean((_hue_distance(hue, expected) <= 10) & (saturation >= 69) & (value >= 58)) >= .60
+    red = hsv[156:165, 635:644]
+    if hits < 7 or np.mean((_hue_distance(red[:, :, 0], 178) <= 14) & (red[:, :, 1] >= 90)) < .56:
+        return None
+    sequences = {_studio_melody_sequence(hsv[51:67, left:right]) for left, right in ((397, 503), (510, 615))}
+    sequences.discard(())
+    return sequences.pop() if len(sequences) == 1 else ()
 
 
 def terrace_return_takeoff(image) -> TerraceReturnTakeoff | None:
@@ -2185,6 +5407,7 @@ class QuestSteering:
     max_detours: int = 8
     detour_path: tuple[tuple[str, float], ...] = ()
     edge_turns: int = 0
+    edge_flip_pending: int = 0
     search_direction: int = 0
     search_turns: int = 0
     max_search_turns: int = 22
@@ -2193,6 +5416,7 @@ class QuestSteering:
     progress_candidate: float | None = None
     walk_best: float | None = None
     strafe_at: float | None = None
+    passage_strafe_offset: float | None = None
 
     def renew_detours_after_progress(self, distance):
         """长路线每走过一段可确认的距离，就为下一个障碍恢复绕行次数。"""
@@ -2213,7 +5437,7 @@ class QuestSteering:
         self.detours = self.stalled = 0
         return renewed
 
-    def choose_from_map(self, reading, side, *, jump_gate=False, search_area=False):
+    def choose_from_map(self, reading, side, *, jump_gate=False, search_area=False, open_world=False):
         bearing, radius = reading
         if bearing is None or (search_area and radius < 10):
             return self._scan(side, 112) if search_area else None
@@ -2226,6 +5450,10 @@ class QuestSteering:
             self.last_move = None
             if search_area:
                 amount = round(min(520, max(55, abs(bearing) * 9)))
+            elif open_world:
+                self.search_direction = 1 if bearing > 0 else -1
+                self.edge_flip_pending = 0
+                amount = round(min(540, max(45, abs(bearing) * 8)))
             else:
                 amount = round(min(185, max(32, abs(bearing) * 1.9)))
             return "turn", amount if bearing > 0 else -amount
@@ -2255,10 +5483,12 @@ class QuestSteering:
         self.search_direction = 1 if bearing > 0 else -1
         return self._scan(side, round(min(235, abs(bearing) * 2.15)))
 
-    def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False, smooth=False):
+    def choose(self, world, distance, side, *, search=False, stairs=False, ordinary_exit=False, smooth=False,
+               passage=False, clear_side=None):
         previous_best, self.walk_best = self.walk_best, None
         if world is None:
             self.detour_path = ()
+            self.edge_flip_pending = 0
             if smooth and self.last_move == "w" and self.last_distance is not None:
                 self.last_move = None
                 return None  # 行进中丢一帧时，先重新找标记再转视角。
@@ -2266,6 +5496,7 @@ class QuestSteering:
                 self.edge_turns = max(0, self.edge_turns - 1)
                 return self._scan(side, 90 if ordinary_exit else 135)
             return None
+        offset = world[0] - 960
         if self.detour_path:
             command, *remaining = self.detour_path
             self.detour_path = tuple(remaining)
@@ -2273,7 +5504,6 @@ class QuestSteering:
             self.last_distance = distance
             self.last_point = world
             return command
-        offset = world[0] - 960
         previous_point = self.last_point
         same_target = (previous_point is not None and abs(world[0] - previous_point[0]) <= 72
                        and abs(world[1] - previous_point[1]) <= 100)
@@ -2299,6 +5529,8 @@ class QuestSteering:
         self.last_distance = distance
         self.last_point = world
         near = distance is not None and distance <= 5
+        if passage and not near:
+            self.passage_strafe_offset = None
         if (stairs and not self.detours and distance is not None and 7 <= distance <= 15
                 and world[1] < 200 and abs(offset) <= 110):
             # 观景车厢的目标在隔墙上方。先走到侧梯，再前进通过隔墙。
@@ -2313,6 +5545,9 @@ class QuestSteering:
             self.stalled = 0
             opposite = "a" if side == "d" else "d"
             direction = opposite if self.detours in (3, 4, 7, 8) else side
+            if near and clear_side is not None:
+                # The walkway is visible. Clear the obstacle before re-reading the doorway.
+                return clear_side, .68
             if near:
                 self.detour_path = ((direction, .35),)
                 return "s", .22
@@ -2324,8 +5559,20 @@ class QuestSteering:
         turn_threshold = 64 if near else 90 if distance is not None and distance < 32 else 145
         if forward_progress and not near:
             turn_threshold = max(turn_threshold, 124)
+        if passage:
+            # 窄通道内，方向偏差会比直线距离更早导致碰撞。先对准入口，再延续走位。
+            turn_threshold = min(turn_threshold, 72)
         if abs(offset) > turn_threshold:
-            if (smooth and distance is not None and 3 <= distance <= 14 and 240 <= world[1] <= 730
+            if passage and near and distance <= 3 and world[1] >= 600:
+                # 贴近路标时，镜头绕角色旋转可能把门口继续推向边缘。先短横移，
+                # 只有入口明显靠近画面中心，才沿同一方向继续横移。
+                last_offset = self.passage_strafe_offset
+                improved = (last_offset is not None and offset * last_offset > 0
+                            and abs(offset) <= abs(last_offset) - 40)
+                if last_offset is None or improved:
+                    self.passage_strafe_offset = offset
+                    return ("d" if offset > 0 else "a"), (.38 if abs(offset) > 320 else .24)
+            if (smooth and not passage and distance is not None and 3 <= distance <= 14 and 240 <= world[1] <= 730
                     and abs(offset) <= 230 and (self.strafe_at is None or distance <= self.strafe_at - 2)):
                 # 近处的小偏移先短横移一次。确认继续接近后，才允许下一次横移。
                 self.strafe_at = distance
@@ -2335,16 +5582,28 @@ class QuestSteering:
                 # 调用方已连续确认入口标记。以实际所在地修正方向，沿用本轮搜索次数。
                 self.search_direction = direction
                 self.edge_turns = 3 if abs(offset) >= 620 else 0
-                return self._scan(side, round(min(105, abs(offset) * .42)))
+                # 屏幕边缘箭头会一直贴边，较小的步长可能在目标入画前耗尽次数。
+                amount = 240 if self.edge_turns else round(min(175, abs(offset) * .42))
+                return self._scan(side, amount)
             if distance is None and abs(offset) >= 620:
                 if not self.search_turns:
                     self.search_direction = direction
+                elif smooth and direction != self.search_direction:
+                    previous, self.edge_flip_pending = self.edge_flip_pending, direction
+                    if previous != direction:
+                        return None
+                    self.search_direction = direction
+                    self.edge_flip_pending = 0
+                else:
+                    self.edge_flip_pending = 0
                 self.edge_turns = 3
                 return self._scan(side, 185)
             self.edge_turns = 0
+            self.edge_flip_pending = 0
             self.search_direction = direction
             return ("turn", round(max(-185, min(185, offset * .42))))
         self.edge_turns = 0
+        self.edge_flip_pending = 0
         self.search_turns = 0
         self.last_move = "w"
         if smooth and distance is not None:

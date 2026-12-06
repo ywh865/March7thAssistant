@@ -11,7 +11,12 @@ import time
 POLL_INTERVAL = 0.4
 CONFIRM_FRAMES = 2
 STARTUP_TIMEOUT = 30
+MAX_ENTRY_RECOVERY_GROUPS = 8
+MAX_STORY_STEPS = 128
+MAX_CHEST_STEPS = 80
 TUTORIAL_TIMEOUT = 12
+STORY_PROGRESS_GRACE = 45
+STORY_MAX_EXTENSION = 600
 MOVEMENT_KEYS = frozenset("wasd")
 
 
@@ -30,6 +35,19 @@ class Landmark:
 
 TERRACE_RETURN_SCENE = Landmark("scene", "terrace-return", (0, 0, 1, 1))
 FIELD_REPORT_PHONE_SCENE = Landmark("scene", "field-report-phone", (0, 0, 1, 1))
+MARCH_PHONE_SCENE = Landmark("scene", "march-phone", (0, 0, 1, 1))
+FERRY_PHONE_SCENE = Landmark("scene", "ferry-phone", (0, 0, 1, 1))
+STUDIO_PHONE_SCENE = Landmark("scene", "studio-phone", (0, 0, 1, 1))
+STUDIO_CONTROL_SCENE = Landmark("scene", "studio-control", (0, 0, 1, 1))
+STUDIO_HOST_SCENE = Landmark("scene", "studio-host", (0, 0, 1, 1))
+STUDIO_JUMP_GATE_SCENE = Landmark("scene", "studio-jump-gate", (0, 0, 1, 1))
+STUDIO_JUMP_SCENE = Landmark("scene", "studio-jump", (0, 0, 1, 1))
+TOWER_KENNETH_SCENE = Landmark("scene", "tower-kenneth-dialogue", (0, 0, 1, 1))
+RESTAURANT_XUZHAO_SCENE = Landmark("scene", "restaurant-xuzhao-dialogue", (0, 0, 1, 1))
+COURTYARD_PHONE_SCENE = Landmark("scene", "courtyard-phone", (0, 0, 1, 1))
+TRAIN_RETURN_PHONE_SCENE = Landmark("scene", "train-return-phone", (0, 0, 1, 1))
+SILVER_WOLF_PHONE_SCENE = Landmark("scene", "silver-wolf-phone", (0, 0, 1, 1))
+JADE_PEARL_PHONE_SCENE = Landmark("scene", "jade-pearl-phone", (0, 0, 1, 1))
 
 
 @dataclass(frozen=True)
@@ -49,6 +67,21 @@ class Action:
     gate_level: int | None = None
     search_area: bool = False
     gravity_ramp: bool = False
+    gravity_waypoint: bool = False
+    passage: bool = False
+    waypoint_arrows: bool = False
+    street_bridge: bool = False
+    ferry_hall: bool = False
+    stop_after_interact: bool = False
+    resume_distance: int | None = None
+    tower_hall_stairs: bool = False
+    anonymous_contact: bool = False
+    summit_platform: bool = False
+    office_escape: bool = False
+    transfer_prompt: str = ""
+    transfer_via: str = ""
+    recover_pitch: bool = False
+    strict_primary: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,6 +104,7 @@ class Step:
     unchanged_to: int | None = None
     tutorials: tuple[Tutorial, ...] = ()
     read_for: float = 0.0
+    story_overlay: Landmark | None = None
 
 
 @dataclass(frozen=True)
@@ -94,7 +128,7 @@ class Result:
 class Driver(Protocol):
     def observe(self, landmarks: Iterable[Landmark]) -> set[Landmark]: ...
     def act(self, action: Action) -> bool: ...
-    def play_story(self) -> None: ...
+    def play_story(self) -> bool: ...
 
 
 def _number(value, low, high, field):
@@ -111,10 +145,14 @@ def _text(obj, key):
 
 
 def _landmark(item, root):
-    if not isinstance(item, dict) or sum(key in item for key in ("text", "template", "prompt", "fraction", "scene")) != 1:
-        raise RouteError("地标必须指定 text、template、prompt、fraction 或 scene 中的一项")
+    if not isinstance(item, dict) or sum(key in item for key in ("text", "template", "prompt", "fraction", "scene", "map_pin")) != 1:
+        raise RouteError("地标必须指定 text、template、prompt、fraction、scene 或 map_pin 中的一项")
     if "scene" in item:
-        for scene in (TERRACE_RETURN_SCENE, FIELD_REPORT_PHONE_SCENE):
+        for scene in (TERRACE_RETURN_SCENE, FIELD_REPORT_PHONE_SCENE, MARCH_PHONE_SCENE,
+                      FERRY_PHONE_SCENE, STUDIO_PHONE_SCENE, STUDIO_CONTROL_SCENE, STUDIO_HOST_SCENE,
+                      STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE, TOWER_KENNETH_SCENE, RESTAURANT_XUZHAO_SCENE,
+                      COURTYARD_PHONE_SCENE, TRAIN_RETURN_PHONE_SCENE, SILVER_WOLF_PHONE_SCENE,
+                      JADE_PEARL_PHONE_SCENE):
             if item == {"scene": scene.target}:
                 return scene
         raise RouteError("不支持的场景地标")
@@ -124,6 +162,10 @@ def _landmark(item, root):
     x, y, w, h = (_number(value, 0, 1, "crop") for value in crop)
     if min(w, h) <= 0 or x + w > 1.000001 or y + h > 1.000001:
         raise RouteError("地标 crop 超出画面范围")
+    if "map_pin" in item:
+        if item["map_pin"] not in ("quest", "anchor") or not (.055 <= x and x + w <= .735 and .12 <= y and y + h <= .88):
+            raise RouteError("地图标记须为 quest 或 anchor，且识别区域须在地图画布内")
+        return Landmark("map_pin", item["map_pin"], (x, y, w, h))
     if "prompt" in item:
         if item["prompt"] != "interact":
             raise RouteError("prompt 只支持当前配置的 interact 交互键帽")
@@ -206,22 +248,88 @@ def _action(item, when, mode):
         gate_level = item.get("gate_level")
         search_area = item.get("search_area", False)
         gravity_ramp = item.get("gravity_ramp", False)
+        gravity_waypoint = item.get("gravity_waypoint", False)
+        passage = item.get("passage", False)
+        street_bridge = item.get("street_bridge", False)
+        ferry_hall = item.get("ferry_hall", False)
+        stop_after_interact = item.get("stop_after_interact", False)
+        resume_distance = item.get("resume_distance")
+        tower_hall_stairs = item.get("tower_hall_stairs", False)
+        anonymous_contact = item.get("anonymous_contact", False)
+        summit_platform = item.get("summit_platform", False)
+        office_escape = item.get("office_escape", False)
+        transfer_prompt = item.get("transfer_prompt", "")
+        transfer_via = item.get("transfer_via", "")
         names = item.get("interact_with", [])
+        waypoint_arrows = item.get("waypoint_arrows", False)
+        recover_pitch = item.get("recover_pitch", False)
+        strict_primary = item.get("strict_primary", False)
+        if (not isinstance(transfer_prompt, str) or ("transfer_prompt" in item and
+                (not transfer_prompt.strip() or not (exit_marker and map_guide and names) or gate_level is not None))):
+            raise RouteError("transfer_prompt 须指定普通出口切换目标后的交互提示")
+        if (not isinstance(transfer_via, str) or ("transfer_via" in item and
+                (not transfer_via.strip() or not transfer_prompt.strip() or not summit_platform))):
+            raise RouteError("transfer_via 须指定发光平台换乘前的交互提示")
+        if type(passage) is not bool or (passage and (not primary or nearest or search or stairs or map_guide
+                                                       or jump_gate or exit_marker or search_area or gravity_ramp)):
+            raise RouteError("passage 须用于只跟随通行箭头的主线路段")
+        if type(recover_pitch) is not bool or (recover_pitch and
+                (not primary or stairs or jump_gate or gravity_ramp or passage or exit_marker)):
+            raise RouteError("recover_pitch 仅用于普通主线路段的镜头俯仰恢复")
+        if type(strict_primary) is not bool or (strict_primary and
+                (not primary or nearest or map_guide or passage or waypoint_arrows or exit_marker)):
+            raise RouteError("strict_primary 须用于只跟随主线世界标记的普通路段")
         if (type(nearest) is bool and type(search) is bool and type(primary) is bool and type(stairs) is bool
                 and type(map_guide) is bool and (not map_guide or primary)
                 and type(jump_gate) is bool and (not jump_gate or map_guide)
                 and type(exit_marker) is bool and (not exit_marker or (primary and not jump_gate))
                 and type(search_area) is bool and (not search_area or (map_guide and not jump_gate and not exit_marker))
                 and type(gravity_ramp) is bool and (not gravity_ramp or (exit_marker and gate_level is None))
+                and type(gravity_waypoint) is bool and (not gravity_waypoint or gravity_ramp)
+                and type(ferry_hall) is bool and (not ferry_hall or (gravity_ramp and map_guide))
+                and type(tower_hall_stairs) is bool and (not tower_hall_stairs or
+                    (map_guide and exit_marker and gate_level is None and not (stairs or gravity_ramp or passage)))
+                and type(stop_after_interact) is bool and (not stop_after_interact or names)
+                and type(anonymous_contact) is bool and (not anonymous_contact or
+                    (primary and stop_after_interact and not (jump_gate or passage)
+                     and (not exit_marker or gravity_waypoint)))
+                and type(summit_platform) is bool and (not summit_platform or
+                    (map_guide and exit_marker and gate_level is None and not (gravity_ramp or stairs or tower_hall_stairs)))
+                and type(office_escape) is bool and (not office_escape or
+                    (exit_marker and gate_level is None and not (gravity_ramp or summit_platform or tower_hall_stairs)))
+                and type(street_bridge) is bool and (not street_bridge or
+                    (map_guide and not (search_area or stairs or passage or jump_gate or exit_marker)))
                 and (gate_level is None or (type(gate_level) is int and 1 <= gate_level <= 3
                                             and (jump_gate or exit_marker) and not names))
                 and not (nearest and primary) and isinstance(names, list) and len(names) <= 8
                 and all(isinstance(name, str) and name.strip() for name in names)):
+            if type(waypoint_arrows) is not bool or (waypoint_arrows and (
+                not primary or search or stairs or map_guide or exit_marker or office_escape
+            )):
+                raise RouteError("waypoint_arrows 仅用于按可见通行箭头走位的普通主线检查点")
+            if resume_distance is not None and (
+                type(resume_distance) is not int or not 6 <= resume_distance <= 80
+                or len(names) != 1 or not primary or not map_guide
+                or exit_marker or stop_after_interact or jump_gate or search_area
+            ):
+                raise RouteError("resume_distance 须用于由单个交互重新定位的主线路段（6 至 80 米）")
+            if transfer_prompt and any(name.strip() in transfer_prompt.strip() for name in names):
+                raise RouteError("切换目标后的交互提示须区别于出发选项")
+            if transfer_via and (transfer_via.strip() == transfer_prompt.strip()
+                                 or any(name.strip() in transfer_via.strip() for name in names)):
+                raise RouteError("换乘前的交互提示须区别于出发和落地选项")
             return Action(kind, key or "d", nearest=nearest,
                           interact_with=tuple(dict.fromkeys(name.strip() for name in names)),
-                          search=search, primary=primary, stairs=stairs, map_guide=map_guide,
+                          search=search, primary=primary, stairs=stairs, map_guide=map_guide, recover_pitch=recover_pitch,
+                          strict_primary=strict_primary,
                           jump_gate=jump_gate, exit_marker=exit_marker, gate_level=gate_level,
-                          search_area=search_area, gravity_ramp=gravity_ramp)
+                          search_area=search_area, gravity_ramp=gravity_ramp, gravity_waypoint=gravity_waypoint,
+                          passage=passage,
+                          street_bridge=street_bridge, ferry_hall=ferry_hall, stop_after_interact=stop_after_interact,
+                          resume_distance=resume_distance, waypoint_arrows=waypoint_arrows,
+                          tower_hall_stairs=tower_hall_stairs, anonymous_contact=anonymous_contact,
+                          summit_platform=summit_platform, transfer_prompt=transfer_prompt.strip(),
+                          transfer_via=transfer_via.strip(), office_escape=office_escape)
     if kind == "click":
         index = item.get("landmark")
         if type(index) is int and 1 <= index <= len(when):
@@ -229,11 +337,16 @@ def _action(item, when, mode):
             if target.kind == "image" or (target.kind == "text" and isinstance(target.target, str)
                                           and not target.include and len(when) > 1):
                 return Action(kind, target=target)
+            if target.kind == "map_pin" and mode == "story" and any(mark.kind == "text" for mark in when):
+                return Action(kind, target=target)
     if kind == "watch" and mode == "story":
         return Action(kind)
     if kind == "jump" and mode == "story" and key in ("terrace", "terrace-return") and len(when) >= 3:
         return Action(kind, key)
-    if kind == "jump" and mode == "story" and key == "terrace-return" and when == (TERRACE_RETURN_SCENE,):
+    if kind == "jump" and mode == "story" and (
+        (key == "terrace-return" and when == (TERRACE_RETURN_SCENE,))
+        or (key == "studio-escape" and when == (STUDIO_JUMP_SCENE,))
+    ):
         return Action(kind, key)
     raise RouteError(f"不支持的路线动作 {kind}")
 
@@ -246,8 +359,9 @@ def load_route(path: Path, mode: str) -> Route:
             or payload["schema"] != 1 or payload.get("mode") != mode):
         raise RouteError(f"路线必须使用 schema 1，且 mode 必须是 {mode}")
     items = payload.get("steps")
-    if not isinstance(items, list) or not 1 <= len(items) <= 80:
-        raise RouteError("路线需包含 1 到 80 步")
+    max_steps = MAX_STORY_STEPS if mode == "story" else MAX_CHEST_STEPS
+    if not isinstance(items, list) or not 1 <= len(items) <= max_steps:
+        raise RouteError(f"路线需包含 1 到 {max_steps} 步")
     steps = []
     for index, item in enumerate(items, 1):
         try:
@@ -298,12 +412,23 @@ def load_route(path: Path, mode: str) -> Route:
                     raise RouteError("同一步的教学弹窗须使用不同标题")
                 if any(tutorial.title in when for tutorial in tutorials):
                     raise RouteError("教学弹窗标题不能是同一步的关卡地标")
+            story_overlay = None
+            if "story_overlay" in item:
+                story_overlay = _landmark(item["story_overlay"], path.parent)
+                if (action.kind != "approach" or story_overlay not in
+                        (MARCH_PHONE_SCENE, FERRY_PHONE_SCENE, FIELD_REPORT_PHONE_SCENE, STUDIO_PHONE_SCENE,
+                         TOWER_KENNETH_SCENE, RESTAURANT_XUZHAO_SCENE)
+                        or story_overlay in unless):
+                    raise RouteError("story_overlay 仅用于跑图时可接续的剧情界面")
             steps.append(Step(frozenset(when), action, settle, timeout, retries, resume, unless,
-                              play_after, unchanged_to, tutorials, read_for))
+                              play_after, unchanged_to, tutorials, read_for, story_overlay))
         except RouteError as error:
             raise RouteError(f"第 {index} 步。{error}") from error
     finish = frozenset(_landmarks(payload.get("verify"), path.parent))
     positions = [step.when for step in steps] + [finish]
+    overlays = [step.story_overlay for step in steps if step.story_overlay is not None]
+    if len(set(overlays)) != len(overlays) or any(mark in group for mark in overlays for group in positions):
+        raise RouteError("可接续的剧情界面须只属于一个跑图步骤")
     resumable = {step.when for step in steps if step.resume} | {finish}
     if any(positions.count(group) != 1 for group in resumable):
         raise RouteError("可接续检查点和最终验收须使用唯一的地标组合")
@@ -315,8 +440,8 @@ def load_route(path: Path, mode: str) -> Route:
     if any(first == second for first, second in zip(positions, positions[1:])):
         raise RouteError("相邻检查点不能使用相同的地标组合")
     entry = payload.get("entry_recovery", [])
-    if not isinstance(entry, list) or len(entry) > 4:
-        raise RouteError("最多可设置四组返回上层界面的地标")
+    if not isinstance(entry, list) or len(entry) > MAX_ENTRY_RECOVERY_GROUPS:
+        raise RouteError(f"entry_recovery 必须是列表，最多可设置 {MAX_ENTRY_RECOVERY_GROUPS} 组返回上层界面的地标")
     recoveries = tuple(frozenset(_landmarks(group, path.parent)) for group in entry)
     if any(len(group) < 2 or group in resumable for group in recoveries):
         raise RouteError("返回上层前需要两个独立且区别于可接续检查点的地标")
@@ -359,13 +484,21 @@ def run_route(
     def guards(index):
         return route.steps[index].unless if index < final else frozenset()
 
+    def story_overlay(index):
+        return route.steps[index].story_overlay if index < final else None
+
     def recognized(index, visible):
-        return positions[index] <= visible and not guards(index).intersection(visible)
+        return (positions[index] <= visible or story_overlay(index) in visible) and not guards(index).intersection(visible)
+
+    def overlay_group(index):
+        mark = story_overlay(index)
+        return ((frozenset((mark,)), guards(index)),) if mark is not None else ()
 
     tutorial_seen = None
     tutorial_attempts = {}
     tutorial_page_turns = {}
     match_current_frame = getattr(driver, "match_current_frame", None)
+    dismiss_story_reward = getattr(driver, "dismiss_story_reward", None) if route.mode == "story" else None
 
     def tutorial_landmarks(tutorials):
         if match_current_frame is not None:
@@ -417,6 +550,7 @@ def run_route(
     resumable = [(index, evidence) for index, evidence in enumerate(positions)
                  if index == final or route.steps[index].resume]
     startup_groups = tuple((evidence, guards(index)) for index, evidence in resumable)
+    startup_groups += tuple(group for index, _ in resumable for group in overlay_group(index))
     startup_groups += tuple((group, frozenset()) for group in route.entry_recovery)
     tutorial_steps: dict[Tutorial, list[int]] = {}
     for index, step in enumerate(route.steps):
@@ -433,7 +567,8 @@ def run_route(
         if probe_only:
             visible = observe(startup_probes)
         elif preferred is not None:
-            visible = observe(startup_probes | positions[preferred] | guards(preferred))
+            overlay_marks = {story_overlay(preferred)} if story_overlay(preferred) is not None else set()
+            visible = observe(startup_probes | positions[preferred] | guards(preferred) | overlay_marks)
         else:
             visible = observe_checkpoints(startup_groups, startup_probes)
         attempts_before = len(tutorial_attempts)
@@ -469,6 +604,9 @@ def run_route(
         if current is not None and current == seen:
             break
         seen = current
+        if current is not None:
+            # 当前画面只匹配一个起点。下一帧只复核该起点和教学遮挡。
+            preferred = current
         overlays = [group for group in route.entry_recovery if group <= visible] if not possible else []
         overlay = overlays[0] if len(overlays) == 1 else None
         if not recovered and overlay is not None and overlay == overlay_seen:
@@ -489,6 +627,7 @@ def run_route(
         step = route.steps[index]
         report(f"{route.title} · 第 {index + 1}/{final} 步")
         deadline = clock() + step.timeout
+        story_deadline = deadline + STORY_MAX_EXTENSION
         attempts = source_hits = destination_hits = 0
         reading_since = None
         next_action = clock()
@@ -503,6 +642,7 @@ def run_route(
         ))
         tutorial_scan = tutorial_landmarks(active_tutorials)
         scan = positions[index] | positions[index + 1] | guards(index) | guards(index + 1) | tutorial_scan
+        scan |= {mark for i in (index, index + 1) if (mark := story_overlay(i)) is not None}
         unchanged = step.unchanged_to
         unchanged_hits = 0
         if unchanged is not None:
@@ -510,12 +650,13 @@ def run_route(
         destination_resumable = index + 1 == final or route.steps[index + 1].resume
         later = [(i, evidence) for i, evidence in resumable if i > index + 1]
         current_pair = ((positions[index], guards(index)), (positions[index + 1], guards(index + 1)))
-        later_groups = tuple((evidence, guards(i)) for i, evidence in later)
+        current_pair += overlay_group(index) + overlay_group(index + 1)
+        later_groups = tuple(group for i, evidence in later for group in ((evidence, guards(i)),) + overlay_group(i))
 
         while clock() < deadline:
             scan_later = acted and bool(later) and clock() >= next_scan
             previous_pause = observed_pause
-            if step.action.kind == "approach":
+            if step.action.kind == "approach" or step.action.key == "studio-escape":
                 visible = observe_checkpoints(current_pair, tutorial_scan, lookahead=later_groups if scan_later else ())
             elif scan_later:
                 visible = observe_checkpoints(current_pair, scan, lookahead=later_groups)
@@ -548,6 +689,15 @@ def run_route(
                     sleep(POLL_INTERVAL)
                     continue
                 later_seen = None
+            if step.story_overlay in visible:
+                source_hits = destination_hits = 0
+                if recognized(index, visible) and observation_is_current():
+                    # 说话人切换时地标会消失，已确认的剧情仍可由通用播放器继续。
+                    acted = True
+                    if driver.play_story():
+                        deadline = max(deadline, min(story_deadline, clock() + STORY_PROGRESS_GRACE))
+                sleep(POLL_INTERVAL)
+                continue
             if recognized(index + 1, visible):
                 if not acted and not destination_resumable:
                     return Result(False, index, f"第 {index + 1} 步遇到未由本次任务触发的界面，已保留现场。")
@@ -582,6 +732,10 @@ def run_route(
                         continue
                     if clock() >= deadline:
                         break
+                    if (step.action.kind == "navigate" and dismiss_story_reward is not None
+                            and dismiss_story_reward() is not None):
+                        sleep(POLL_INTERVAL)
+                        continue
                     attempts += 1
                     source_hits = 1 if following else 0
                     if attempts > 1 and not following:
@@ -593,8 +747,8 @@ def run_route(
                     continue
                 if (route.mode == "story" and acted and plays_story
                         and (not source_hits or step.action.kind == "watch")):
-                    if observation_is_current():
-                        driver.play_story()
+                    if observation_is_current() and driver.play_story():
+                        deadline = max(deadline, min(story_deadline, clock() + STORY_PROGRESS_GRACE))
             sleep(POLL_INTERVAL)
         if jumped_to is not None:
             current = jumped_to

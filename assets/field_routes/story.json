@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "title": "为何一切尚未消失？／前往千星城",
+  "title": "千星城主线观影",
   "mode": "story",
-  "anchor": "追踪「为何一切尚未消失？」「世界饥饿剧场」或「关于他人的痛苦」，从可识别的任务检查点接续",
+  "anchor": "追踪「为何一切尚未消失？」「世界饥饿剧场」「关于他人的痛苦」「艺术的共谋，图像的肉身」「神话哲学与公正游戏」或「剧场及其复象」，从可识别的任务检查点接续",
   "entry_recovery": [
     [
       {"text": "开拓等级", "crop": [0.655, 0.218, 0.11, 0.058], "include": true},
@@ -17,8 +17,18 @@
       {"text": "取消", "crop": [0.37, 0.679, 0.055, 0.049]}
     ],
     [
+      {"text": "忘却之庭", "crop": [0.051, 0.030, 0.063, 0.032]},
+      {"text": "混沌回忆", "crop": [0.050, 0.058, 0.075, 0.034]},
+      {"text": "奇珍琳琅", "crop": [0.095, 0.858, 0.078, 0.055]}
+    ],
+    [
       {"text": "导航", "crop": [0.047, 0.03, 0.058, 0.033]},
       {"text": "星轨航图", "crop": [0.824, 0.111, 0.145, 0.076]}
+    ],
+    [
+      {"text": "导航", "crop": [0.047, 0.03, 0.058, 0.033]},
+      {"text": "千星城中心城区", "crop": [0.049, 0.030, 0.103, 0.068], "include": true},
+      {"text": "重置", "crop": [0.913, 0.916, 0.072, 0.056]}
     ]
   ],
   "steps": [
@@ -280,6 +290,7 @@
         {"text": "星穹列车一家人", "crop": [0.588, 0.197, 0.194, 0.056]},
         {"text": ["三月七", "对话结束"], "crop": [0.655, 0.256, 0.247, 0.57]}
       ],
+      "unless": [{"scene": "train-return-phone"}],
       "action": {"kind": "watch"},
       "timeout": 600
     },
@@ -414,8 +425,42 @@
     {
       "when": [
         {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "倒悬餐厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "请前往千星城", "crop": [0.054, 0.326, 0.180, 0.041], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "settle": 1.0,
+      "timeout": 35
+    },
+    {
+      "when": [
+        {"text": "千星城中心城区", "crop": [0.049, 0.030, 0.103, 0.068], "include": true},
+        {"text": "关于他人的痛苦", "crop": [0.738, 0.113, 0.240, 0.061], "include": true},
+        {"text": "倒悬餐厅", "crop": [0.738, 0.178, 0.240, 0.044], "include": true},
+        {"text": "前往", "crop": [0.87, 0.873, 0.105, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "play_after": true,
+      "timeout": 30
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "play_after": true,
+      "settle": 1.5,
+      "timeout": 60
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
         {"text": "前往", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
-        {"text": "倒悬餐厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+        {"text": "倒悬餐厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
       ],
       "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
                  "exit_marker": true, "gravity_ramp": true, "interact_with": ["倒悬餐厅"]},
@@ -425,11 +470,523 @@
       ],
       "settle": 0.28,
       "timeout": 720
+    },
+    {
+      "when": [
+        {"text": ["幽灵斯科特", "星期日"], "crop": [0.425, 0.735, 0.150, 0.053]},
+        {"text": ["踏进这儿一次", "名副其实的", "登上高处做些心理建设", "我先去为你们探探路"],
+         "crop": [0.12, 0.785, 0.76, 0.102], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "看看斯科特去哪了", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "passage": true,
+                 "interact_with": ["墨镜"]},
+      "settle": 0.25,
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": ["幽灵斯科特", "星期日"], "crop": [0.425, 0.735, 0.150, 0.053]},
+        {"text": ["我明白了", "动起来", "也无妨"], "crop": [0.700, 0.603, 0.177, 0.105], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 240
+    },
+    {
+      "when": [{"scene": "march-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 120
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前去为三月七解围", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true},
+        {"text": "前往任务目标", "crop": [0.036, 0.319, 0.12, 0.084], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "unchanged_to": 50,
+      "resume": false,
+      "settle": 1.0,
+      "timeout": 38
+    },
+    {
+      "when": [
+        {"text": "千星城", "crop": [0.049, 0.030, 0.103, 0.068], "include": true},
+        {"text": "关于他人的痛苦", "crop": [0.738, 0.112, 0.240, 0.098], "include": true},
+        {"text": "前去为三月七解围", "crop": [0.738, 0.204, 0.240, 0.062], "include": true},
+        {"text": "前往", "crop": [0.865, 0.873, 0.112, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "play_after": true,
+      "settle": 0.7,
+      "timeout": 32
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "play_after": true,
+      "settle": 1.0,
+      "timeout": 60
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前去为三月七解围", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
+                 "street_bridge": true, "interact_with": ["三月七"]},
+      "settle": 0.25,
+      "timeout": 480
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "与灯塔对话", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往摆渡车站", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "观景车厢", "crop": [0.022, 0.008, 0.11, 0.041]},
+        {"text": "请前往千星城", "crop": [0.050, 0.346, 0.224, 0.050], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "settle": 0.5,
+      "timeout": 30
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往摆渡车站", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true},
+        {"text": "前往任务目标", "crop": [0.036, 0.319, 0.12, 0.084], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "unchanged_to": 57,
+      "resume": false,
+      "settle": 0.8,
+      "timeout": 30
+    },
+    {
+      "when": [
+        {"text": "千星城", "crop": [0.049, 0.030, 0.103, 0.068], "include": true},
+        {"text": "关于他人的痛苦", "crop": [0.738, 0.112, 0.240, 0.098], "include": true},
+        {"text": "前往摆渡车站", "crop": [0.738, 0.204, 0.240, 0.082], "include": true},
+        {"text": "前往", "crop": [0.865, 0.873, 0.112, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "play_after": true,
+      "settle": 0.68,
+      "timeout": 32
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "play_after": true,
+      "settle": 0.8,
+      "timeout": 60
+    },
+    {
+      "when": [{"scene": "ferry-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往摆渡车站", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "search": true, "map_guide": true,
+                 "exit_marker": true, "gravity_ramp": true, "ferry_hall": true,
+                 "interact_with": ["售票员", "购买车票", "星际和平公司员工"]},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": ["等待摆渡车的到来", "等待摆渡车"], "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "interact_with": ["等待摆渡车"], "stop_after_interact": true},
+      "settle": 0.25,
+      "timeout": 160
+    },
+    {
+      "when": [
+        {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "乘坐摆渡车", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "interact_with": ["指针塔", "乘坐摆渡车"], "stop_after_interact": true},
+      "settle": 0.25,
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "进入指针塔", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true, "exit_marker": true,
+                 "interact_with": ["进入指针塔", "进入「指针塔」"]},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "咨询一下前台", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true, "exit_marker": true,
+                 "interact_with": ["前台"]},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往B7-03办公室", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "map_guide": true, "exit_marker": true,
+                 "search": true, "interact_with": ["电梯", "B7-03办公室"]},
+      "settle": 0.25,
+      "timeout": 420
+    },
+    {
+      "when": [
+        {"text": "公司高层密会", "crop": [0.154, 0.190, 0.377, 0.110], "include": true},
+        {"text": "独家内幕", "crop": [0.570, 0.190, 0.294, 0.078], "include": true}
+      ],
+      "action": {"kind": "back"},
+      "read_for": 45,
+      "play_after": true,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "震撼大新闻", "crop": [0.338, 0.783, 0.457, 0.056], "include": true},
+        {"text": "他们怎么说", "crop": [0.702, 0.603, 0.176, 0.055], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 540
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往全景大厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true, "exit_marker": true,
+                 "search": true, "tower_hall_stairs": true, "interact_with": ["全景大厅"]},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "与主持人对话", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "anonymous_contact": true,
+                 "interact_with": ["伊安奇", "主持人"]},
+      "settle": 0.25,
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "贸易峰会", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "exit_marker": true, "search": true, "summit_platform": true,
+                 "interact_with": ["前往全景大厅"]},
+      "settle": 0.25,
+      "timeout": 540
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "走近星穹", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "exit_marker": true, "search": true, "interact_with": ["前往演播厅"],
+                 "transfer_prompt": "前往全景大厅", "transfer_via": "前往接待大厅", "summit_platform": true},
+      "story_overlay": {"scene": "studio-phone"},
+      "settle": 0.25,
+      "timeout": 180
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "向工作人员询问情况", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "interact_with": ["公司员工", "现场员工", "工作人员"]},
+      "settle": 0.25,
+      "timeout": 180
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "走近星穹", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true},
+        {"scene": "studio-control"}
+      ],
+      "unless": [{"scene": "studio-host"}],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "interact_with": ["切换至《走近星穹》演播厅"]},
+      "settle": 0.25,
+      "timeout": 180
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "走近星穹", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true},
+        {"scene": "studio-host"}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "anonymous_contact": true, "interact_with": ["吉米仔"]},
+      "settle": 0.25,
+      "timeout": 480
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "查看声音的来源", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "exit_marker": true, "gravity_ramp": true, "gravity_waypoint": true,
+                 "stop_after_interact": true, "anonymous_contact": true,
+                 "interact_with": ["纸箱", "叽米", "声音的来源"]},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "逃出演播厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true,
+                 "exit_marker": true, "gravity_ramp": true, "gravity_waypoint": true},
+      "settle": 0.25,
+      "timeout": 260
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "逃出演播厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true},
+        {"scene": "studio-jump-gate"}
+      ],
+      "action": {"kind": "approach", "key": "a", "primary": true, "exit_marker": true, "gate_level": 2},
+      "settle": 0.25,
+      "timeout": 60
+    },
+    {
+      "when": [{"scene": "studio-jump"}],
+      "action": {"kind": "jump", "key": "studio-escape"},
+      "tutorial": [
+        {"title": {"text": "引力环", "crop": [0.432, 0.188, 0.135, 0.053]},
+         "close": {"text": "关闭", "crop": [0.430, 0.791, 0.140, 0.074]}}
+      ],
+      "settle": 0.25,
+      "timeout": 180
+    },
+    {
+      "when": [
+        {"text": "身份与抵抗", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "杀出环形办公室", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "exit_marker": true, "search": true, "office_escape": true},
+      "settle": 0.25,
+      "timeout": 240
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "回到全景大厅", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "exit_marker": true, "search": true, "summit_platform": true,
+                 "interact_with": ["前往全景大厅"], "transfer_prompt": "前往环形办公室"},
+      "settle": 0.25,
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "击败公司的安保部队", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 450
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "与肯尼斯对话", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "interact_with": ["肯尼斯"]},
+      "story_overlay": {"scene": "tower-kenneth-dialogue"},
+      "settle": 0.25,
+      "timeout": 450
+    },
+    {
+      "when": [
+        {"text": "艺术的共谋", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前往空声院", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "指针塔", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "stop_after_interact": true, "interact_with": ["前往空声院"]},
+      "settle": 0.25,
+      "timeout": 300
+    },
+    {
+      "when": [
+        {"text": "神话哲学与公正游戏", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "前去会见在田", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "空声院", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "interact_with": ["上升"], "resume_distance": 10},
+      "settle": 0.25,
+      "timeout": 540
+    },
+    {
+      "when": [{"scene": "courtyard-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 180
+    },
+    {
+      "when": [{"scene": "train-return-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 180
+    },
+    {
+      "when": [{"scene": "silver-wolf-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 180
+    },
+    {
+      "when": [{"scene": "jade-pearl-phone"}],
+      "action": {"kind": "watch"},
+      "timeout": 180
+    },
+    {
+      "when": [
+        {"text": "神话哲学与公正游戏", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "赴虚照的约", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "请前往千星城", "crop": [0.054, 0.326, 0.180, 0.041], "include": true}
+      ],
+      "action": {"kind": "navigate", "key": "v", "seconds": 0.13},
+      "settle": 0.60,
+      "timeout": 35
+    },
+    {
+      "when": [
+        {"text": "千星城中心城区", "crop": [0.049, 0.030, 0.103, 0.068], "include": true},
+        {"text": "神话哲学与公正游戏", "crop": [0.738, 0.113, 0.240, 0.061], "include": true},
+        {"text": "赴虚照的约", "crop": [0.738, 0.178, 0.240, 0.054], "include": true},
+        {"text": "前往", "crop": [0.87, 0.873, 0.105, 0.066]}
+      ],
+      "unless": [{"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true}],
+      "action": {"kind": "click", "landmark": 4},
+      "timeout": 30
+    },
+    {
+      "when": [
+        {"text": "是否传送至附近", "crop": [0.40, 0.44, 0.20, 0.09], "include": true},
+        {"text": "确认", "crop": [0.579, 0.595, 0.073, 0.052]}
+      ],
+      "action": {"kind": "click", "landmark": 2},
+      "resume": false,
+      "settle": 1.5,
+      "timeout": 60
+    },
+    {
+      "when": [
+        {"text": "神话哲学与公正游戏", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "赴虚照的约", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.11, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true,
+                 "waypoint_arrows": true, "passage": true, "stop_after_interact": true, "interact_with": ["虚照"]},
+      "settle": 0.25,
+      "timeout": 360
+    },
+    {
+      "when": [
+        {"text": "剧场及其复象", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "向虚照追问现况", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "千星城中心城区", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "map_guide": true,
+                 "search": true, "recover_pitch": true, "stop_after_interact": true, "interact_with": ["虚照"]},
+      "story_overlay": {"scene": "restaurant-xuzhao-dialogue"},
+      "settle": 0.25,
+      "timeout": 450
+    },
+    {
+      "when": [
+        {"text": "剧场及其复象", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "继续冒险", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+      ],
+      "action": {"kind": "watch"},
+      "timeout": 450
+    },
+    {
+      "when": [
+        {"text": "剧场及其复象", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "向前台打听线索", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
+        {"text": "世界尽头", "crop": [0.022, 0.008, 0.110, 0.041], "include": true}
+      ],
+      "action": {"kind": "approach", "key": "d", "primary": true, "strict_primary": true, "recover_pitch": true,
+                 "search": true, "stop_after_interact": true, "interact_with": ["前台"]},
+      "settle": 0.25,
+      "timeout": 420
     }
   ],
   "verify": [
-    {"text": "关于他人的痛苦", "crop": [0.035, 0.248, 0.240, 0.105], "include": true},
-    {"text": "看看斯科特去哪了", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
+    {"text": "知识、沉默、擦肩而过", "crop": [0.035, 0.248, 0.240, 0.105], "include": true}
   ],
-  "evidence": "已进入倒悬餐厅并播完入场剧情。主线目标已更新为「看看斯科特去哪了」。"
+  "evidence": "已通过「剧场及其复象」，任务栏已更新为「知识、沉默、擦肩而过」。"
 }

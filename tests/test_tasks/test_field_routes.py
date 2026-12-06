@@ -1,4 +1,5 @@
 from dataclasses import replace
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -14,9 +15,15 @@ from PIL import Image, ImageDraw
 import tasks
 from tasks.field_chests import ChestCount, ChestFrame, run_hunt
 from tasks.field_route_vision import (
-    GravityRamp, GravityRampSteering, gravity_ramp_path,
-    QuestSteering, SideScrollSteering, TerraceBounce, TerraceBounceTracker, TerraceSpringWall, chest_reading, fraction_label, interaction_row, phone_reply_row, quest_reading,
-    jump_gate_prompt_row, minimap_search_area, story_exit_gate, story_jump_gate, terrace_air_wall, terrace_arc_base,
+    FerryPromenadeReading, FerryPromenadeSteering, ferry_promenade_reading, _promenade_lane,
+    GravityRamp, GravityRampSteering, ferry_hall_reading, gravity_ramp_path,
+    StreetBridgeReading, StreetBridgeSteering, StreetLaneReading, StreetLaneSteering, street_detour_side,
+    street_lane_reading, street_stair_reading,
+    QuestSteering, SideScrollSteering, TerraceBounce, TerraceBounceTracker, TerraceSpringWall, chest_reading, fraction_label, interaction_row, phone_reply_row, quest_passage_reading, quest_reading, quest_vertical_pointer, restaurant_bar_exit, restaurant_doorway,
+    anonymous_dialogue_prompt, close_exit_beacon, jump_gate_prompt_row, minimap_quest_reading, minimap_search_area, office_exit_orb, story_exit_gate, story_jump_gate, terrace_air_wall, terrace_arc_base,
+    _lit_exit_arrow, studio_console_marker, tower_lobby_threshold, tower_office_clear_side, tower_office_landing, tower_office_opening,
+    StudioDeskLane, StudioExitCorridor, StudioInvertedPipe, StudioJumpFloor, StudioScreenJump,
+    studio_desk_lane, studio_inverted_pipe, studio_screen_jump,
     terrace_arc_surface,
     terrace_exit_wall,
     TerraceOrbLift, TerraceRoofPipe, terrace_jump_base, terrace_jump_wall, terrace_orb_lift, terrace_orb_wall,
@@ -29,7 +36,13 @@ from tasks.field_route_vision import (
     terrace_spring_wall, terrace_upgrade_gate, terrace_upgrade_portal, terrace_window_order,
     TERRACE_WINDOW_TOP_LEFT, TERRACE_WINDOW_TOP_RIGHT, TERRACE_WINDOW_BOTTOM,
 )
-from tasks.field_routes import Action, FIELD_REPORT_PHONE_SCENE, Landmark, Result, RouteError, TERRACE_RETURN_SCENE, load_route, run_route
+from tasks.field_routes import (
+    Action, COURTYARD_PHONE_SCENE, FIELD_REPORT_PHONE_SCENE, JADE_PEARL_PHONE_SCENE, Landmark, MARCH_PHONE_SCENE,
+    Result, RouteError, SILVER_WOLF_PHONE_SCENE,
+    STUDIO_CONTROL_SCENE, STUDIO_HOST_SCENE, STUDIO_JUMP_GATE_SCENE, STUDIO_JUMP_SCENE,
+    STUDIO_PHONE_SCENE, TERRACE_RETURN_SCENE, TOWER_KENNETH_SCENE, TRAIN_RETURN_PHONE_SCENE,
+    load_route, run_route,
+)
 from utils.pause import PauseController
 
 
@@ -52,6 +65,11 @@ def load_windows_route_entry(game, directory=None):
     entry.terrace_shaft_portal = Mock(return_value=None)
     entry.terrace_roof_pipe = Mock(return_value=None)
     entry.terrace_return_exit = Mock(return_value=None)
+    entry.restaurant_stair_beacon = Mock(return_value=None)
+    entry.restaurant_upstairs_exit = Mock(return_value=None)
+    entry.restaurant_stair_side = Mock(return_value=None)
+    entry.restaurant_motion_frame = Mock(return_value=None)
+    entry.open_exit_threshold = Mock(return_value=False)
     return entry
 
 
@@ -126,6 +144,27 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(len(playback.actions), 1)
         self.assertEqual(playback.actions[0].kind, "interact")
         self.assertGreater(playback.story_ticks, 0)
+
+    def test_confirmed_original_speed_playback_can_outlast_the_movement_budget(self):
+        frames = [{"起点"}] * 4 + [set()] * 27 + [{"新任务"}] * 2
+        for advances in (True, False):
+            with self.subTest(advances=advances):
+                playback = Playback(frames)
+                playback.play_story = Mock(return_value=advances)
+                result = run_route(self.read(definition()), playback, check=lambda: None, report=lambda _: None,
+                                   clock=lambda: playback.now, sleep=playback.sleep)
+                self.assertEqual(result.ok, advances)
+                self.assertEqual([action.kind for action in playback.actions], ["interact"])
+
+    def test_story_playback_extension_has_a_hard_limit(self):
+        playback = Playback([{"起点"}] * 4 + [set()])
+        playback.play_story = Mock(return_value=True)
+        with patch("tasks.field_routes.STORY_MAX_EXTENSION", 12):
+            result = run_route(self.read(definition()), playback, check=lambda: None, report=lambda _: None,
+                               clock=lambda: playback.now, sleep=playback.sleep)
+        self.assertFalse(result.ok)
+        self.assertGreater(playback.now, 20)
+        self.assertLess(playback.now, 21)
 
     def test_chest_must_show_receipt_instead_of_just_losing_prompt(self):
         result, playback = self.drive(definition("chest"), [{"起点"}] * 4 + [set()])
@@ -395,6 +434,16 @@ class FieldRouteTest(unittest.TestCase):
         self.assertIsNone(steering.choose(None, None, "a", search=True))
         self.assertEqual(steering.choose((990, 420), 12, "a", search=True), ("w", .5))
 
+    def test_open_world_turn_preserves_map_direction_and_rechecks_before_reversing(self):
+        steering = QuestSteering(max_search_turns=3)
+        self.assertEqual(steering.choose_from_map((-157, 84), "d", open_world=True), ("turn", -540))
+        self.assertEqual(steering.choose(None, None, "d", search=True, smooth=True), ("turn", -135))
+        right = (1648, 580)
+        self.assertIsNone(steering.choose(right, None, "d", search=True, smooth=True))
+        self.assertEqual(steering.choose(right, None, "d", search=True, smooth=True), ("turn", 185))
+        self.assertEqual(steering.choose(None, None, "d", search=True, smooth=True), ("turn", 135))
+        self.assertIsNone(steering.choose(None, None, "d", search=True, smooth=True))
+
     def test_nearest_disambiguates_arrows_on_the_same_side(self):
         right = (1650, 416)
         candidates = [(0, right, True), (2, (1644, 514), True)]
@@ -418,6 +467,489 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(quest_reading(frame, read_distance, primary=True)[1], 27)
         self.assertEqual(quest_reading(frame, lambda _: None, primary=True), (None, None))
 
+    def test_primary_marker_reads_the_local_distance_when_its_tips_blend_into_the_wall(self):
+        frame = Image.new("RGB", (1920, 1080), (218, 163, 58))
+        draw = ImageDraw.Draw(frame)
+        x, y = 984, 275
+        for radius, color in ((16, (237, 181, 40)), (8, (31, 26, 16)), (3, (255, 231, 150))):
+            draw.polygon(((x, y - radius), (x + radius, y), (x, y + radius), (x - radius, y)), fill=color)
+        draw.ellipse((1316, 280, 1322, 286), fill=(255, 231, 150))
+        read_wide = Mock(return_value=[])
+        read_local = Mock(return_value=9)
+        read_normal = Mock(return_value=None)
+        result = quest_reading(frame, read_normal, primary=True, distance_labels=read_wide,
+                               read_compact_distance=read_local)
+        self.assertEqual(result, ((x, y), 9))
+        read_local.assert_called_once_with((x, y))
+        read_normal.assert_not_called()
+        read_wide.assert_not_called()
+
+        read_local.return_value = None
+        self.assertEqual(quest_reading(frame, read_normal, primary=True, read_compact_distance=read_local),
+                         (None, None))
+
+    def test_distant_ferry_target_rejects_nearby_optional_distance_on_all_reading_paths(self):
+        side, front = (817, 251), (1455, 418)
+        read_normal = Mock(side_effect=lambda point: 2 if point == side else None)
+        read_compact = Mock(return_value=2)
+        read_wide = Mock(return_value=[((817, 285), 2), ((1455, 453), 57)])
+        with (patch("tasks.field_route_vision._primary_diamonds", return_value=[side]),
+              patch("tasks.field_route_vision._world_markers", return_value=[(0, side, False)]),
+              patch("tasks.field_route_vision.quest_marker_above_distance",
+                    side_effect=lambda _, text: (text[0], text[1] - 35))):
+            reading = quest_reading(object(), read_normal, primary=True, minimum_meters=6,
+                                    read_compact_distance=read_compact, distance_labels=read_wide)
+            self.assertEqual(reading, (front, 57))
+            self.assertEqual(quest_reading(object(), read_normal, primary=True, minimum_meters=6,
+                                           read_compact_distance=read_compact), (None, None))
+            self.assertEqual(quest_reading(object(), read_normal, primary=True,
+                                           read_compact_distance=read_compact), (side, 2))
+
+    def test_lit_tower_arrow_requires_its_separate_bar(self):
+        frame = Image.new("RGB", (1920, 1080), (145, 94, 37))
+        draw = ImageDraw.Draw(frame)
+        gold, white = (244, 182, 42), (245, 241, 232)
+        draw.polygon(((960, 355), (967, 364), (953, 364)), fill=gold)
+        draw.polygon(((953, 376), (967, 376), (960, 385)), fill=gold)
+        draw.polygon(((951, 368), (957, 368), (957, 365), (964, 370), (957, 375),
+                      (957, 372), (951, 372)), fill=white)
+        draw.rectangle((957, 365, 959, 375), fill=white)
+        self.assertIsNone(_lit_exit_arrow(frame))
+        draw.line((969, 363, 969, 377), fill=white, width=2)
+        arrow = _lit_exit_arrow(frame)
+        self.assertIsNotNone(arrow)
+        self.assertLessEqual(abs(arrow[0] - 960), 3)
+
+    def test_studio_console_uses_device_geometry_when_the_interact_prompt_is_absent(self):
+        frame = Image.new("RGB", (1920, 1080), (24, 34, 48))
+        draw = ImageDraw.Draw(frame)
+        x, y = 550, 246
+        for radius, color in ((16, (237, 181, 40)), (8, (31, 26, 16)), (3, (255, 231, 150))):
+            draw.polygon(((x, y - radius), (x + radius, y), (x, y + radius), (x - radius, y)), fill=color)
+        read_distance = Mock(return_value=2)
+        self.assertIsNone(studio_console_marker(frame, read_distance))
+        read_distance.assert_not_called()
+
+        # The narrow glow of a lift below the quest marker is not the broad studio device.
+        draw.rectangle((537, 320, 563, 520), fill=(255, 176, 45))
+        self.assertIsNone(studio_console_marker(frame, read_distance))
+        read_distance.assert_not_called()
+        draw.rectangle((537, 320, 563, 520), fill=(24, 34, 48))
+        draw.arc((432, 304, 668, 476), 180, 357, fill=(255, 205, 72), width=12)
+        draw.polygon(((396, 409), (550, 358), (700, 409), (550, 454)), fill=(250, 160, 30))
+        self.assertEqual(studio_console_marker(frame, read_distance), ((x, y), 2))
+        with patch("tasks.field_route_vision._primary_diamonds", return_value=[]), \
+                patch("tasks.field_route_vision._world_markers", return_value=[]):
+            self.assertIsNone(studio_console_marker(frame, read_distance))
+        read_distance.return_value = 8
+        self.assertIsNone(studio_console_marker(frame, read_distance))
+
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (frame, (0, 0, 1920, 1080), 1)
+        driver.matches[entry.FIELD] = ((0, 30), (100, 95))
+        driver._read_marker_distance = Mock(return_value=2)
+        driver._nearby_interaction = Mock(return_value=None)
+        self.assertEqual(driver._match(STUDIO_CONTROL_SCENE), driver.matches[entry.FIELD])
+        driver._nearby_interaction.assert_not_called()
+
+    def test_studio_aim_rechecks_after_turning_and_backs_off_at_the_pedestal(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._move_camera_or_character = Mock(return_value=True)
+        self.assertFalse(driver._approach_studio_console((380, 314), None))
+        self.assertTrue(driver._approach_studio_console((384, 314), None))
+        driver._move_camera_or_character.assert_called_once_with("turn", -375)
+        self.assertFalse(driver._approach_studio_console((966, 260), None))
+        self.assertFalse(driver._approach_studio_console((967, 260), None))
+        self.assertTrue(driver._approach_studio_console((966, 260), 2))
+        self.assertFalse(driver._approach_studio_console((801, 250), 1))
+        self.assertTrue(driver._approach_studio_console((800, 250), 1))
+        self.assertEqual(driver._move_camera_or_character.call_args_list,
+                         [call("turn", -375), call("w", .38), call("s", .42)])
+        self.assertFalse(driver._approach_studio_console((801, 250), 1))
+        self.assertTrue(driver._approach_studio_console((800, 250), 1))
+        self.assertEqual(driver._move_camera_or_character.call_args.args[0], "a")
+        self.assertFalse(driver._approach_studio_console((802, 250), 1))
+        self.assertFalse(driver._approach_studio_console((801, 250), 1))
+        self.assertFalse(driver._approach_studio_console((1099, 250), 1))
+        self.assertTrue(driver._approach_studio_console((1100, 250), 1))
+        self.assertEqual(driver._move_camera_or_character.call_args.args[0], "d")
+        self.assertFalse(driver._approach_studio_console((953, 255), 1))
+        self.assertTrue(driver._approach_studio_console((954, 254), 1))
+        self.assertEqual(driver._move_camera_or_character.call_args, call("w", .24))
+
+    def test_studio_menu_rechecks_selected_row_and_sends_interact_once(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._has_focus = Mock(return_value=True)
+        driver.frame = (Image.new("RGB", (1920, 1080)), (0, 0, 1920, 1080), 1)
+        driver.matches[entry.STUDIO_KEY] = ((1080, 352), (1114, 386))
+        label = Landmark("text", entry.STUDIO_CONTROLS[0], entry.STUDIO_PROMPT_CROP)
+        driver.matches[label] = ((1213, 438), (1524, 463))
+        entry.cfg.get_game_hotkey.return_value = "f"
+        action = Action("approach", "d", stop_after_interact=True, interact_with=entry.STUDIO_CONTROLS)
+
+        self.assertFalse(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        entry.auto.mouse_scroll.assert_called_once_with(1, direction=-1)
+        entry.auto.press_key.assert_not_called()
+
+        driver.matches[label] = ((1213, 357), (1524, 381))
+        self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_not_called()
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_called_once_with("f", .12)
+
+    def test_studio_switch_receipt_requires_all_three_other_options_and_no_target_option(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        box = ((1080, 352), (1114, 386))
+        driver.matches[entry.STUDIO_KEY] = box
+        marks = [Landmark("text", name, entry.STUDIO_PROMPT_CROP, include=True)
+                 for name in entry.OTHER_STUDIOS + ("走近星穹",)]
+        driver.matches.update(dict.fromkeys(marks, box))
+        self.assertFalse(driver._studio_ready_at_console())
+        driver.matches[marks[-1]] = None
+        self.assertTrue(driver._studio_ready_at_console())
+        driver.matches[marks[0]] = None
+        self.assertFalse(driver._studio_ready_at_console())
+
+    def test_studio_blue_portal_requires_supported_player_and_survives_prompt_occlusion(self):
+        for covered, gap, floating in ((False, False, False), (True, False, False),
+                                        (False, True, False), (False, False, True)):
+            with self.subTest(covered=covered, gap=gap, floating=floating):
+                background = (91, 133, 160)
+                frame = Image.new("RGB", (960, 540), background)
+                draw = ImageDraw.Draw(frame)
+                draw.rectangle((452, 336, 907, 351), fill=(62, 71, 250))
+                draw.rectangle((643, 270, 692, 320), fill=(250, 75, 240))
+                draw.rectangle((650, 278, 686, 324), fill=(23, 122, 194))
+                draw.ellipse((641, 211, 693, 263), fill=(20, 136, 74), outline=(187, 249, 23), width=3)
+                x = 649 if covered else 477
+                y = -15 if floating else 0
+                draw.rectangle((x - 11, 282 + y, x + 11, 304 + y), fill=(181, 181, 181))
+                draw.rectangle((x - 8, 310 + y, x + 8, 335 + y), fill=(66, 68, 70))
+                if covered:
+                    draw.rectangle((560, 262, 823, 292), fill=(60, 78, 88))
+                if gap:
+                    draw.rectangle((548, 335, 579, 352), fill=background)
+                result = studio_screen_jump(frame)
+                if gap or floating:
+                    self.assertIsNone(result)
+                else:
+                    self.assertTrue(result.blue)
+                    self.assertEqual(result.portal_obscured, covered)
+                    self.assertEqual(result.floor.player, x)
+
+    def test_studio_blue_portal_accepts_a_mid_route_restart_and_excludes_the_old_door(self):
+        entry = load_windows_route_entry(Mock())
+        entry.cfg.get_game_hotkey.return_value = "f"
+        blue = StudioScreenJump(StudioJumpFloor(650, 452, 906, 337), (), 667, blue=True, portal_obscured=True)
+        orange = StudioScreenJump(blue.floor, (), 667)
+        for already_running in (False, True):
+            with self.subTest(already_running=already_running):
+                driver = entry.WindowsRouteDriver(Mock())
+                driver._terrace_hold_direction = Mock(return_value=True)
+                driver._terrace_input_ready = Mock(return_value=True)
+                driver._nearby_interaction = Mock(side_effect=[None, "传送", "传送"])
+                driver.studio_screen_portal_sent = driver.studio_music_entered = already_running
+                driver.studio_screen_sample = orange if already_running else None
+                for _ in range(3):
+                    self.assertFalse(driver._studio_cross_screen(blue))
+                driver._terrace_hold_direction.assert_not_called()
+                self.assertFalse(driver.studio_music_entered)
+                self.assertTrue(driver._studio_cross_screen(blue))
+                for screen in (orange, orange, blue, blue):
+                    self.assertFalse(driver._studio_cross_screen(screen))
+                driver._terrace_hold_direction.assert_called_once_with("f", .12)
+
+    def test_studio_blue_corridor_walks_away_from_the_return_portal_and_opens_chest_once(self):
+        entry = load_windows_route_entry(Mock())
+        entry.cfg.get_game_hotkey.return_value = "f"
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._terrace_hold_direction = Mock(return_value=True)
+        driver._nearby_interaction = Mock(return_value="普通战利品")
+        driver._labels = Mock(return_value=[])
+        entry_floor = StudioJumpFloor(116, 70, 959, 467)
+        entry_frame = StudioExitCorridor(entry_floor, 750)
+        self.assertFalse(driver._studio_cross_exit_corridor(entry_frame))
+        self.assertTrue(driver._studio_cross_exit_corridor(entry_frame))
+        driver._nearby_interaction.assert_not_called()
+        chest_floor = StudioJumpFloor(460, 0, 940, 467)
+        chest_frame = StudioExitCorridor(chest_floor, 493)
+        self.assertFalse(driver._studio_cross_exit_corridor(chest_frame))
+        self.assertFalse(driver._studio_cross_exit_corridor(chest_frame))
+        self.assertTrue(driver._studio_cross_exit_corridor(chest_frame))
+        self.assertFalse(driver._studio_cross_exit_corridor(chest_frame))
+        self.assertEqual(driver._terrace_hold_direction.call_args_list, [call("d", .86), call("f", .12)])
+        driver._labels.return_value = ["获取奖励", "乐园纪念币 x 15"]
+        self.assertTrue(driver._studio_cross_exit_corridor(chest_frame))
+        self.assertTrue(driver.studio_corridor_chest_open)
+        self.assertEqual(driver._terrace_hold_direction.call_args_list.count(call("f", .12)), 1)
+
+    def test_studio_desk_tracks_off_center_player_on_a_seam_and_ignores_monitor_animation(self):
+        def desk_scene(gap, *, airborne=0, pad=False):
+            frame = Image.new("RGB", (960, 540), (42, 60, 63))
+            draw = ImageDraw.Draw(frame)
+            surface = (175, 165, 136)
+            draw.polygon([(20, 418), (445, 418), (445, 429), (426, 452), (20, 452)], fill=surface)
+            draw.polygon([(445 + gap, 418), (948, 418), (948, 452), (465 + gap, 452), (445 + gap, 429)],
+                         fill=surface)
+            if pad:
+                draw.rectangle((455, 424, 914, 441), fill=(149, 245, 155))
+            draw.ellipse((355, 365 - airborne, 384, 413 - airborne), outline=(61, 248, 163), width=3)
+            draw.rectangle((390, 354 - airborne, 414, 377 - airborne), fill=(185, 185, 185))
+            draw.rectangle((394, 392 - airborne, 410, 419 - airborne), fill=(67, 68, 70))
+            return frame
+
+        scene = desk_scene(8)
+        joined = studio_desk_lane(scene)
+        self.assertIsNotNone(joined)
+        self.assertAlmostEqual(joined.floor.player, 402, delta=5)
+        self.assertGreater(joined.floor.right, 900)
+        ImageDraw.Draw(scene).rectangle((535, 244, 760, 338), fill=(250, 200, 80))
+        self.assertTrue(joined.stayed_at(studio_desk_lane(scene)))
+        ImageDraw.Draw(scene).rectangle((255, 466, 598, 505), fill=(200, 140, 100))
+        self.assertFalse(joined.stayed_at(studio_desk_lane(scene)))
+        gap = studio_desk_lane(desk_scene(68))
+        self.assertLess(gap.floor.right, 455)
+        self.assertGreater(gap.next_left, 485)
+        self.assertGreater(studio_desk_lane(desk_scene(8, pad=True)).floor.right, 900)
+        self.assertIsNone(studio_desk_lane(desk_scene(8, airborne=25)))
+
+    def test_studio_inverted_desk_recovers_grounded_player_next_to_dark_furniture(self):
+        frame = Image.new("RGB", (960, 540), (96, 155, 202))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((0, 403, 959, 539), fill=(42, 60, 63))
+        draw.rectangle((20, 378, 513, 402), fill=(175, 165, 136))
+        draw.rectangle((539, 378, 940, 402), fill=(175, 165, 136))
+        # Paint in normalized coordinates, then rotate to an upside-down capture.
+        draw.ellipse((352, 335, 371, 369), outline=(61, 248, 163), width=3)
+        draw.rectangle((381, 327, 408, 350), fill=(185, 185, 185))
+        draw.rectangle((388, 356, 402, 364), fill=(75, 74, 73))
+        draw.rectangle((388, 371, 401, 379), fill=(67, 68, 70))
+        draw.rectangle((326, 327, 349, 350), fill=(185, 185, 185))
+        draw.rectangle((315, 354, 355, 379), fill=(59, 58, 58))
+        desk = studio_desk_lane(frame.transpose(Image.Transpose.ROTATE_180))
+        self.assertIsNotNone(desk)
+        self.assertTrue(desk.inverted)
+        self.assertAlmostEqual(desk.floor.player, 395, delta=9)
+        self.assertEqual(desk.next_left, 539)
+        self.assertFalse(desk.stayed_at(replace(desk, inverted=False)))
+
+    def test_studio_pipe_distinguishes_the_lower_lip_from_the_chest_landing(self):
+        def pipe_scene(*, raised, chest, helmet=True):
+            frame = Image.new("RGB", (960, 540), (74, 130, 168))
+            draw = ImageDraw.Draw(frame)
+            draw.rectangle((375, 72, 418, 167), fill=(41, 35, 166))
+            draw.rectangle((410, 161, 459, 202), fill=(41, 35, 166))
+            draw.rectangle((460, 130, 497, 212), fill=(37, 47, 222))
+            draw.polygon([(480, 182), (488, 190), (480, 198), (472, 190)], fill=(248, 198, 60))
+            draw.rectangle((498, 132, 525, 193), fill=(249, 169, 22))
+            if chest:
+                draw.rectangle((523, 134, 546, 165), fill=(249, 169, 22))
+            if helmet:
+                feet = 137 if raised else 172
+                draw.rectangle((542, feet + 32, 568, feet + 54), fill=(185, 185, 185))
+                draw.rectangle((548, feet + 12, 562, feet + 26), fill=(65, 65, 65))
+                draw.rectangle((548, feet + 1, 562, feet + 9), fill=(62, 62, 62))
+            return frame
+
+        for raised, chest in ((False, True), (True, True), (True, False)):
+            with self.subTest(raised=raised, chest=chest):
+                reading = studio_inverted_pipe(pipe_scene(raised=raised, chest=chest))
+                self.assertIsNotNone(reading)
+                self.assertEqual(reading.raised_landing, raised)
+                self.assertEqual(reading.chest, chest)
+                self.assertAlmostEqual(reading.player, 555, delta=5)
+        self.assertIsNone(studio_inverted_pipe(pipe_scene(raised=True, chest=True, helmet=False)))
+
+    def test_studio_pipe_waits_for_chest_and_uses_relative_landing_progress(self):
+        entry = load_windows_route_entry(Mock())
+        entry.cfg.get_game_hotkey.return_value = "f"
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._terrace_hold_direction = Mock(return_value=True)
+        driver._nearby_interaction = Mock(return_value=None)
+
+        def settle(pipe):
+            driver.studio_pipe_settle_until = 0
+            self.assertFalse(driver._studio_cross_inverted_pipe(pipe))
+            return driver._studio_cross_inverted_pipe(pipe)
+
+        lower = StudioInvertedPipe(554, (485, 184), 159, False, 519, True)
+        self.assertTrue(settle(lower))
+        camera_only = replace(lower, player=544, mouth=509, marker=(475, 184))
+        self.assertFalse(settle(camera_only))
+        closer_to_edge = replace(lower, player=554, mouth=510, marker=(476, 184))
+        self.assertTrue(settle(closer_to_edge))
+        driver._nearby_interaction.assert_not_called()
+
+        raised = StudioInvertedPipe(555, (468, 216), 158, False, 500, True, True)
+        self.assertFalse(settle(raised))
+        driver._nearby_interaction.return_value = "普通战利品"
+        self.assertFalse(driver._studio_cross_inverted_pipe(raised))
+        self.assertTrue(driver._studio_cross_inverted_pipe(raised))
+        self.assertFalse(settle(raised))
+
+        clear = replace(raised, chest=False)
+        self.assertTrue(settle(clear))
+        shifted_clear = replace(clear, player=549, mouth=494, marker=(462, 216))
+        self.assertFalse(settle(shifted_clear))
+        self.assertEqual(driver._terrace_hold_direction.call_args_list,
+                         [call("d", .13), call("d", .09), call("f", .12), call("a", .52)])
+
+    def test_studio_wall_launches_twice_at_most_and_recovers_inverted_direction(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._studio_action_input = Mock(side_effect=(False, True))
+        driver._terrace_hold_direction = Mock(return_value=True)
+        upright = StudioDeskLane(StudioJumpFloor(476, 10, 700, 421), None, b"floor", 689, spirit_x=480)
+        inverted = StudioDeskLane(StudioJumpFloor(400, 10, 680, 381), None, b"other", inverted=True)
+        self.assertFalse(driver._studio_cross_desk(upright))
+        driver._studio_action_input.assert_not_called()
+        self.assertFalse(driver._studio_cross_desk(upright))
+        self.assertFalse(driver._studio_cross_desk(upright))
+        driver.studio_desk_settle_until = 0
+        self.assertTrue(driver._studio_cross_desk(upright))
+        driver.studio_desk_settle_until = 0
+        self.assertFalse(driver._studio_cross_desk(upright))
+        self.assertFalse(driver._studio_cross_desk(upright))
+        launch = call((), 1.48, count=2, dash_after=.38, dash_aim=(0, -640), dash_hold=.56)
+        self.assertEqual(driver._studio_action_input.call_args_list, [launch, launch])
+        driver.studio_desk_walks = 22
+        self.assertFalse(driver._studio_cross_desk(inverted))
+        self.assertTrue(driver._studio_cross_desk(inverted))
+        driver._terrace_hold_direction.assert_called_once_with("a", .83)
+        self.assertEqual(driver.studio_desk_walks, 1)
+
+    def test_tower_threshold_requires_walkable_tiles_on_both_sides(self):
+        frame = Image.new("RGB", (1920, 1080), (140, 77, 43))
+        draw = ImageDraw.Draw(frame)
+        green = (61, 123, 97)
+        draw.rectangle((635, 594, 850, 759), fill=green)
+        self.assertFalse(tower_lobby_threshold(frame))
+        draw.rectangle((1010, 594, 1215, 759), fill=green)
+        self.assertTrue(tower_lobby_threshold(frame))
+        draw.rectangle((550, 904, 1260, 979), fill=green)
+        self.assertFalse(tower_lobby_threshold(frame))
+
+    def test_tower_office_bypasses_a_stall_on_the_continuous_walkway(self):
+        frame = Image.new("RGB", (1920, 1080), (140, 77, 43))
+        draw = ImageDraw.Draw(frame)
+        green = (61, 123, 97)
+        draw.rectangle((1120, 735, 1440, 810), fill=green)
+        self.assertIsNone(tower_office_clear_side(frame))
+        draw.rectangle((1120, 795, 1440, 950), fill=green)
+        side = tower_office_clear_side(frame)
+        self.assertEqual(side, "d")
+        steering = QuestSteering()
+        point = (910, 302)
+        for _ in range(2):
+            self.assertEqual(steering.choose(point, 4, "a", clear_side=side), ("w", .34))
+        self.assertEqual(steering.choose(point, 4, "a", clear_side=side), ("d", .68))
+        self.assertFalse(steering.detour_path)
+        self.assertEqual(steering.choose((780, 302), 4, "a"), ("turn", -76))
+
+    def test_tower_office_reads_an_open_floor_span_and_requires_the_lobby_side_of_the_sill(self):
+        frame = Image.new("RGB", (1920, 1080), (140, 77, 43))
+        draw = ImageDraw.Draw(frame)
+        self.assertIsNone(tower_office_opening(frame))
+        draw.polygon([(520, 551), (1100, 553), (1170, 724), (521, 773)], fill=(27, 35, 48))
+        draw.rectangle((845, 630, 1035, 835), fill=(164, 164, 173))
+        opening = tower_office_opening(frame)
+        self.assertIsNotNone(opening)
+        self.assertLess(opening[0], 600)
+        self.assertGreater(opening[1], 1100)
+        draw.rectangle((510, 774, 1180, 950), fill=(27, 35, 48))
+        self.assertIsNone(tower_office_opening(frame))
+
+    def test_tower_office_crosses_the_confirmed_opening_even_with_an_offset_marker(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), None, 1)
+        driver.steering = QuestSteering()
+        driver._nearby_interaction = Mock(return_value=None)
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.tower_office_cabin = Mock(return_value=False)
+        entry.tower_office_landing = Mock(return_value=None)
+        entry.tower_office_opening = Mock(side_effect=[(520, 1180, 738), (522, 1178, 740), None])
+        entry.quest_reading = Mock(return_value=((615, 290), 2))
+        action = Action("approach", "a", primary=True, exit_marker=True, interact_with=("B7-03办公室",))
+        self.assertFalse(driver._approach(action))
+        driver._move_camera_or_character.assert_not_called()
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        driver._move_camera_or_character.assert_called_once_with("w", .96)
+
+    def test_tower_elevator_confirms_the_prompt_and_leaves_the_upper_floor_without_pressing_down(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=100.0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        entry.tower_office_cabin = Mock(side_effect=[True] * 8 + [False, False])
+        entry.tower_office_cabin_panel = Mock(return_value=True)
+        entry.cfg.get_game_hotkey.return_value = "f"
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._has_focus = Mock(return_value=True)
+        driver._nearby_interaction = Mock(side_effect=["上升", None, "上升", "上升", "上升", None,
+                                                      "下降", "下降", None, None])
+        driver._move_camera_or_character = Mock(return_value=True)
+        for started, expected in ((100, False), (101, False), (102, False), (103, True), (104, False),
+                                  (105, False), (106, False), (107, True), (109, False), (110, None)):
+            clock.return_value = started
+            self.assertIs(driver._wait_for_tower_office_elevator(object(), started), expected)
+        self.assertTrue(driver.tower_office.exited)
+        entry.auto.press_key.assert_called_once_with("f", .12)
+        driver._move_camera_or_character.assert_called_once_with("s", 1.20)
+
+    def test_tower_landing_recognizes_the_alcove_without_the_camera_cone(self):
+        frame = Image.new("RGB", (1920, 1080), (146, 82, 63))
+        draw = ImageDraw.Draw(frame)
+        for x, y in ((154, 192), (183, 184)):
+            draw.rectangle((72, 152, 216, y), fill=(57, 57, 57))
+            draw.rectangle((x - 7, y, x + 7, y + 17), fill=(57, 57, 57))
+            self.assertIsNone(tower_office_landing(frame, (865, 360), 56))
+            draw.line([(72, y), (x - 7, y), (x - 7, y + 17), (x + 7, y + 17), (x + 7, y), (216, y)],
+                      fill=(210, 210, 210), width=2)
+            with patch("tasks.field_route_vision._minimap_camera_angle", return_value=None), \
+                 patch("tasks.field_route_vision._minimap_fading_camera_angle", return_value=None), \
+                 patch("tasks.field_route_vision._minimap_quest_target", return_value=(-16, -79, 81)):
+                anchor, camera = tower_office_landing(frame, (865, 360), 56)
+            self.assertLessEqual(abs(anchor[0] - (x - 140)), 2)
+            self.assertLessEqual(abs(anchor[1] - (y - 152)), 2)
+            self.assertTrue(-105 <= camera <= -90)
+            draw.rectangle((70, 150, 220, 218), fill=(146, 82, 63))
+
+    def test_tower_landing_moves_sideways_before_chasing_the_quest_pin(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.tower_office_landing = Mock(side_effect=[((16, 44), -94)] * 2 + [((15, 35), -94)] * 2)
+        for expected in (False, True, False, True):
+            self.assertIs(driver._follow_tower_office_landing(object(), (865, 360), 56), expected)
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("s", .55), call("d", 1.06)])
+        self.assertTrue(driver.tower_office.exited)
+        self.assertEqual(driver.tower_office.landing_stalls, 0)
+
+    def test_open_tower_threshold_rechecks_a_centered_marker_before_crossing(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), None, 1)
+        driver.steering = QuestSteering()
+        driver._nearby_interaction = Mock(return_value=None)
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.tower_lobby_threshold = Mock(return_value=True)
+        entry.quest_reading = Mock(side_effect=[((1011, 422), 1), ((1018, 428), 0)])
+        action = Action("approach", "d", primary=True, exit_marker=True, interact_with=("前台",))
+        self.assertFalse(driver._approach(action))
+        driver._move_camera_or_character.assert_not_called()
+        self.assertTrue(driver._approach(action))
+        driver._move_camera_or_character.assert_called_once_with("w", .66)
+
     def test_only_exit_route_can_follow_an_unambiguous_centered_marker_without_distance(self):
         candidate = (0, (930, 522), False)
         with patch("tasks.field_route_vision._world_markers", return_value=[candidate]):
@@ -427,6 +959,212 @@ class FieldRouteTest(unittest.TestCase):
             )
         with patch("tasks.field_route_vision._world_markers", return_value=[candidate, (1, (1040, 650), False)]):
             self.assertEqual(quest_reading(None, lambda _: None, primary=True, exit_marker=True), (None, None))
+
+    def test_passage_arrow_with_a_gold_background_join_is_not_confused_with_diamond_or_lamp(self):
+        frame = Image.new("RGB", (1920, 1080), (61, 57, 46))
+        draw = ImageDraw.Draw(frame)
+        gold, white = (243, 181, 64), (245, 241, 232)
+        for x, y in ((1126, 397), (840, 509), (1551, 426)):
+            draw.line(((x, y - 16), (x + 16, y), (x, y + 16), (x - 16, y), (x, y - 16)), fill=gold, width=4)
+        draw.rectangle((1130, 402, 1220, 410), fill=gold)
+        draw.polygon(((1117, 396), (1124, 396), (1124, 393), (1130, 397), (1124, 401),
+                      (1124, 399), (1117, 399)), fill=white)
+        draw.line((1135, 389, 1135, 405), fill=white, width=2)
+        draw.ellipse((1542, 408, 1560, 445), fill=white)
+        point, meters = quest_passage_reading(frame, Mock(return_value=11))
+        self.assertIsNotNone(point)
+        self.assertLessEqual(abs(point[0] - 1126), 3)
+        self.assertLessEqual(abs(point[1] - 397), 3)
+        self.assertEqual(meters, 11)
+
+    def test_passage_reads_compact_arrow_when_white_line_combines_with_the_shaft(self):
+        frame = Image.new("RGB", (1920, 1080), (61, 57, 46))
+        draw = ImageDraw.Draw(frame)
+        gold, white = (243, 181, 64), (245, 241, 232)
+        draw.polygon(((1067, 791), (1071, 797), (1061, 797)), fill=gold)
+        draw.polygon(((1061, 807), (1071, 807), (1067, 813)), fill=gold)
+        draw.polygon(((1060, 800), (1063, 800), (1063, 797), (1070, 802), (1063, 807),
+                      (1063, 804), (1060, 804)), fill=white)
+        draw.line((1072, 796, 1072, 808), fill=white, width=2)
+        draw.polygon(((890, 990), (900, 980), (910, 990), (900, 1000)), outline=gold)
+
+        point, meters = quest_passage_reading(frame, Mock(return_value=2), downstairs=True)
+        self.assertIsNotNone(point)
+        self.assertLessEqual(abs(point[0] - 1067), 2)
+        self.assertLessEqual(abs(point[1] - 802), 2)
+        self.assertEqual(meters, 2)
+        # 转镜头后小图标升到画面中部，仍然是同一个路标。
+        shifted = Image.new("RGB", frame.size, (61, 57, 46))
+        shifted.paste(frame.crop((1048, 783, 1086, 820)), (1348, 618))
+        changed, meters = quest_passage_reading(shifted, Mock(return_value=2))
+        self.assertAlmostEqual(changed[1], point[1] - 165)
+        self.assertEqual(meters, 2)
+        draw.line((1071, 796, 1071, 808), fill=white, width=2)
+        self.assertEqual(quest_passage_reading(frame, Mock(return_value=2)), (None, None))
+
+    def test_passage_ignores_an_optional_diamond_even_with_an_outward_triangle(self):
+        for x, y, tip in ((293, 647, (-24, 9)), (960, 950, (0, 23))):
+            with self.subTest(x=x, y=y):
+                frame = Image.new("RGB", (1920, 1080), (61, 57, 46))
+                draw = ImageDraw.Draw(frame)
+                gold, pale = (243, 181, 64), (243, 218, 154)
+                outline = ((x - 11, y), (x, y - 11), (x + 11, y), (x, y + 11), (x - 11, y))
+                draw.line(outline, fill=gold, width=4)
+                reader = Mock(return_value=None)
+                self.assertEqual(quest_passage_reading(frame, reader), (None, None))
+                dx, dy = tip
+                px, py = x + dx, y + dy
+                draw.polygon(((px, py - 5), (px - 5, py + 5), (px + 5, py + 5)), fill=pale)
+                self.assertEqual(quest_passage_reading(frame, reader), (None, None))
+                reader.assert_not_called()
+
+    def test_passage_only_uses_a_unique_bounded_distance_when_multiple_shapes_are_visible(self):
+        near, other = (1048, 419), (1510, 460)
+        with patch("tasks.field_route_vision._passage_points", return_value=[near, other]):
+            for distances, expected in (((6, None), (near, 6)), ((6, 122), (near, 6)),
+                                        ((None, None), (None, None)), ((6, 17), (None, None))):
+                self.assertEqual(quest_passage_reading(None, Mock(side_effect=distances)), expected)
+
+    def test_passage_hands_off_from_foot_level_waypoint_to_ahead(self):
+        near, ahead = (708, 698), (780, 419)
+        with patch("tasks.field_route_vision._passage_points", return_value=[near, ahead]):
+            self.assertEqual(quest_passage_reading(None, Mock(side_effect=[1, 10])), (ahead, 10))
+            self.assertEqual(quest_passage_reading(None, Mock(side_effect=[4, 10])), (None, None))
+        with patch("tasks.field_route_vision._passage_points", return_value=[(708, 469), ahead]):
+            self.assertEqual(quest_passage_reading(None, Mock(side_effect=[1, 10])), (None, None))
+
+    def test_passage_ignores_the_lower_arrow_until_the_floor_changes(self):
+        upstairs, landing = (882, 422), (952, 951)
+        distance = Mock(return_value=9)
+        with patch("tasks.field_route_vision._passage_points", return_value=[upstairs, landing]):
+            self.assertEqual(quest_passage_reading(None, distance), (upstairs, 9))
+            distance.assert_called_once_with(upstairs)
+            self.assertEqual(quest_passage_reading(None, distance, downstairs=True), (landing, None))
+        with patch("tasks.field_route_vision._passage_points", return_value=[upstairs]):
+            self.assertEqual(quest_passage_reading(None, distance, downstairs=True), (None, None))
+        with patch("tasks.field_route_vision._passage_points", return_value=[landing]):
+            self.assertEqual(quest_passage_reading(None, distance), (None, None))
+
+    def test_passage_prefers_the_reachable_door_frame_over_the_distant_arrow(self):
+        door, far = (750, 506), (1020, 398)
+        with patch("tasks.field_route_vision._passage_points", return_value=[far, door]):
+            self.assertEqual(quest_passage_reading(None, Mock(side_effect=[12, 3])), (door, 3))
+        frame = Image.new("RGB", (480, 270), (78, 52, 41))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((127, 48, 134, 110), fill=(104, 91, 83))
+        draw.rectangle((204, 48, 379, 110), fill=(101, 201, 204))
+        self.assertAlmostEqual(restaurant_doorway(frame, door), 650, delta=20)
+        draw.rectangle((127, 48, 134, 110), fill=(78, 52, 41))
+        self.assertIsNone(restaurant_doorway(frame, door))
+
+    def test_passage_keeps_the_door_center_when_the_waypoint_moves_between_the_jambs(self):
+        frame = Image.new("RGB", (480, 270), (71, 47, 32))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((153, 48, 166, 110), fill=(104, 91, 83))
+        draw.rectangle((293, 48, 307, 110), fill=(104, 91, 83))
+        draw.rectangle((309, 48, 410, 110), fill=(101, 201, 204))
+        self.assertAlmostEqual(restaurant_doorway(frame, (1020, 572), nearby_arch=True), 920, delta=12)
+        self.assertAlmostEqual(restaurant_doorway(frame, around=920, nearby_arch=True), 920, delta=12)
+        draw.rectangle((293, 48, 307, 110), fill=(71, 47, 32))
+        self.assertIsNone(restaurant_doorway(frame, (1020, 572), nearby_arch=True))
+
+    def test_restaurant_low_beacon_turns_only_after_two_frames_and_clears_on_loss(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver.steering = QuestSteering()
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.restaurant_planter = Mock(return_value=None)
+        entry.restaurant_window_ahead = Mock(return_value=False)
+        entry.restaurant_stair_beacon = Mock(side_effect=[(1380, 866), None, (1380, 866), (1360, 880)])
+        entry.quest_passage_reading = Mock(return_value=(None, None))
+        entry.quest_reading = Mock(return_value=(None, None))
+        action = Action("approach", "d", primary=True, passage=True, waypoint_arrows=True)
+        for _ in range(3):
+            self.assertFalse(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        driver._move_camera_or_character.assert_called_once_with("turn", 235)
+        self.assertEqual(driver.passage_downstairs_until, 0)
+
+    def test_waypoint_edge_reversal_requires_two_frames_and_only_turns(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver.steering = QuestSteering()
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.quest_passage_reading = Mock(side_effect=[((1642, 560), None), ((1647, 560), None),
+                                                       ((280, 560), None), ((275, 560), None)])
+        action = Action("approach", "d", primary=True, waypoint_arrows=True)
+        for _ in range(2):
+            self.assertFalse(driver._approach(action))
+            self.assertTrue(driver._approach(action))
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("turn", 235), call("turn", -235)])
+
+    def test_passage_enters_the_lower_floor_after_two_stable_views_of_the_planter(self):
+        entry = load_windows_route_entry(Mock())
+        entry.restaurant_planter = Mock(side_effect=[None, (500, 700), (500, 700), None])
+        entry.restaurant_window_ahead = Mock(return_value=False)
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._move_camera_or_character = Mock(return_value=True)
+        driver.steering = QuestSteering()
+        entry.quest_passage_reading = Mock(side_effect=[((950, 422), 9), ((954, 951), None), ((972, 899), None)])
+        action = Action("approach", "d", primary=True, passage=True)
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(entry.quest_passage_reading.call_args.kwargs["downstairs"])
+        self.assertFalse(driver._approach(action))
+        self.assertEqual(driver.passage_downstairs_until, 0)
+        self.assertTrue(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertTrue(entry.quest_passage_reading.call_args.kwargs["downstairs"])
+        self.assertEqual(driver._move_camera_or_character.call_args_list[1:], [call("w", .58), call("w", .46)])
+
+    def test_passage_clears_lower_floor_tracking_after_a_bounded_scan(self):
+        entry = load_windows_route_entry(Mock())
+        entry.restaurant_planter = Mock(return_value=None)
+        entry.restaurant_bar_exit = Mock(return_value=None)
+        entry.restaurant_window_ahead = Mock(return_value=True)
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._move_camera_or_character = Mock(return_value=True)
+        driver.steering = QuestSteering()
+        driver.passage_downstairs_until = float("inf")
+        driver.passage_downstairs_direction = 1
+        entry.quest_passage_reading = Mock(return_value=(None, None))
+        action = Action("approach", "d", primary=True, passage=True)
+        for _ in range(6):
+            self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        self.assertEqual(driver.passage_downstairs_until, 0)
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("turn", 210)] * 6)
+
+    def test_restaurant_bar_chooses_the_walkway_only_when_a_wall_blocks_the_middle(self):
+        frame = Image.new("RGB", (480, 270), (52, 41, 33))
+        draw = ImageDraw.Draw(frame)
+        draw.rectangle((63, 45, 147, 102), fill=(72, 181, 185))
+        draw.rectangle((170, 45, 280, 102), fill=(91, 43, 35))
+        self.assertIsNone(restaurant_bar_exit(frame))
+        draw.rectangle((332, 65, 416, 127), fill=(207, 131, 52))
+        self.assertEqual(restaurant_bar_exit(frame), "a")
+        draw.rectangle((170, 45, 280, 102), fill=(61, 60, 59))
+        self.assertIsNone(restaurant_bar_exit(frame))
+
+    def test_passage_rechecks_an_unreadable_arrow_before_moving_and_aligns_to_the_turn(self):
+        entry = load_windows_route_entry(Mock())
+        entry.restaurant_planter = Mock(return_value=None)
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._move_camera_or_character = Mock(return_value=True)
+        driver.steering = QuestSteering()
+        entry.quest_passage_reading = Mock(side_effect=[((962, 410), None), (None, None),
+                                                       ((965, 410), None), ((972, 417), None),
+                                                       ((1130, 420), 6)])
+        action = Action("approach", "a", primary=True, passage=True)
+        for _ in range(3):
+            self.assertFalse(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", .55), call("turn", 71)])
 
     def test_stable_centered_exit_skips_wide_ocr_until_the_current_view_is_ambiguous(self):
         candidate = (0, (930, 522), False)
@@ -486,6 +1224,113 @@ class FieldRouteTest(unittest.TestCase):
         draw.rectangle((0, 445, 1919, 580), fill=(35, 55, 93))
         self.assertIsNone(gravity_ramp_path(frame))
 
+    def test_office_exit_orb_requires_both_colors_and_a_gold_marker(self):
+        frame = Image.new("RGB", (1920, 1080), (33, 60, 64))
+        draw = ImageDraw.Draw(frame)
+        box = (731, 379, 901, 545)
+        draw.pieslice(box, 180, 360, fill=(168, 247, 255))
+        draw.pieslice(box, 0, 180, fill=(254, 181, 255))
+        self.assertIsNone(office_exit_orb(frame))
+        draw.ellipse((800, 326, 829, 354), fill=(238, 203, 128))
+        x, y, diameter = office_exit_orb(frame.resize((1280, 720)))
+        self.assertLess(abs(x - 816), 5)
+        self.assertLess(abs(y - 462), 5)
+        self.assertGreater(diameter, 160)
+        draw.pieslice(box, 180, 360, fill=(254, 181, 255))
+        self.assertIsNone(office_exit_orb(frame))
+
+    def test_office_escape_hands_off_from_orb_to_nearby_passage(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.office_exit_orb = Mock(side_effect=[(815, 464, 182)] * 2 + [None] * 6)
+        entry.quest_passage_reading = Mock(side_effect=[(None, None)] + [((881, 339), 6)] * 2
+                                          + [(None, None)] * 3)
+        for expected in (False, True, False, False, True, False, False, None):
+            self.assertIs(driver._follow_office_exit(driver.frame[0]), expected)
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", .72), call("w", .88)])
+
+    def test_office_exit_continues_only_after_an_uninterrupted_forward_step(self):
+        for interruption in (None, "lost-frame", "lost-focus"):
+            with self.subTest(interruption=interruption):
+                entry = load_windows_route_entry(Mock())
+                driver = entry.WindowsRouteDriver(Mock())
+                driver._move_camera_or_character = Mock(return_value=True)
+                readings = [(948, 420, 88), (949, 420, 89)]
+                if interruption == "lost-frame":
+                    readings.append(None)
+                readings.extend([(951, 426, 113), (952, 427, 113)])
+                entry.office_exit_orb = Mock(side_effect=readings)
+                entry.quest_passage_reading = Mock(return_value=(None, None))
+                self.assertFalse(driver._follow_office_exit(object()))
+                self.assertTrue(driver._follow_office_exit(object()))
+                if interruption == "lost-frame":
+                    self.assertFalse(driver._follow_office_exit(object()))
+                elif interruption == "lost-focus":
+                    driver._forget_approach_frame()
+                self.assertEqual(driver._follow_office_exit(object()), interruption is None)
+                if interruption:
+                    self.assertTrue(driver._follow_office_exit(object()))
+                self.assertEqual(driver._move_camera_or_character.call_args_list,
+                                 [call("w", .72), call("w", .72 if interruption else 1.10)])
+
+    def test_return_to_panorama_stops_waiting_after_the_reverse_prompt_is_confirmed(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        action = Action("approach", "d", primary=True, map_guide=True, exit_marker=True, summit_platform=True,
+                        interact_with=("前往全景大厅",), transfer_prompt="前往环形办公室")
+        driver.spoken_to.add("前往全景大厅")
+        driver._nearby_interaction = Mock(side_effect=[None, "前往环形办公室", "前往环形办公室"])
+        driver._match = Mock(return_value=None)
+        self.assertIs(driver._transfer_approach(action), action)
+        self.assertEqual(driver.spoken_to, {"前往全景大厅"})
+        self.assertIsNone(driver._transfer_approach(action))
+        walk = driver._transfer_approach(action)
+        self.assertTrue(walk.map_guide)
+        self.assertFalse(walk.summit_platform)
+        self.assertFalse(walk.interact_with)
+        self.assertFalse(driver.spoken_to)
+        self.assertEqual(driver.transfer_stage, "landed")
+
+    def test_close_exit_requires_two_wings_and_the_lit_crest(self):
+        frame = Image.new("RGB", (1920, 1080), (44, 65, 54))
+        draw = ImageDraw.Draw(frame)
+        orange = (247, 151, 24)
+        draw.polygon([(858, 410), (939, 384), (939, 440)], fill=orange)
+        draw.polygon([(1053, 410), (977, 385), (977, 439)], fill=orange)
+        self.assertIsNone(close_exit_beacon(frame))
+        draw.polygon([(960, 346), (943, 379), (960, 404), (974, 381)], fill=(255, 227, 109))
+        draw.rectangle((949, 381, 970, 400), fill=(255, 232, 190))
+        x, y = close_exit_beacon(frame)
+        self.assertLess(abs(x - 956), 5)
+        self.assertLess(abs(y - 365), 10)
+
+    def test_close_exit_overrides_ramp_and_does_not_turn_on_first_lost_frame(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver.steering = QuestSteering()
+        driver.gravity_steering.active = True
+        driver._nearby_interaction = Mock(return_value=None)
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._read_marker_distance = Mock(side_effect=[6, 5, 4])
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.close_exit_beacon = Mock(side_effect=[(945, 366), (945, 367), (941, 374), None])
+        entry.quest_reading = Mock(return_value=(None, None))
+        entry.minimap_quest_reading = Mock(return_value=None)
+        entry.gravity_ramp_path = Mock()
+        action = Action("approach", "d", primary=True, search=True, map_guide=True, exit_marker=True,
+                        gravity_ramp=True)
+
+        self.assertFalse(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", .34)] * 2)
+        self.assertFalse(driver.gravity_steering.active)
+        entry.gravity_ramp_path.assert_not_called()
+
     def test_ramp_takes_precedence_over_quest_marker_and_survives_a_lost_frame(self):
         entry = load_windows_route_entry(Mock())
         driver = entry.WindowsRouteDriver(Mock())
@@ -495,6 +1340,7 @@ class FieldRouteTest(unittest.TestCase):
         driver._move_camera_or_character = Mock(return_value=True)
         entry.quest_reading = Mock(return_value=((1660, 450), None))
         entry.minimap_quest_reading = Mock(return_value=(80, 30))
+        entry.close_exit_beacon = Mock(return_value=None)
         guided = GravityRamp((650, 1270), (720, 1200), False, bytes([65] * 140), guided=True)
         faded = replace(guided, guided=False, texture=bytes([58] * 140))
         entry.gravity_ramp_path = Mock(side_effect=[guided, faded, None, faded, faded, faded, faded])
@@ -529,6 +1375,191 @@ class FieldRouteTest(unittest.TestCase):
             self.assertEqual(steering.choose(None, "d"), (True, None))
         self.assertEqual(steering.choose(None, "d"), (False, None))
 
+    def test_ramp_turns_continue_with_measured_progress_but_stop_without_it(self):
+        ramp = GravityRamp((525, 1615), (1350, 1615), True, bytes([65] * 140))
+        steering = GravityRampSteering()
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+        for left in (1350, 1260, 1175, 1100, 1055, 1015, 990, 970, 950, 935):
+            ramp = replace(ramp, ahead=(left, 1615))
+            tracking, command = steering.choose(ramp, "d")
+            self.assertTrue(tracking)
+            self.assertEqual(command[0], "turn")
+            steering.moved("turn", ramp)
+        self.assertEqual(steering.choose(replace(ramp, ahead=(920, 1615)), "d"), (True, ("w", .92)))
+
+        steering = GravityRampSteering()
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+        for _ in range(steering.MAX_UNPRODUCTIVE_TURNS):
+            self.assertEqual(steering.choose(ramp, "d")[1][0], "turn")
+            steering.moved("turn", ramp)
+        self.assertEqual(steering.choose(ramp, "d"), (True, None))
+
+    def test_ferry_resumes_dim_ramp_only_with_an_on_ramp_nearby_marker(self):
+        entry = load_windows_route_entry(Mock())
+        ramp = GravityRamp((525, 1615), (950, 1615), False, bytes([65] * 140))
+        action = Action("approach", "d", primary=True, exit_marker=True, gravity_ramp=True, ferry_hall=True)
+        for marker, meters, expected in (((1285, 412), 4, True), ((905, 412), 4, False),
+                                          ((1285, 412), 19, False), ((1285, 412), None, False)):
+            with self.subTest(marker=marker, meters=meters):
+                driver = entry.WindowsRouteDriver(Mock())
+                driver.frame = (Image.new("RGB", (1920, 1080)), (0, 0, 1920, 1080), 1)
+                entry.gravity_ramp_path = Mock(return_value=ramp)
+                entry.quest_reading = Mock(return_value=(marker, meters))
+                driver.gravity_steering.choose = Mock(return_value=(True, None))
+                driver._approach(action)
+                self.assertEqual(driver.gravity_steering.choose.call_args.args[0].guided, expected)
+
+    def test_ferry_closed_door_allows_one_bounded_probe_after_losing_an_aligned_marker(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.ferry_corridor_floor = Mock(return_value=True)
+        image = object()
+
+        self.assertIsNone(driver._probe_ferry_door(image, (970, 646), 3))
+        self.assertTrue(driver._probe_ferry_door(image, None, None))
+        self.assertFalse(driver._probe_ferry_door(image, None, None))
+        driver._move_camera_or_character.assert_called_once_with("w", .60)
+
+    def test_ferry_door_requires_consecutive_open_and_hall_frames(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.ferry_hall_floor = Mock(return_value=False)
+        image = object()
+
+        self.assertFalse(driver._cross_ferry_threshold(image, True))
+        self.assertIsNone(driver._cross_ferry_threshold(image, False))
+        self.assertFalse(driver._cross_ferry_threshold(image, True))
+        driver._move_camera_or_character.assert_not_called()
+        self.assertTrue(driver._cross_ferry_threshold(image, True))
+        driver._move_camera_or_character.assert_called_once_with("w", .75)
+        entry.ferry_hall_floor.return_value = True
+        self.assertFalse(driver._cross_ferry_threshold(image, False))
+        self.assertFalse(driver.ferry_door.passed)
+        entry.ferry_hall_floor.return_value = False
+        self.assertIsNone(driver._cross_ferry_threshold(image, False))
+        entry.ferry_hall_floor.return_value = True
+        self.assertFalse(driver._cross_ferry_threshold(image, False))
+        self.assertFalse(driver.ferry_door.passed)
+        self.assertFalse(driver._cross_ferry_threshold(image, False))
+        self.assertTrue(driver.ferry_door.passed)
+
+    def test_ferry_hall_anchor_requires_a_door_or_the_matching_stair_divider(self):
+        image = Image.new("RGB", (1920, 1080))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((146, 159, 178, 193), fill=(25, 159, 248))
+        matching = StreetBridgeReading(24, -1, 175)
+        unrelated = replace(matching, x=48)
+        with (patch("tasks.field_route_vision._street_bridge_reading", return_value=None) as bridge,
+              patch("tasks.field_route_vision._minimap_camera_angle", return_value=np.pi)):
+            self.assertIsNone(ferry_hall_reading(image, past_door=False))
+            self.assertEqual(ferry_hall_reading(image, past_door=True), StreetBridgeReading(24, -1, 180))
+            bridge.return_value = unrelated
+            self.assertIsNone(ferry_hall_reading(image, past_door=False))
+            self.assertIsNone(ferry_hall_reading(image, past_door=True))
+            bridge.return_value = matching
+            self.assertEqual(ferry_hall_reading(image, past_door=False), matching)
+            draw.ellipse((79, 159, 112, 192), fill=(25, 159, 248))
+            self.assertIsNone(ferry_hall_reading(image, past_door=True))
+
+    def test_ferry_hall_walks_west_after_the_door_then_reconfirms_after_occlusion(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver.ferry_door.passed = True
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.quest_reading = Mock(return_value=((1620, 320), 58))
+        first = StreetBridgeReading(88, 2, 178)
+        second = StreetBridgeReading(68, 1, 179)
+        entry.ferry_hall_reading = Mock(side_effect=(first, first, second, None, second, second))
+        entry.ferry_promenade_reading = Mock(return_value=None)
+        action = Action("approach", "d", map_guide=True, exit_marker=True, gravity_ramp=True, ferry_hall=True)
+
+        actual = [driver._approach(action) for _ in range(6)]
+
+        self.assertEqual(actual, [False, True, True, False, False, True])
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", 1.25)] * 3)
+        entry.quest_reading.assert_not_called()
+
+    def test_ferry_hall_resumes_at_the_connector_and_limits_stationary_moves(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.ferry_hall_reading = Mock(return_value=StreetBridgeReading(62, -1, 179))
+        action = Action("approach", "d", map_guide=True, exit_marker=True, gravity_ramp=True, ferry_hall=True)
+
+        self.assertFalse(driver._approach(action))
+        self.assertFalse(driver.ferry_door.passed)
+        self.assertEqual([driver._approach(action) for _ in range(6)], [True, True, True, False, False, False])
+        self.assertTrue(driver.ferry_door.passed)
+        self.assertEqual(driver._move_camera_or_character.call_args_list, [call("w", 1.25)] * 3)
+        self.assertIn("达到恢复上限", driver.action_status)
+
+    def test_ferry_hall_moves_off_the_west_edge_of_the_divider_before_turning_south(self):
+        tracker = StreetBridgeSteering()
+        blocked = StreetBridgeReading(-8, -20, 2.5)
+        self.assertEqual(tracker.choose(blocked, ferry_hall=True), (True, None))
+        self.assertEqual(tracker.choose(blocked, ferry_hall=True), (True, ("s", .56)))
+        tracker.moved(blocked, "s")
+        clear = StreetBridgeReading(-17, -20, 2.5)
+        self.assertEqual(tracker.choose(clear, ferry_hall=True), (True, ("d", .75)))
+
+    def test_ferry_stair_exit_clears_the_jamb_before_turning_onto_the_outdoor_path(self):
+        tracker = StreetBridgeSteering()
+        at_jamb = StreetBridgeReading(76, -651, -22.5, western_corridor=True, ferry_north=True)
+        self.assertEqual(tracker.choose(at_jamb, ferry_hall=True), (True, None))
+        self.assertEqual(tracker.choose(at_jamb, ferry_hall=True), (True, ("a", .65)))
+        tracker.moved(at_jamb, "a")
+
+        inside_threshold = StreetBridgeReading(71, -656, -22.5, western_corridor=True, ferry_north=True)
+        self.assertEqual(tracker.choose(inside_threshold, ferry_hall=True), (True, ("a", .65)))
+        tracker.moved(inside_threshold, "a")
+
+        outside = StreetBridgeReading(66, -667, -90, western_corridor=True, ferry_north=True)
+        self.assertEqual(tracker.choose(outside, ferry_hall=True), (True, ("turn", 825)))
+        self.assertEqual(tracker.stalls, 0)
+
+    def test_ferry_promenade_follows_parallel_curbs_and_corrects_from_a_single_curb(self):
+        hsv = np.zeros((180, 200, 3), dtype=np.uint8)
+        hsv[59:62, 86:173, 2] = 215
+        hsv[119:122, 86:173, 2] = 215
+        hsv[90:94, 114:134, 2] = 240  # 短横线是小地图图标。
+        bearing, paired = _promenade_lane(hsv, 0)
+        self.assertTrue(paired)
+        self.assertAlmostEqual(bearing, 0, delta=3)
+
+        hsv[119:122] = 0
+        hsv[59:62] = 0
+        hsv[34:37, 86:166, 2] = 215  # 角色贴着右沿，只看清左侧边界。
+        bearing, paired = _promenade_lane(hsv, 0)
+        self.assertFalse(paired)
+        self.assertLess(bearing, -20)
+
+    def test_ferry_promenade_rejects_distance_from_a_conflicting_screen_marker(self):
+        frame = Image.new("RGB", (1920, 1080))
+        with (patch("tasks.field_route_vision._ferry_north_camera", return_value=10),
+              patch("tasks.field_route_vision._promenade_minimap_passage", return_value=40),
+              patch("tasks.field_route_vision._promenade_lane", return_value=(-10, True)),
+              patch("tasks.field_route_vision.quest_passage_reading", return_value=((280, 420), 8))):
+            reading = ferry_promenade_reading(frame, Mock(), active=True)
+        self.assertEqual(reading, FerryPromenadeReading(20, None, 40))
+
+    def test_ferry_promenade_limits_walking_when_distance_disappears(self):
+        tracker = FerryPromenadeSteering()
+        reading = FerryPromenadeReading(1, None, 58)
+        self.assertIsNone(tracker.choose(reading))
+        for _ in range(6):
+            self.assertEqual(tracker.choose(reading), ("w", .82))
+            tracker.sent("w", reading)
+        self.assertIsNone(tracker.choose(reading))
+        near = FerryPromenadeReading(1, 12, 58)
+        self.assertIsNone(tracker.choose(near))
+        self.assertFalse(tracker.complete)
+        self.assertIsNone(tracker.choose(near))
+        self.assertTrue(tracker.complete)
+
     def test_ordinary_exit_recenters_after_confirmed_reversal_with_a_bounded_search(self):
         entry = load_windows_route_entry(Mock())
         driver = entry.WindowsRouteDriver(Mock())
@@ -540,9 +1571,9 @@ class FieldRouteTest(unittest.TestCase):
         action = Action("approach", "d", primary=True, search=True, map_guide=True, exit_marker=True)
 
         observations = [
-            ((1630, 440), None), ((1628, 443), ("turn", 105)),
+            ((1630, 440), None), ((1628, 443), ("turn", 240)),
             (None, ("turn", 90)), (None, ("turn", 90)),
-            ((278, 478), None), ((270, 558), None), ((273, 553), ("turn", -105)),
+            ((278, 478), None), ((270, 558), None), ((273, 553), ("turn", -240)),
             ((270, 558), None), ((273, 553), None),
             ((660, 550), None), ((658, 551), None),
         ]
@@ -567,7 +1598,7 @@ class FieldRouteTest(unittest.TestCase):
         driver = entry.WindowsRouteDriver(Mock())
         driver.frame = object(), None, 1
         driver._has_focus = Mock(return_value=True)
-        driver._match = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda mark: mark == entry.FIELD)
         driver._nearby_interaction = Mock(return_value="倒悬餐厅")
         driver._adjacent_interaction = Mock(return_value=None)
         driver._move_camera_or_character = Mock(return_value=True)
@@ -595,6 +1626,38 @@ class FieldRouteTest(unittest.TestCase):
         self.assertEqual(steering.choose((1250, 176), 12, "a", stairs=True), ("w", 1.42))
         self.assertEqual(steering.choose((888, 172), 12, "a", stairs=True), ("w", .50))
 
+    def test_courtyard_lift_waits_for_two_consistent_arrival_markers(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda mark: mark == entry.FIELD)
+        driver._nearby_interaction = Mock(return_value="上升")
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._move_camera_or_character = Mock(return_value=True)
+        entry.cfg.get_game_hotkey.return_value = "f"
+        entry.minimap_quest_reading = Mock(return_value=None)
+        entry.quest_reading = Mock(side_effect=[
+            ((1028, 742), 1), (None, None), ((905, 323), 39), ((910, 327), 40), ((912, 323), 40),
+        ])
+        action = Action("approach", "d", primary=True, map_guide=True,
+                        interact_with=("上升",), resume_distance=10)
+
+        self.assertFalse(driver.act(action))
+        driver._nearby_interaction.assert_called_with(("上升",), exact=True)
+        entry.auto.press_key.assert_not_called()
+        self.assertTrue(driver.act(action))
+        self.assertFalse(driver.act(action))  # 电梯仍显示上升键
+        entry.quest_reading.assert_not_called()
+        driver._nearby_interaction.return_value = None
+        for _ in range(4):
+            self.assertFalse(driver.act(action))
+            driver._move_camera_or_character.assert_not_called()
+        self.assertTrue(driver.interaction_arrived)
+        self.assertTrue(driver.act(action))
+        driver._move_camera_or_character.assert_called_once_with("w", .85)
+        entry.auto.press_key.assert_called_once_with("f", .12)
+
     def test_smooth_approach_lengthens_a_confirmed_walk_and_shortens_the_final_step(self):
         steering = QuestSteering()
         for point, distance, expected in (
@@ -605,6 +1668,14 @@ class FieldRouteTest(unittest.TestCase):
         ):
             with self.subTest(distance=distance):
                 self.assertEqual(steering.choose(point, distance, "d", smooth=True), expected)
+
+    def test_low_close_passage_strafes_only_while_realigning_the_opening(self):
+        steering = QuestSteering()
+        self.assertEqual(steering.choose((1500, 650), 2, "a", passage=True), ("d", .38))
+        self.assertEqual(steering.choose((1280, 745), 1, "a", passage=True), ("d", .24))
+        self.assertEqual(steering.choose((1270, 740), 1, "a", passage=True), ("turn", 130))
+        self.assertEqual(steering.choose((777, 745), 1, "a", passage=True), ("turn", -77))
+        self.assertEqual(steering.choose((976, 740), 1, "a", passage=True), ("w", .21))
 
     def test_smooth_approach_does_not_keep_speeding_up_on_an_oscillating_distance(self):
         steering = QuestSteering()
@@ -665,6 +1736,71 @@ class FieldRouteTest(unittest.TestCase):
         self.assertIsNone(interaction_row(key, ((1211, 705), (1330, 729))))
         self.assertIsNone(interaction_row(key, ((1450, 662), (1570, 686))))
 
+    def test_anonymous_prompt_needs_three_dotted_glyphs_in_the_selected_dialogue_row(self):
+        image = Image.new("RGB", (1920, 1080))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((1158, 601, 1191, 623), radius=4, fill="white")
+        for x in (1216, 1242, 1268):
+            draw.line([(x, 609), (x, 604), (x + 9, 604), (x + 9, 611), (x + 4, 616)], fill="white", width=3)
+            draw.rectangle((x + 3, 620, x + 6, 623), fill="white")
+        self.assertTrue(anonymous_dialogue_prompt(image, (1097, 614)))
+        self.assertFalse(anonymous_dialogue_prompt(image, (1097, 666)))
+        draw.rectangle((1268, 619, 1279, 625), fill="black")
+        self.assertFalse(anonymous_dialogue_prompt(image, (1097, 614)))
+
+    def test_anon_contact_waits_for_two_in_range_frames_then_only_interacts_once(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = Image.new("RGB", (1920, 1080)), (0, 0, 1920, 1080), 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda mark: ((1080, 597), (1114, 631))
+                             if mark == entry.INTERACT_KEY else None)
+        driver._nearby_interaction = Mock(return_value=None)
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._move_camera_or_character = Mock(return_value=False)
+        driver._read_marker_distance = Mock(return_value=2)
+        entry.cfg.get_game_hotkey.return_value = "f"
+        entry.anonymous_dialogue_prompt = Mock(return_value=True)
+        entry.quest_reading = Mock(return_value=((895, 193), 7))
+        self.assertIsNone(driver._anonymous_quest_contact())
+        entry.quest_reading.return_value = (1370, 193), 2
+        self.assertIsNone(driver._anonymous_quest_contact())
+        entry.quest_reading.return_value = (895, 193), 2
+        action = Action("approach", "a", primary=True, interact_with=("伊安奇",),
+                        stop_after_interact=True, anonymous_contact=True)
+        self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_not_called()
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_called_once_with("f", .12)
+        driver._move_camera_or_character.assert_not_called()
+
+    def test_studio_sound_waits_for_consecutive_nearby_question_mark_rows(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = Image.new("RGB", (1920, 1080)), (0, 0, 1920, 1080), 1
+        driver._has_focus = Mock(return_value=True)
+        driver._match = Mock(side_effect=lambda mark: ((1080, 597), (1114, 631))
+                             if mark == entry.INTERACT_KEY else None)
+        driver._nearby_interaction = Mock(return_value=None)
+        driver._adjacent_interaction = Mock(return_value=None)
+        driver._follow_gravity_waypoint = Mock(return_value=False)
+        driver._read_marker_distance = Mock(side_effect=[1, 7, 1, 1])
+        entry.anonymous_dialogue_prompt = Mock(return_value=True)
+        entry.quest_reading = Mock()
+        entry.cfg.get_game_hotkey.return_value = "f"
+        action = Action("approach", "d", primary=True, exit_marker=True, gravity_ramp=True,
+                        gravity_waypoint=True, stop_after_interact=True, anonymous_contact=True,
+                        interact_with=("纸箱",))
+        for _ in range(3):
+            self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_not_called()
+        self.assertTrue(driver._approach(action))
+        self.assertFalse(driver._approach(action))
+        entry.auto.press_key.assert_called_once_with("f", .12)
+        driver._read_marker_distance.assert_called_with((1259, 622), passage=True)
+        entry.quest_reading.assert_not_called()
+
     def test_gate_prompt_requires_the_correct_difficulty_in_the_same_interaction_row(self):
         key = ((1080, 600), (1114, 634))
         title = ((1211, 604), (1351, 628))
@@ -723,6 +1859,109 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(driver._approach(action))
         self.assertTrue(driver._approach(action))
         self.assertEqual(driver._move_camera_or_character.call_args_list, [call("turn", 135), call("turn", 135)])
+
+    def test_minimap_reads_a_split_quest_marker_only_with_its_distant_outline(self):
+        for with_outline, target in ((True, (82, 96)), (False, (82, 96)), (True, (110, 129))):
+            with self.subTest(with_outline=with_outline, target=target):
+                frame = Image.new("RGB", (1920, 1080), (55, 55, 55))
+                draw = ImageDraw.Draw(frame)
+                draw.pieslice((72, 84, 208, 220), start=10, end=65, fill=(56, 72, 76))
+                x, y = target
+                if with_outline:
+                    boundary = ((x, y - 26), (x + 26, y), (x, y + 26), (x - 26, y), (x, y - 26))
+                    draw.line(boundary, fill=(201, 173, 130), width=2)
+                draw.polygon(((x, y - 16), (x + 8, y - 4), (x - 8, y - 4)), fill=(242, 185, 57))
+                draw.polygon(((x, y + 16), (x + 8, y + 4), (x - 8, y + 4)), fill=(242, 185, 57))
+                reading = minimap_quest_reading(frame)
+                if with_outline and target == (82, 96):
+                    bearing, radius = reading
+                    self.assertLess(bearing, -150)
+                    self.assertAlmostEqual(radius, 81, delta=3)
+                else:
+                    self.assertIsNone(reading)
+
+    def test_minimap_identifies_fading_camera_cone_over_flat_blue_map_terrain(self):
+        frame = Image.new("RGB", (1920, 1080), (55, 55, 55))
+        draw = ImageDraw.Draw(frame)
+        draw.pieslice((67, 79, 213, 225), start=113, end=235, fill=(55, 73, 78))
+        for radius, tint in ((62, 5), (43, 12), (33, 20), (26, 29)):
+            draw.pieslice((140 - radius, 152 - radius, 140 + radius, 152 + radius),
+                          start=340, end=420, fill=(55, 55 + tint, 60 + tint))
+        x, y = 84, 96
+        draw.polygon(((x, y - 16), (x + 16, y), (x, y + 16), (x - 16, y)), fill=(244, 183, 57))
+        bearing, radius = minimap_quest_reading(frame)
+        self.assertAlmostEqual(bearing, -155, delta=7)
+        self.assertAlmostEqual(radius, 79, delta=3)
+
+    def test_street_bridge_preserves_calibration_and_waits_for_the_west_exit(self):
+        before = StreetBridgeReading(-47, -8, 178)
+        tracker = StreetBridgeSteering(previous=before, crossing=True, heading=180)
+        tracker.moved(before, "w")
+        self.assertEqual(tracker.choose(None), (True, None))
+        near_exit = StreetBridgeReading(-53, -7, 169)
+        owns, command = tracker.choose(near_exit)
+        self.assertTrue(owns)
+        self.assertEqual(command[0], "w")
+        self.assertEqual(tracker.heading, 180)
+        self.assertFalse(tracker.complete)
+        tracker.moved(near_exit, "w")
+        self.assertEqual(tracker.choose(StreetBridgeReading(-64, -7, 177)), (False, None))
+        self.assertTrue(tracker.complete)
+
+    def test_street_lane_follows_the_curve_when_a_clipped_marker_is_across_it(self):
+        frame = Image.new("RGB", (1920, 1080), (52, 52, 52))
+        draw = ImageDraw.Draw(frame)
+        for radius, tint in ((62, 5), (43, 12), (33, 20), (26, 29)):
+            draw.pieslice((140 - radius, 152 - radius, 140 + radius, 152 + radius),
+                          start=197, end=270, fill=(52, 52 + tint, 57 + tint))
+        draw.line([(107, 83), (123, 109), (140, 158), (149, 218)], fill=(191, 191, 191), width=2)
+        draw.line([(190, 85), (197, 118), (169, 155), (178, 213)], fill=(191, 191, 191), width=2)
+        self.assertIsNone(street_lane_reading(frame))  # No quest landmark.
+        draw.polygon([(100, 48), (112, 71), (100, 88), (87, 71)], fill=(250, 184, 58))
+        reading = street_lane_reading(frame)
+        self.assertIsNotNone(reading)
+        self.assertGreater(reading.bearing, 26)
+        self.assertGreaterEqual(reading.offset, 0)
+
+    def test_street_lane_waits_on_a_lost_frame_and_confirms_turn_reversal(self):
+        tracker = StreetLaneSteering()
+        right = StreetLaneReading(32, 6, (-41, -76))
+        left = StreetLaneReading(-22, 6, (-41, -76))
+        self.assertEqual(tracker.choose(right), (True, None))
+        self.assertEqual(tracker.choose(right), (True, ("turn", 224)))
+        tracker.moved("turn")
+        self.assertEqual(tracker.choose(left), (True, None))
+        self.assertEqual(tracker.choose(left), (True, ("turn", -154)))
+        self.assertEqual(tracker.choose(None), (True, None))
+        self.assertEqual(tracker.choose(None), (True, None))
+        self.assertEqual(tracker.choose(None), (False, None))
+
+    def test_street_stairs_require_a_near_beacon_and_treads_on_both_sides(self):
+        frame = Image.new("RGB", (1920, 1080), (52, 52, 52))
+        draw = ImageDraw.Draw(frame)
+        gold = (243, 180, 69)
+        draw.polygon([(960, 98), (965, 106), (955, 106)], fill=gold)
+        draw.rectangle((953, 115, 965, 123), fill=gold)
+        for depth in (411, 449, 499, 558):
+            draw.rectangle((338, depth, 550, depth + 6), fill=gold)
+            draw.rectangle((1240, depth + 2, 1460, depth + 8), fill=gold)
+        self.assertIsNone(street_stair_reading(frame))
+        draw.ellipse((132, 138, 142, 148), fill=gold)
+        self.assertEqual(street_stair_reading(frame), (960, 98))
+        draw.rectangle((1200, 400, 1500, 580), fill=(52, 52, 52))
+        self.assertIsNone(street_stair_reading(frame))
+
+    def test_street_detour_chooses_clear_side_instead_of_using_the_fixed_direction(self):
+        frame = Image.new("RGB", (1920, 1080), (52, 52, 52))
+        draw = ImageDraw.Draw(frame)
+        for radius, tint in ((62, 5), (43, 12), (33, 20), (26, 29)):
+            draw.pieslice((140 - radius, 152 - radius, 140 + radius, 152 + radius),
+                          start=230, end=310, fill=(52, 52 + tint, 57 + tint))
+        self.assertIsNone(street_detour_side(frame))
+        draw.line([(153, 112), (153, 187)], fill=(195, 195, 195), width=2)
+        self.assertEqual(street_detour_side(frame), "a")
+        draw.line([(128, 112), (128, 187)], fill=(195, 195, 195), width=2)
+        self.assertIsNone(street_detour_side(frame))
 
     def test_exit_uses_stable_nearby_gate_and_caps_the_walk(self):
         entry = load_windows_route_entry(Mock())
@@ -2216,6 +3455,7 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(phone_step.resume)
         self.assertEqual(phone_step.action.kind, "watch")
         self.assertIn("星穹列车一家人", {landmark.target for landmark in phone_step.when})
+        self.assertIn(TRAIN_RETURN_PHONE_SCENE, phone_step.unless)
         self.assertGreaterEqual(phone_step.timeout, 600)
         self.assertEqual(host_step.action.interact_with, ("叽米",))
         self.assertIn("与叽米对话", {landmark.target for landmark in host_step.when})
@@ -2260,8 +3500,142 @@ class FieldRouteTest(unittest.TestCase):
         self.assertTrue(restaurant.action.gravity_ramp)
         self.assertEqual(restaurant.action.interact_with, ("倒悬餐厅",))
         self.assertEqual([tutorial.title.target for tutorial in restaurant.tutorials], ["梦想引力"])
-        self.assertEqual({landmark.target for landmark in route.finish},
-                         {"关于他人的痛苦", "看看斯科特去哪了"})
+        passage = checkpoints["看看斯科特去哪了"]
+        self.assertTrue(passage.action.passage)
+        self.assertIn("千星城中心城区", {landmark.target for landmark in passage.when})
+        self.assertTrue(any(step.resume and step.when == {MARCH_PHONE_SCENE} for step in route.steps))
+        ticket = next(step for step in route.steps if "售票员" in step.action.interact_with)
+        self.assertFalse(ticket.action.street_bridge)
+        self.assertTrue(ticket.action.gravity_ramp)
+        self.assertEqual(checkpoints["咨询一下前台"].action.interact_with, ("前台",))
+        self.assertTrue(checkpoints["前往B7-03办公室"].resume)
+        news = checkpoints["公司高层密会"]
+        self.assertTrue(news.resume and news.play_after)
+        self.assertEqual(news.read_for, 45)
+        self.assertEqual(news.action.kind, "back")
+        self.assertTrue(checkpoints["前往全景大厅"].resume)
+        self.assertTrue(checkpoints["与主持人对话"].action.anonymous_contact)
+        self.assertTrue(checkpoints["贸易峰会"].action.summit_platform)
+        studio_entry, studio_control, studio_host = [step for step in route.steps
+                                                    if any(mark.target == "走近星穹" for mark in step.when)]
+        self.assertEqual(studio_entry.story_overlay, STUDIO_PHONE_SCENE)
+        self.assertEqual(studio_entry.action.transfer_prompt, "前往全景大厅")
+        self.assertEqual(studio_entry.action.transfer_via, "前往接待大厅")
+        self.assertEqual(studio_control.when - studio_entry.when, {STUDIO_CONTROL_SCENE})
+        self.assertTrue(studio_control.action.stop_after_interact)
+        self.assertEqual(studio_control.action.interact_with, ("切换至《走近星穹》演播厅",))
+        self.assertIn(STUDIO_HOST_SCENE, studio_control.unless)
+        self.assertEqual(studio_host.when - studio_entry.when, {STUDIO_HOST_SCENE})
+        self.assertEqual(studio_host.action.interact_with, ("吉米仔",))
+        self.assertIn("公司员工", checkpoints["向工作人员询问情况"].action.interact_with)
+        self.assertTrue(checkpoints["查看声音的来源"].action.gravity_ramp)
+        self.assertTrue(checkpoints["查看声音的来源"].action.anonymous_contact)
+        escape_ramp, escape_gate = [step for step in route.steps
+                                    if any(mark.target == "逃出演播厅" for mark in step.when)]
+        self.assertTrue(escape_ramp.action.gravity_waypoint)
+        self.assertEqual(escape_gate.when - escape_ramp.when, {STUDIO_JUMP_GATE_SCENE})
+        self.assertEqual(escape_gate.action.gate_level, 2)
+        escape_course = next(step for step in route.steps if step.when == {STUDIO_JUMP_SCENE})
+        self.assertTrue(escape_course.resume)
+        self.assertEqual(escape_course.action.key, "studio-escape")
+        self.assertEqual(escape_course.tutorials[0].title.target, "引力环")
+        office_escape = checkpoints["杀出环形办公室"]
+        self.assertTrue(office_escape.resume and office_escape.action.primary)
+        self.assertEqual({mark.target for mark in office_escape.when}, {"身份与抵抗", "杀出环形办公室", "指针塔"})
+        panorama = checkpoints["回到全景大厅"]
+        self.assertTrue(panorama.resume and panorama.action.summit_platform)
+        self.assertEqual(panorama.action.transfer_prompt, "前往环形办公室")
+        self.assertEqual({mark.target for mark in panorama.when}, {"艺术的共谋", "回到全景大厅", "指针塔"})
+        self.assertEqual(checkpoints["击败公司的安保部队"].action.kind, "watch")
+        self.assertEqual(checkpoints["与肯尼斯对话"].action.interact_with, ("肯尼斯",))
+        self.assertEqual(checkpoints["与肯尼斯对话"].story_overlay, TOWER_KENNETH_SCENE)
+        crossing = next(step for step in route.steps if {mark.target for mark in step.when}
+                        == {"艺术的共谋", "前往空声院", "指针塔"})
+        self.assertTrue(crossing.action.stop_after_interact)
+        self.assertEqual(crossing.action.interact_with, ("前往空声院",))
+        meeting = checkpoints["前去会见在田"]
+        self.assertEqual({mark.target for mark in meeting.when}, {"神话哲学与公正游戏", "前去会见在田", "空声院"})
+        self.assertEqual(meeting.action.interact_with, ("上升",))
+        self.assertEqual(meeting.action.resume_distance, 10)
+        for scene in (COURTYARD_PHONE_SCENE, TRAIN_RETURN_PHONE_SCENE, SILVER_WOLF_PHONE_SCENE, JADE_PEARL_PHONE_SCENE):
+            phone = next(step for step in route.steps if step.when == {scene})
+            self.assertTrue(phone.resume)
+            self.assertEqual(phone.action.kind, "watch")
+        reservation = next(step for step in route.steps if {mark.target for mark in step.when}
+                           == {"神话哲学与公正游戏", "赴虚照的约", "千星城中心城区"})
+        self.assertTrue(reservation.resume and reservation.action.passage and reservation.action.waypoint_arrows)
+        self.assertEqual(reservation.action.interact_with, ("虚照",))
+        followup = next(step for step in route.steps if any(mark.target == "向虚照追问现况" for mark in step.when))
+        self.assertTrue(followup.resume and followup.action.stop_after_interact)
+        self.assertEqual(followup.action.interact_with, ("虚照",))
+        tavern = next(step for step in route.steps if any(mark.target == "向前台打听线索" for mark in step.when))
+        self.assertEqual({mark.target for mark in tavern.when}, {"剧场及其复象", "向前台打听线索", "世界尽头"})
+        self.assertTrue(tavern.resume and tavern.action.strict_primary and tavern.action.stop_after_interact)
+        self.assertEqual(tavern.action.interact_with, ("前台",))
+        self.assertEqual({landmark.target for landmark in route.finish}, {"知识、沉默、擦肩而过"})
+
+    def test_compact_tracker_checks_both_rows_before_deferring_a_new_chapter(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.steer_action = Action("approach", "d")
+        driver._match = Mock(return_value=True)
+        driver._read_tracker_row = Mock(return_value=True)
+        title = Landmark("text", "神话哲学与公正游戏", entry.STORY_TRACKER, include=True)
+        goal = Landmark("text", "赴虚照的约", entry.STORY_TRACKER, include=True)
+        area = Landmark("text", "千星城中心城区", entry.STORY_TRACKER_AREA, include=True)
+        successor = Landmark("text", "剧场及其复象", entry.STORY_TRACKER, include=True)
+        current = frozenset((title, goal, area))
+        groups = ((current, frozenset()), (frozenset((successor,)), frozenset()))
+        for lines, expected in (([title.target, "前往倒悬餐厅，赴虚照的约"], current),
+                                ([title.target, None], frozenset()),
+                                ([successor.target, "跟随虚照"], frozenset()),
+                                ([title.target, "赴虚照的约・剧场及其复象"], frozenset())):
+            driver._read_tracker_text = Mock(side_effect=lines)
+            self.assertEqual(driver._fast_tracking_checkpoint(groups), expected)
+
+    def test_story_playback_leaves_the_field_interaction_alone(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = object(), None, 1
+        driver._has_focus = Mock(return_value=True)
+        driver.dismiss_story_reward = Mock(return_value=None)
+        driver._phone_reply = Mock(return_value=None)
+        driver._match = Mock(side_effect=lambda landmark: landmark in (entry.FIELD, entry.CONTINUE, entry.DIALOG_LOG))
+        self.assertFalse(driver.play_story())
+        self.assertNotIn(call(entry.CONTINUE), driver._match.call_args_list)
+        entry.auto.press_key.assert_not_called()
+
+    def test_tower_dialogue_resume_keeps_playing_when_the_speaker_changes(self):
+        data = definition(action={"kind": "approach", "key": "d"})
+        data["steps"][0]["story_overlay"] = {"scene": TOWER_KENNETH_SCENE.target}
+        result, playback = self.drive(data, [{TOWER_KENNETH_SCENE.target}] * 3
+                                      + [set()] * 5 + [{"新任务"}] * 2)
+        self.assertTrue(result.ok)
+        self.assertEqual(playback.actions, [])
+        self.assertEqual(playback.story_ticks, 6)
+
+    def test_tower_dialogue_bypasses_an_unobserved_battle_checkpoint(self):
+        data = definition(action={"kind": "approach", "key": "d"})
+        data["steps"] += [
+            {"when": [marker("短暂的战斗目标")], "action": {"kind": "watch"}},
+            {"when": [marker("肯尼斯")], "story_overlay": {"scene": TOWER_KENNETH_SCENE.target},
+             "action": {"kind": "approach", "key": "d"}},
+        ]
+        result, playback = self.drive(data, [{"起点"}] * 4 + [set()] * 5
+                                      + [{TOWER_KENNETH_SCENE.target}] * 5 + [{"新任务"}] * 2)
+        self.assertTrue(result.ok)
+        self.assertEqual([action.kind for action in playback.actions], ["approach"])
+
+    def test_tower_dialogue_checkpoint_requires_speaker_and_a_dialogue_control(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        box = ((900, 798), (1018, 836))
+        for name, toolbar in ((True, True), (True, False), (False, True)):
+            with self.subTest(name=name, toolbar=toolbar):
+                driver.matches = {entry.HIDE: box if toolbar else None, entry.DIALOG_LOG: None,
+                                  entry.TOWER_KENNETH_SPEAKER: box if name else None}
+                self.assertEqual(driver._match(TOWER_KENNETH_SCENE), box if name and toolbar else None)
 
     def test_route_continues_at_a_later_station_after_a_cutscene(self):
         data = definition(action={"kind": "approach", "key": "a"})
@@ -2287,6 +3661,7 @@ class FieldRouteTest(unittest.TestCase):
         driver._has_focus = Mock(return_value=True)
         driver._phone_reply = Mock(return_value=None)
         driver._click = Mock(return_value=True)
+        driver._story_option_key = Mock(return_value=None)
         bubble = ((1310, 740), (1345, 772))
         driver._match = Mock(side_effect=lambda marker: visible.get(marker.target))
         visible = {entry.Img.MESSAGE: bubble}
@@ -2306,6 +3681,225 @@ class FieldRouteTest(unittest.TestCase):
         clock.return_value += 4
         driver.play_story()
         driver._click.assert_called_once_with(bubble)
+
+    def test_story_reward_blocks_navigation_until_the_same_popup_has_closed(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._has_focus = Mock(return_value=True)
+        driver._approach = Mock(return_value=True)
+        driver._click = Mock(return_value=True)
+        old_box = ((850, 690), (1040, 714))
+        latest_box = ((862, 702), (1061, 727))
+        visible = {entry.FIELD: True, entry.STORY_ITEM_DISMISS: old_box, entry.STORY_ITEM_TITLE: True}
+        driver._match = Mock(side_effect=visible.get)
+        action = Action("approach", "d", primary=True)
+        driver.frame = object(), None, 1
+
+        self.assertFalse(driver.act(action))
+        self.assertFalse(driver.play_story())
+        driver._click.assert_not_called()
+        driver._approach.assert_not_called()
+        driver.frame = object(), None, 1
+        visible[entry.STORY_ITEM_DISMISS] = latest_box
+
+        self.assertTrue(driver.act(action))
+        driver.frame = object(), None, 1
+        self.assertFalse(driver.act(action))
+        driver._click.assert_called_once_with(latest_box)
+        driver._approach.assert_not_called()
+
+        driver.frame = object(), None, 1
+        del visible[entry.STORY_ITEM_DISMISS]
+        self.assertTrue(driver.act(action))
+        driver._approach.assert_called_once_with(action)
+
+    def test_story_reward_requires_a_title_before_clicking_its_close_hint(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._has_focus = Mock(return_value=True)
+        driver._approach = Mock(return_value=True)
+        driver._click = Mock()
+        hint = ((850, 690), (1040, 714))
+        driver._match = Mock(side_effect={entry.FIELD: True, entry.STORY_ITEM_DISMISS: hint}.get)
+        action = Action("approach", "d", primary=True)
+
+        for _ in range(2):
+            driver.frame = object(), None, 1
+            self.assertTrue(driver.act(action))
+        driver._click.assert_not_called()
+
+    def test_playback_progress_is_a_transition_instead_of_a_static_continue_icon(self):
+        entry = load_windows_route_entry(Mock())
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        visible = {entry.HIDE}
+        driver._match = Mock(side_effect=lambda mark: mark in visible)
+
+        self.assertFalse(driver.play_story())
+        visible.add(entry.CONTINUE)
+        self.assertTrue(driver.play_story())
+
+    def test_moving_option_detection_uses_the_latest_box_and_waits_for_menu_to_close(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=10.0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        driver._click = Mock(return_value=True)
+        driver._story_option_key = Mock(return_value=None)
+        first = ((1310, 656), (1345, 690))
+        second = ((1311, 739), (1346, 772))
+        visible = {entry.HIDE: first, entry.OPTIONS[0]: first}
+        driver._match = Mock(side_effect=lambda marker: visible.get(marker))
+
+        driver.play_story()
+        clock.return_value += entry.CHOICE_DELAY / 2
+        visible[entry.OPTIONS[0]] = second
+        driver.play_story()
+        driver._click.assert_not_called()
+        clock.return_value += entry.CHOICE_DELAY / 2 + .01
+        driver.play_story()
+        driver._click.assert_called_once_with(second)
+
+        visible.pop(entry.OPTIONS[0])
+        driver.play_story()
+        visible[entry.OPTIONS[0]] = first
+        clock.return_value += 1.5
+        driver.play_story()
+        clock.return_value += 1.5
+        driver.play_story()
+        driver._click.assert_called_once()
+
+        visible.pop(entry.OPTIONS[0])
+        driver.play_story()
+        driver.play_story()
+        visible[entry.OPTIONS[0]] = first
+        driver.play_story()
+        clock.return_value += entry.CHOICE_DELAY + .01
+        driver.play_story()
+        self.assertEqual(driver._click.call_args_list, [call(second), call(first)])
+
+    def test_story_number_keys_follow_visible_rows_even_when_icon_matches_are_unordered(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver._crop = Mock(side_effect=lambda _: nullcontext())
+        rows = [((1310, y), (1338, y + 29)) for y in (520, 595, 670, 745)]
+        icons = {entry.Img.SELECT: [rows[3], rows[1]], entry.Img.MESSAGE: [rows[0], rows[1]],
+                 entry.Img.EXIT: [rows[2]]}
+        entry.auto.find_element.side_effect = lambda target, *_a, **_kw: icons[target]
+
+        self.assertEqual([driver._story_option_key(row) for row in rows], ["1", "2", "3", "4"])
+        self.assertIsNone(driver._story_option_key(((1310, 557), (1338, 586))))
+
+    def test_story_option_waits_for_a_number_key_receipt_before_using_the_latest_box(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=10.0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        driver._story_option_key = Mock(return_value="2")
+        driver._click = Mock(return_value=True)
+        first = ((1310, 735), (1345, 770))
+        latest = ((1312, 737), (1347, 772))
+        visible = {entry.HIDE: first, entry.OPTIONS[0]: first}
+        driver._match = Mock(side_effect=visible.get)
+
+        driver.play_story()
+        clock.return_value += entry.CHOICE_DELAY + .01
+        driver.play_story()
+        entry.auto.press_key.assert_called_once_with("2", .12)
+        driver._click.assert_not_called()
+        clock.return_value += entry.STORY_KEY_RECEIPT_DELAY - .1
+        visible[entry.OPTIONS[0]] = latest
+        driver.play_story()
+        driver._click.assert_not_called()
+        clock.return_value += .2
+        driver.play_story()
+        driver._click.assert_called_once_with(latest)
+        driver.play_story()
+        entry.auto.press_key.assert_called_once()
+        driver._click.assert_called_once()
+
+    def test_story_does_not_click_after_a_number_key_dismisses_the_menu(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=10.0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        driver._story_option_key = Mock(return_value="1")
+        driver._click = Mock(return_value=True)
+        box = ((1310, 735), (1345, 770))
+        visible = {entry.HIDE: box, entry.OPTIONS[0]: box}
+        driver._match = Mock(side_effect=visible.get)
+        driver.play_story()
+        clock.return_value += entry.CHOICE_DELAY + .01
+        driver.play_story()
+        del visible[entry.OPTIONS[0]]
+        clock.return_value += entry.STORY_KEY_RECEIPT_DELAY + .1
+
+        self.assertTrue(driver.play_story())
+        entry.auto.press_key.assert_called_once_with("1", .12)
+        driver._click.assert_not_called()
+
+    def test_story_uses_space_once_per_confirmed_arrow_when_autoplay_stays_off(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=10.0)
+        entry.time = SimpleNamespace(monotonic=clock)
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        driver._click = Mock(return_value=True)
+        visible = {entry.HIDE, entry.CONTINUE}
+        driver._match = Mock(side_effect=visible.__contains__)
+
+        driver.play_story()
+        clock.return_value += 3
+        driver.play_story()
+        entry.auto.press_key.assert_not_called()
+        entry.dialogue_buttons.return_value = (True, False)
+        driver.movie_acted.add("play")
+        driver.play_story()
+        clock.return_value += entry.CHOICE_DELAY + .01
+        driver.play_story()
+        entry.auto.press_key.assert_called_once_with("space", .12)
+        visible.remove(entry.CONTINUE)
+        driver.play_story()
+        visible.add(entry.CONTINUE)
+        driver.play_story()
+        clock.return_value += 4
+        driver.play_story()
+        entry.auto.press_key.assert_called_once()
+        driver._click.assert_not_called()
+
+    def test_playback_progress_requires_the_continue_icon_to_disappear_before_rearming(self):
+        entry = load_windows_route_entry(Mock())
+        entry.dialogue_buttons = Mock(return_value=(False, False))
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        visible = {entry.HIDE, entry.CONTINUE}
+        driver._match = Mock(side_effect=lambda mark: mark in visible)
+
+        self.assertFalse(driver.play_story())
+        visible.remove(entry.CONTINUE)
+        self.assertFalse(driver.play_story())
+        visible.add(entry.CONTINUE)
+        self.assertTrue(driver.play_story())
 
     def test_phone_reply_shape_rejects_empty_and_flat_panels(self):
         entry = load_windows_route_entry(Mock())
@@ -2351,6 +3945,131 @@ class FieldRouteTest(unittest.TestCase):
         driver.play_story()
         self.assertEqual(driver._click.call_count, 2)
 
+    def test_courtyard_phone_requires_sender_message_and_reply_row_on_the_same_frame(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), None, None)
+        row = ((1146, 694), (1756, 745))
+        entry.phone_reply_row = Mock(return_value=True)
+        driver._read_phone_reply = Mock(return_value=("没错。", row))
+        evidence = {entry.COURTYARD_PHONE_HEADER, entry.COURTYARD_PHONE_MESSAGE}
+        match = driver._match
+
+        def match_scene_or_text(mark):
+            if mark == COURTYARD_PHONE_SCENE:
+                return match(mark)
+            return row if mark in evidence else None
+
+        driver._match = Mock(side_effect=match_scene_or_text)
+        self.assertEqual(driver._phone_reply(), ("没错。", row))
+        driver._read_phone_reply.assert_called_once_with(entry.Crop.PHONE_MSG)
+        for missing in (entry.COURTYARD_PHONE_HEADER, entry.COURTYARD_PHONE_MESSAGE, None):
+            with self.subTest(missing=missing):
+                driver.matches.clear()
+                evidence = {entry.COURTYARD_PHONE_HEADER, entry.COURTYARD_PHONE_MESSAGE} - {missing}
+                entry.phone_reply_row.return_value = missing is not None
+                driver._read_phone_reply.reset_mock()
+                self.assertIsNone(driver._phone_reply())
+                driver._read_phone_reply.assert_not_called()
+
+    def test_train_chat_falls_back_to_a_readable_second_reply(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), None, None)
+        row = ((1146, 759), (1756, 810))
+        evidence = {entry.PHONE_THREAD, entry.TRAIN_RETURN_MESSAGE}
+        match = driver._match
+
+        def match_scene_or_text(mark):
+            if mark in (COURTYARD_PHONE_SCENE, TRAIN_RETURN_PHONE_SCENE):
+                return match(mark)
+            return row if mark in evidence else None
+
+        entry.phone_reply_row = Mock(side_effect=lambda image, crop: crop in entry.PHONE_REPLY_ROWS)
+        driver._match = Mock(side_effect=match_scene_or_text)
+        driver._read_phone_reply = Mock(side_effect=lambda crop: ("我好想你们！", row)
+                                       if crop == entry.PHONE_REPLY_ROWS[1] else None)
+
+        self.assertTrue(driver._match(TRAIN_RETURN_PHONE_SCENE))
+        self.assertEqual(driver._phone_reply(), ("我好想你们！", row))
+        self.assertEqual(driver._read_phone_reply.call_args_list, [call(crop) for crop in entry.PHONE_REPLY_ROWS])
+
+        evidence.remove(entry.TRAIN_RETURN_MESSAGE)
+        driver.matches.clear()
+        self.assertIsNone(driver._match(TRAIN_RETURN_PHONE_SCENE))
+
+    def test_silver_wolf_chat_requires_its_message_title_and_reply_row(self):
+        entry = load_windows_route_entry(Mock())
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (object(), None, None)
+        row = ((1146, 694), (1756, 745))
+        evidence = {entry.SILVER_WOLF_PHONE_HEADER, entry.SILVER_WOLF_PHONE_MESSAGE}
+        match = driver._match
+
+        def match_scene_or_text(mark):
+            if mark == SILVER_WOLF_PHONE_SCENE:
+                return match(mark)
+            return row if mark in evidence else None
+
+        entry.phone_reply_row = Mock(return_value=True)
+        driver._match = Mock(side_effect=match_scene_or_text)
+        driver._read_phone_reply = Mock(return_value=("生分了！", row))
+        self.assertEqual(driver._match(SILVER_WOLF_PHONE_SCENE), row)
+        self.assertEqual(driver._phone_reply(), ("生分了！", row))
+        for missing in (entry.SILVER_WOLF_PHONE_HEADER, entry.SILVER_WOLF_PHONE_MESSAGE, None):
+            with self.subTest(missing=missing):
+                driver.matches.clear()
+                driver.movie_phone_header = None
+                entry.phone_reply_row.return_value = missing is not None
+                evidence = {entry.SILVER_WOLF_PHONE_HEADER, entry.SILVER_WOLF_PHONE_MESSAGE} - {missing}
+                self.assertIsNone(driver._match(SILVER_WOLF_PHONE_SCENE))
+                self.assertIsNone(driver._phone_reply())
+
+        entry.phone_reply_row.return_value = True
+        evidence = {entry.SILVER_WOLF_PHONE_HEADER, entry.SILVER_WOLF_PHONE_MESSAGE}
+        driver.matches.clear()
+        self.assertIsNotNone(driver._phone_reply())
+        driver.matches.clear()
+        evidence.remove(entry.SILVER_WOLF_PHONE_MESSAGE)
+        driver._read_phone_reply.return_value = ("走一步看一步吧", row)
+        self.assertEqual(driver._phone_reply(), ("走一步看一步吧", row))
+        driver.matches.clear()
+        evidence.clear()
+        self.assertIsNone(driver._phone_reply())
+
+    def test_consecutive_story_messages_each_close_only_once(self):
+        entry = load_windows_route_entry(Mock())
+        clock = Mock(return_value=10.)
+        entry.time = SimpleNamespace(monotonic=clock)
+        driver = entry.WindowsRouteDriver(Mock())
+        driver.frame = (None, None, None)
+        driver._has_focus = Mock(return_value=True)
+        driver._click = Mock(return_value=True)
+        driver._phone_reply = Mock(return_value=None)
+        close = ((1620, 802), (1740, 840))
+        row = ((1146, 694), (1756, 745))
+        finished = True
+        driver._match = Mock(side_effect=lambda mark: close if finished and mark in (
+            entry.PHONE_CLOSE, entry.PHONE_FINISHED) else None)
+
+        def confirm_and_repeat():
+            self.assertFalse(driver.play_story())
+            clock.return_value += entry.CHOICE_DELAY + .1
+            self.assertTrue(driver.play_story())
+            clock.return_value += .2
+            self.assertFalse(driver.play_story())
+
+        confirm_and_repeat()
+        finished = False
+        driver._phone_reply.return_value = ("生分了！", row)
+        confirm_and_repeat()
+        finished = True
+        driver._phone_reply.return_value = None
+        driver.movie_phone_header = entry.SILVER_WOLF_PHONE_HEADER
+        confirm_and_repeat()
+        self.assertIsNone(driver.movie_phone_header)
+        self.assertEqual(driver._click.call_args_list, [call(close), call(row), call(close)])
+
     def test_field_report_scrolls_then_waits_for_the_final_message_before_close(self):
         entry = load_windows_route_entry(Mock())
         clock = Mock(return_value=10.)
@@ -2384,6 +4103,26 @@ class FieldRouteTest(unittest.TestCase):
         driver.play_story()
         driver._click.assert_called_once_with(close)
 
+    def test_route_recovers_the_clipped_right_edge_without_resizing(self):
+        entry = load_windows_route_entry(Mock())
+        controller = Mock()
+        controller.get_window_handle.return_value = 41
+        entry.win32gui = Mock()
+        entry.win32gui.GetWindowRect.return_value = (856, 90, 2792, 1210)
+        entry.win32gui.GetClientRect.return_value = (0, 0, 1920, 1080)
+        entry.win32gui.ClientToScreen.side_effect = [(864, 122), (632, 122), (632, 122)]
+        api = Mock()
+        api.GetMonitorInfo.return_value = {"Monitor": (0, 0, 2560, 1440), "Work": (0, 0, 2560, 1392)}
+        constants = SimpleNamespace(MONITOR_DEFAULTTONEAREST=2, SWP_NOACTIVATE=16, SWP_NOZORDER=4,
+                                    SWP_NOSIZE=1, SWP_ASYNCWINDOWPOS=16384)
+
+        with patch.dict(sys.modules, {"win32api": api, "win32con": constants,
+                                      "pywintypes": SimpleNamespace(error=OSError)}):
+            self.assertTrue(entry._ensure_visible_game_client(controller))
+            self.assertTrue(entry._ensure_visible_game_client(controller))
+
+        entry.win32gui.SetWindowPos.assert_called_once_with(41, 0, 624, 90, 0, 0, 16405)
+
     def test_story_task_entry_uses_active_time_excluding_pauses(self):
         # 舍弃硬件依赖，保留真实暂停控制器的属性接口及任务入口。
         controller = Mock()
@@ -2404,6 +4143,7 @@ class FieldRouteTest(unittest.TestCase):
             route_dir.mkdir()
             (route_dir / "story.json").write_text(json.dumps(definition()), encoding="utf-8")
             entry = load_windows_route_entry(game, directory)
+            entry._ensure_visible_game_client = Mock(return_value=True)
             entry.pause_ctl = pause
             entry.time = SimpleNamespace(monotonic=lambda: 50.0)
             entry.run_route = check_active_clock

@@ -492,10 +492,10 @@ class Automation(metaclass=SingletonMeta):
         self.logger.debug(f"目标文字：{', '.join(targets)} 未找到匹配文字")
         return None, None
 
-    def perform_ocr(self, *, raise_on_error=False):
+    def perform_ocr(self, *, raise_on_error=False, recognition_only=False):
         """刷新 OCR 结果。调用方需要重试时，可以接收识别异常。"""
         try:
-            self.ocr_result = ocr.recognize_multi_lines(np.array(self.screenshot))
+            self.ocr_result = ocr.recognize_multi_lines(np.array(self.screenshot), recognition_only=recognition_only)
             if not self.ocr_result:
                 self.logger.debug(f"未识别出任何文字")
                 self.ocr_result = []
