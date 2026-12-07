@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.m7a.GameClient
+import top.m7a.GameExitDetails
 import top.m7a.Privilege
 import top.m7a.R
 
@@ -122,7 +123,7 @@ class ErrorInfoTest {
             assertEquals(R.string.error_oplus_permission_monitoring_advice, touch.additionalAdvice)
 
             val timeout = checkNotNull(errorInfo("game_start_timeout", brand, manufacturer, privilege = Privilege.SHIZUKU))
-            assertEquals(R.string.error_oplus_permission_monitoring_advice, timeout.additionalAdvice)
+            assertEquals(R.string.error_oplus_game_start_timeout_advice, timeout.additionalAdvice)
 
             val cloudInput = checkNotNull(errorInfo("cloud_app_input_unconfirmed", brand, manufacturer, privilege = Privilege.SHIZUKU))
             assertEquals(R.string.error_oplus_permission_monitoring_advice, cloudInput.additionalAdvice)
@@ -137,12 +138,32 @@ class ErrorInfoTest {
             assertEquals(ErrorFix.DEVELOPER_SETTINGS, inject.fix)
         }
 
-        // Root 模式不给 Oplus 权限监控附加建议。
+        // Root 模式不给 Oplus 权限监控附加建议，但保留画面缩放/游戏助手排查建议。
         val rootTimeout = checkNotNull(errorInfo("game_start_timeout", "OnePlus", "OnePlus", privilege = Privilege.ROOT))
-        assertNull(rootTimeout.additionalAdvice)
+        assertEquals(R.string.error_oplus_display_scale_advice, rootTimeout.additionalAdvice)
         val rootTouch = checkNotNull(errorInfo("touch_unresponsive", "OnePlus", "OnePlus", privilege = Privilege.ROOT))
         assertEquals(ErrorFix.GUIDE, rootTouch.fix)
         assertEquals(R.string.error_touch_unresponsive_brands_advice, rootTouch.additionalAdvice)
+    }
+
+    @Test
+    fun displayScaleAbnormalPointsToDisplaySettingsAndAdaptsByBrand() {
+        assertTrue("display_scale_abnormal" in commonErrors)
+        assertEquals(commonErrors.size, commonErrors.map { checkNotNull(errorInfo(it)).title }.distinct().size)
+
+        val oplus = checkNotNull(errorInfo("display_scale_abnormal", "realme", "realme", privilege = Privilege.SHIZUKU))
+        assertEquals(R.string.error_display_scale_abnormal_title, oplus.title)
+        assertEquals(R.string.error_display_scale_abnormal_advice, oplus.advice)
+        assertEquals(ErrorFix.DISPLAY_SETTINGS, oplus.fix)
+        assertEquals(R.string.error_oplus_display_scale_advice, oplus.additionalAdvice)
+
+        val honor = checkNotNull(errorInfo("display_scale_abnormal", "HONOR", "HONOR"))
+        assertEquals(ErrorFix.DISPLAY_SETTINGS, honor.fix)
+        assertEquals(R.string.error_honor_smart_resolution_advice, honor.additionalAdvice)
+
+        val other = checkNotNull(errorInfo("display_scale_abnormal", "Redmi", "Xiaomi"))
+        assertEquals(ErrorFix.DISPLAY_SETTINGS, other.fix)
+        assertNull(other.additionalAdvice)
     }
 
     @Test
@@ -161,5 +182,66 @@ class ErrorInfoTest {
         val other = checkNotNull(errorInfo("touch_unresponsive", "vivo", "vivo", privilege = Privilege.SHIZUKU))
         assertEquals(ErrorFix.GUIDE, other.fix)
         assertEquals(R.string.error_touch_unresponsive_brands_advice, other.additionalAdvice)
+    }
+
+    @Test
+    fun gameExitedAdaptsGuidanceByDiagnosisAndVivoDevice() {
+        val vivoDefault = checkNotNull(errorInfo("game_exited", "iQOO", "vivo"))
+        assertEquals(R.string.error_game_exited_advice, vivoDefault.advice)
+        assertEquals(R.string.error_vivo_background_power_advice, vivoDefault.additionalAdvice)
+
+        val oomOnVivo = checkNotNull(
+            errorInfo("game_exited", "iQOO", "vivo", gameExitDetails = GameExitDetails(category = "system_kill", reason = 3)),
+        )
+        assertEquals(R.string.error_game_exited_low_memory_advice, oomOnVivo.advice)
+        assertNull(oomOnVivo.additionalAdvice)
+
+        val primaryPull = checkNotNull(
+            errorInfo("game_exited", "vivo", "vivo", gameExitDetails = GameExitDetails(exitContext = "after_move_back", pulledToPrimary = true)),
+        )
+        assertEquals(R.string.error_game_exited_primary_pull_advice, primaryPull.advice)
+        assertNull(primaryPull.additionalAdvice)
+
+        val miuiKill = checkNotNull(
+            errorInfo(
+                "game_exited",
+                "Redmi",
+                "Xiaomi",
+                gameExitDetails = GameExitDetails(category = "system_force_stop", callerHint = "miui_memory_service"),
+            ),
+        )
+        assertEquals(R.string.error_game_exited_system_force_stop_advice, miuiKill.advice)
+        assertNull(miuiKill.additionalAdvice)
+    }
+
+    @Test
+    fun startupRecoveryErrorsExposeClearTitlesAndActions() {
+        val stuck = checkNotNull(errorInfo("game_stuck_off_display"))
+        assertEquals(R.string.error_game_stuck_off_display_title, stuck.title)
+        assertEquals(R.string.error_game_stuck_off_display_advice, stuck.advice)
+        assertEquals(ErrorFix.LOGS, stuck.fix)
+
+        val net = checkNotNull(errorInfo("login_network_error"))
+        assertEquals(R.string.error_login_network_title, net.title)
+        assertEquals(R.string.error_login_network_advice, net.advice)
+        assertEquals(ErrorFix.LOGS, net.fix)
+
+        val clone = checkNotNull(errorInfo("app_clone_picker"))
+        assertEquals(R.string.error_app_clone_picker_title, clone.title)
+        assertEquals(R.string.error_app_clone_picker_advice, clone.advice)
+        assertEquals(ErrorFix.NONE, clone.fix)
+
+        val frozen = checkNotNull(errorInfo("app_background_frozen"))
+        assertEquals(R.string.error_app_background_frozen_title, frozen.title)
+        assertEquals(R.string.error_app_background_frozen_advice, frozen.advice)
+        assertEquals(ErrorFix.APP_SETTINGS, frozen.fix)
+
+        val updating = checkNotNull(errorInfo("game_updating"))
+        assertEquals(R.string.error_game_updating_title, updating.title)
+        assertEquals(R.string.error_game_updating_advice, updating.advice)
+        assertEquals(ErrorFix.NONE, updating.fix)
+
+        val vivoScale = checkNotNull(errorInfo("display_scale_abnormal", "iQOO", "vivo"))
+        assertEquals(R.string.error_vivo_display_scale_advice, vivoScale.additionalAdvice)
     }
 }

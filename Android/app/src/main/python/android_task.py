@@ -115,6 +115,7 @@ class _TaskLog(logging.Handler):
         self.screen = None
         self.screen_time = 0
         self.frames = []
+        self.skipped_sensitive_frames = 0
         self.capture_error_screen = None
         self._capturing_error = False
 
@@ -197,16 +198,16 @@ class _TaskLog(logging.Handler):
 
     def save_frames(self, directory, ocr=None, cloud=False):
         """遮挡 UID 后把出错画面写进 directory，frames.json 记下每张的时间和对应的错误。"""
-        from utils.privacy import mask_touch_frame
+        from utils.privacy import is_sensitive_login_screen, mask_touch_frame
 
         frames, self.frames = self.frames, []
+        self.skipped_sensitive_frames = 0
         if not frames:
             return []
         folder = Path(directory)
-        folder.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.MASK_SECONDS
         index = []
-        for number, (error_time, screen_time, screen, caption, cached) in enumerate(frames, 1):
+        for error_time, screen_time, screen, caption, cached in frames:
             image = screen.convert("RGB")
             lines = None
             if ocr is not None and time.monotonic() < deadline:
@@ -215,14 +216,21 @@ class _TaskLog(logging.Handler):
                 except Exception:
                     # OCR 自己会记下原因；这张只遮固定位置，App 里会提示用户点开检查。
                     lines = None
+            login_caption = any(token in caption for token in ("手动登录", "manual_action_required", "登录或安全验证"))
+            if (lines is not None and is_sensitive_login_screen(lines)) or (lines is None and login_caption):
+                self.skipped_sensitive_frames += 1
+                continue
+            if not index:
+                folder.mkdir(parents=True, exist_ok=True)
             mask_touch_frame(image, lines, cloud)
-            name = f"error-{number}.png"
+            name = f"error-{len(index) + 1}.png"
             partial = folder / f"{name}.part"
             image.save(partial, "PNG")
             os.replace(partial, folder / name)
             index.append({"file": name, "error_time": error_time, "frame_time": screen_time,
                           "message": caption, "ocr": lines is not None, "cached": cached})
-        (folder / "frames.json").write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+        if index:
+            (folder / "frames.json").write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
         return index
 
 
@@ -232,6 +240,44 @@ def _error_caption(message):
     if not lines:
         return ""
     return (lines[-1] if lines[0].startswith("Traceback") else lines[0])[:160]
+
+
+def _extract_game_exit_summary(event):
+    """从看门狗退出或回迁熔断事件提取精简、脱敏的归因摘要，供 App 展示分级排查建议。"""
+    name = event.get("event")
+    summary = {}
+    if name == "move_back_failed" and event.get("final") and event.get("reason") == "game_exited_after_move_back":
+        summary["exit_context"] = "after_move_back"
+        if event.get("pulled_to_primary") is True:
+            summary["pulled_to_primary"] = True
+        return summary
+    if name != "game_exited":
+        return None
+    diagnostics = event.get("diagnostics")
+    assessment = diagnostics.get("assessment") if isinstance(diagnostics, dict) else None
+    if isinstance(assessment, dict):
+        for key in ("category", "basis", "caller_hint"):
+            value = assessment.get(key)
+            if isinstance(value, str) and value:
+                summary[key] = value
+        for key in ("reason", "status"):
+            value = assessment.get(key)
+            if type(value) is int:
+                summary[key] = value
+        exit_info = assessment.get("exit_info")
+        if isinstance(exit_info, dict):
+            if "reason" not in summary and type(exit_info.get("reason")) is int:
+                summary["reason"] = exit_info["reason"]
+            if "status" not in summary and type(exit_info.get("status")) is int:
+                summary["status"] = exit_info["status"]
+    observation = event.get("observation")
+    if isinstance(observation, dict):
+        context = observation.get("exit_context")
+        if isinstance(context, str) and context:
+            summary["exit_context"] = context
+        if observation.get("pulled_to_primary_without_sdk") is True:
+            summary["pulled_to_primary"] = True
+    return summary or None
 
 
 def _remember_screens(handler, controller):
@@ -270,6 +316,8 @@ def _save_error_frames(handler, directory, ocr, cloud, log):
             log.info(f"其中 {unchecked} 张没能用文字识别复查，只遮了固定位置，发出去之前请点开看一眼")
     elif handler.last_error and handler.screen is None:
         log.warning("本轮未取得可用的整屏游戏画面，无法保存出错截图")
+    if getattr(handler, "skipped_sensitive_frames", 0):
+        log.info(f"为保护账号隐私，已跳过保存 {handler.skipped_sensitive_frames} 张登录或验证页面截图")
 
 
 def _report_device_disconnect(bridge, error):
@@ -330,6 +378,12 @@ class _AppSession:
             # 启动期连续点按标题无响应，提示文字已由任务日志记录，这里只通知 App 提前展示排查提示。
             self.bridge.startupInputUnresponsive()
             return
+        if name == "startup_display_degraded":
+            # 启动期检测到标题文字可见但画面存在缩放或模糊，提示文字已由任务日志记录，这里通知 App 提前展示排查提示。
+            details = event.get("details")
+            payload = json.dumps(details, ensure_ascii=False) if isinstance(details, dict) and details else None
+            self.bridge.startupDisplayDegraded(payload)
+            return
         if name in {"game_exited", "recovery_failed"} or (name == "move_back_failed" and event.get("final")):
             level = "ERROR"
         elif name in {"watchdog_error", "manual_action_required", "move_back_failed",
@@ -351,6 +405,11 @@ class _AppSession:
             for section, evidence in diagnostics.items():
                 self.bridge.log(int(time.time() * 1000), "DEBUG", "DEVICE",
                                 f"游戏退出诊断 {section}：{evidence}", False)
+        exit_summary = _extract_game_exit_summary(event)
+        if exit_summary:
+            notify_exit = getattr(self.bridge, "gameExitDetails", None)
+            if callable(notify_exit):
+                notify_exit(json.dumps(exit_summary, ensure_ascii=False))
         if name == "watchdog_started":
             display = (event.get("task") or {}).get("display_id")
         elif name == "task_display_changed":
@@ -438,7 +497,7 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
         load_language(language)
 
         from module.game import get_game_controller
-        from module.game.adb_ready import wait_for_game
+        from module.game.adb_ready import ProcessFreezeTracker, wait_for_game
         from module.game.adb_transport import (
             AdbDevice, AdbEnvironment, AdbError, ServiceClient, check_service_hello, get_adb_game_client)
         from module.ocr import ocr
@@ -498,10 +557,26 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                 raise
             log.warning(f"未能设置游戏静音：{error}")
         started = time.monotonic()
-        startup_deadline = started + min(cfg.start_game_timeout * 60, 600)
-        controller.start_game_process(recover_startup=True)
-        wait_for_game(controller, startup_deadline - time.monotonic(), recover_without_frame=controller.recover_game_start)
-        controller.finish_game_startup()
+        startup_budget = min(cfg.start_game_timeout * 60, 600)
+        startup_deadline = started + startup_budget
+        freeze_tracker = ProcessFreezeTracker(
+            stage="launch",
+            was_in_background=lambda: bridge.wasInBackgroundRecently(),
+        )
+        freeze_tracker.start()
+        try:
+            controller.start_game_process(recover_startup=True)
+            freeze_tracker.set_stage("wait_for_game")
+            wait_for_game(
+                controller,
+                startup_deadline - time.monotonic(),
+                recover_without_frame=controller.recover_game_start,
+                freeze_tracker=freeze_tracker,
+                total_budget=startup_budget,
+            )
+            controller.finish_game_startup()
+        finally:
+            freeze_tracker.stop()
         if bridge.isCancelled():
             raise RunStopRequested()
         elapsed = time.monotonic() - started
@@ -582,7 +657,9 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                 log.debug(f"息屏中止时设备电源快照：{power_status.get('power')}")
             except Exception as status_error:
                 log.debug(f"息屏中止时读取设备电源快照失败：{status_error}")
-        if (getattr(error, "code", None) in {"frame_timeout", "virtual_display_black"}
+        if (getattr(error, "code", None) in {
+                "frame_timeout", "virtual_display_black", "game_start_timeout",
+                "display_scale_abnormal", "game_stuck_off_display"}
                 and controller is not None and session is not None and not session.client.closed
                 and not bridge.isCancelled()):
             collector = getattr(controller, "log_frame_timeout_evidence", None)
@@ -593,7 +670,7 @@ def run(workdir, token, sdk, version, model, is_emulator, task, settings, panel_
                     log.info("任务已停止")
                     return "stopped"
                 except Exception as evidence_error:
-                    log.debug(f"停帧中止时补采系统诊断失败：{evidence_error}")
+                    log.debug(f"启动或停帧中止时补采系统诊断失败：{evidence_error}")
         try:
             if getattr(error, "code", None) == "disconnected":
                 if session is not None:

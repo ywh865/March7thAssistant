@@ -327,3 +327,452 @@ def test_title_disappearing_during_loading_resets_unresponsive_tap_counter(start
     assert (ready[0] if isinstance(ready, tuple) else ready) == "main"
     assert warnings == []
     assert taps == 4
+
+
+def test_degraded_title_rendering_warns_with_clues_and_fails_fast(startup_game, monkeypatch):
+    import module.ocr
+    game = startup_game(state="stream", cloud_client=False)
+    warnings = []
+    evidences = []
+
+    # 模拟系统降分辨率并拉糊后的标题画面（1:1 模板得分低于 0.90，但局部 OCR 仍可读出「点击进入」）。
+    raw_tpl = cv2.imread(str(ROOT / "assets/touch_720/images/screen/click_enter.png"))
+    scaled = cv2.resize(raw_tpl, (94, 28), interpolation=cv2.INTER_AREA)
+    degraded = cv2.GaussianBlur(scaled, (5, 5), 1.4)
+    degraded_pil = Image.fromarray(degraded[:, :, ::-1])
+
+    def capture_degraded(**_kwargs):
+        game.samples += 1
+        game.now += 0.05
+        image = Image.new("RGB", (1280, 720), (40, 48, 64))
+        image.paste(degraded_pil, (593, 651))
+        return image, (0, 0, 1280, 720), 1
+
+    game.controller.capture_frame = capture_degraded
+    game.controller.report_startup_display_degraded = lambda details: warnings.append(details)
+
+    def collect_evidence(deadline):
+        evidences.append(deadline)
+        return {
+            "game_buffers": ["960x540"],
+            "game_mode": {"downscale_factor": 0.75},
+            "display_settings": {"low_power": "1", "coloros_eyeprotect": "1"},
+        }
+
+    game.controller.log_startup_evidence = collect_evidence
+    monkeypatch.setattr(
+        module.ocr.ocr,
+        "recognize_multi_lines",
+        lambda _img: [([(8, 6), (88, 6), (88, 24), (8, 24)], ("点击进入", 0.95))],
+    )
+    game.on_wait = lambda: setattr(game, "now", game.now + 5.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 600)
+
+    assert failed.value.code == "display_scale_abnormal"
+    assert game.inputs == []
+    assert len(warnings) == 1
+    assert len(evidences) == 1
+    details = warnings[0]
+    assert details["template"] == "click_enter"
+    assert details["score"] < 0.90
+    assert details["buffer_size"] == "960x540"
+    assert details["downscale_factor"] == 0.75
+    assert details["power_save_mode"] is True
+    assert details["eye_protect"] is True
+    # 提前在约 45～60 秒失败，而非干等 600 秒。
+    assert game.now - 100.0 < 90.0
+
+
+def test_short_timeout_on_degraded_title_reports_display_scale_abnormal(startup_game, monkeypatch):
+    import module.ocr
+    game = startup_game(state="stream", cloud_client=False)
+    raw_tpl = cv2.imread(str(ROOT / "assets/touch_720/images/screen/click_enter.png"))
+    degraded_pil = Image.fromarray(cv2.GaussianBlur(cv2.resize(raw_tpl, (94, 28)), (5, 5), 1.4)[:, :, ::-1])
+
+    def capture_degraded(**_kwargs):
+        game.samples += 1
+        game.now += 0.05
+        image = Image.new("RGB", (1280, 720), (40, 48, 64))
+        image.paste(degraded_pil, (593, 651))
+        return image, (0, 0, 1280, 720), 1
+
+    game.controller.capture_frame = capture_degraded
+    monkeypatch.setattr(
+        module.ocr.ocr,
+        "recognize_multi_lines",
+        lambda _img: [([(8, 6), (88, 6), (88, 24), (8, 24)], ("点击进入", 0.92))],
+    )
+    game.on_wait = lambda: setattr(game, "now", game.now + 5.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 25)
+
+    assert failed.value.code == "display_scale_abnormal"
+    assert game.inputs == []
+
+
+def test_transient_degraded_title_resets_when_main_arrives(startup_game, monkeypatch):
+    import module.ocr
+    game = startup_game(state="stream", cloud_client=False)
+    warnings = []
+    raw_tpl = cv2.imread(str(ROOT / "assets/touch_720/images/screen/click_enter.png"))
+    degraded_pil = Image.fromarray(cv2.GaussianBlur(cv2.resize(raw_tpl, (94, 28)), (5, 5), 1.4)[:, :, ::-1])
+    original_capture = game.controller.capture_frame
+    probes = 0
+
+    def capture_flaky(**kwargs):
+        nonlocal probes
+        probes += 1
+        if probes <= 2:
+            game.samples += 1
+            game.now += 0.05
+            image = Image.new("RGB", (1280, 720), (40, 48, 64))
+            image.paste(degraded_pil, (593, 651))
+            return image, (0, 0, 1280, 720), 1
+        game.state = "main"
+        return original_capture(**kwargs)
+
+    game.controller.capture_frame = capture_flaky
+    game.controller.report_startup_display_degraded = lambda details: warnings.append(details)
+    monkeypatch.setattr(
+        module.ocr.ocr,
+        "recognize_multi_lines",
+        lambda _img: [([(8, 6), (88, 6), (88, 24), (8, 24)], ("点击进入", 0.90))],
+    )
+    game.on_wait = lambda: setattr(game, "now", game.now + 5.0)
+
+    ready = game.startup.wait_for_game(game.controller, 60)
+    assert (ready[0] if isinstance(ready, tuple) else ready) == "main"
+    assert warnings == []
+
+
+def test_extract_display_clues_ignores_normal_or_missing_values():
+    from module.game.adb_ready import _extract_display_clues
+
+    assert _extract_display_clues(None) == {}
+    assert _extract_display_clues({
+        "game_buffers": ["1280x720"],
+        "game_mode": {"downscale_factor": 1.0},
+        "display_settings": {"low_power": "0", "coloros_eyeprotect": "0"},
+    }) == {}
+    assert _extract_display_clues({
+        "game_buffers": ["896x504", "1280x720"],
+        "game_mode": {"downscale_factor": 0.7},
+        "display_settings": {"oplus_power_save": "1", "low_resolution_switch": "1", "oplus_eyeprotect": "1"},
+    }) == {
+        "buffer_size": "896x504",
+        "downscale_factor": 0.7,
+        "power_save_mode": True,
+        "eye_protect": True,
+        "low_resolution_switch": True,
+    }
+
+
+def _textured_frame():
+    """生成带低对比纹理的 1280x720 画面，使局部方差通过门禁但不命中任何游戏模板。"""
+    import numpy as np
+
+    arr = np.zeros((720, 1280, 3), dtype=np.uint8)
+    arr[::2, :, :] = 70
+    arr[1::2, :, :] = 140
+    return Image.fromarray(arr)
+
+
+def test_login_network_prompt_confirms_and_continues_to_main(startup_game, monkeypatch):
+    import module.ocr
+
+    game = startup_game(state="network_error", cloud_client=False)
+    textured = _textured_frame()
+    original_capture = game.controller.capture_frame
+    original_tap = game.controller.get_input_handler().mouse_click
+
+    def capture_prompt(**kwargs):
+        if game.state == "network_error":
+            game.samples += 1
+            game.now += 0.05
+            return textured, (0, 0, 1280, 720), 1
+        return original_capture(**kwargs)
+
+    def tap_prompt(x, y):
+        if game.state == "network_error":
+            assert 600 <= x <= 680 and 450 <= y <= 500
+            game.inputs.append(("network_error", (x, y)))
+            game.state = "title"
+            return True
+        return original_tap(x, y)
+
+    game.controller.capture_frame = capture_prompt
+    game.controller.get_input_handler = lambda: SimpleNamespace(mouse_click=tap_prompt)
+    # 相对 _LOGIN_PROMPT_CROP=(200, 180, 1080, 560) 的 OCR 框，映射到全图约 (640, 470)。
+    prompt_lines = [
+        ([(400, 60), (480, 60), (480, 95), (400, 95)], ("提示", 0.99)),
+        ([(120, 140), (760, 140), (760, 175), (120, 175)], ("登录异常：请检查网络状态，关闭网络代理，在良好网络下重新连接。", 0.98)),
+        ([(340, 185), (540, 185), (540, 215), (340, 215)], ("错误代码：1001_3", 0.99)),
+        ([(410, 275), (470, 275), (470, 305), (410, 305)], ("确认", 0.99)),
+    ]
+    monkeypatch.setattr(
+        module.ocr.ocr,
+        "recognize_multi_lines",
+        lambda _img: prompt_lines if game.state == "network_error" else [],
+    )
+    game.on_wait = lambda: setattr(game, "now", game.now + 2.0)
+
+    ready = game.startup.wait_for_game(game.controller, 60)
+
+    assert (ready[0] if isinstance(ready, tuple) else ready) == "main"
+    assert [page for page, _ in game.inputs] == ["network_error", "title"]
+
+
+def test_persistent_login_network_prompt_fails_bounded_with_code(startup_game, monkeypatch):
+    import module.ocr
+
+    game = startup_game(state="network_error", cloud_client=False)
+    textured = _textured_frame()
+
+    def capture_prompt(**_kwargs):
+        game.samples += 1
+        game.now += 0.05
+        return textured, (0, 0, 1280, 720), 1
+
+    def tap_noop(x, y):
+        game.inputs.append(("network_error", (x, y)))
+        return True
+
+    game.controller.capture_frame = capture_prompt
+    game.controller.get_input_handler = lambda: SimpleNamespace(mouse_click=tap_noop)
+    prompt_lines = [
+        ([(120, 140), (760, 140), (760, 175), (120, 175)], ("登录异常：请检查网络状态，关闭网络代理，在良好网络下重新连接。", 0.98)),
+        ([(340, 185), (540, 185), (540, 215), (340, 215)], ("错误代码：1001_3", 0.99)),
+        ([(410, 275), (470, 275), (470, 305), (410, 305)], ("确认", 0.99)),
+    ]
+    monkeypatch.setattr(module.ocr.ocr, "recognize_multi_lines", lambda _img: prompt_lines)
+    game.on_wait = lambda: setattr(game, "now", game.now + 4.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 120)
+
+    assert failed.value.code == "login_network_error"
+    assert "1001_3" in str(failed.value)
+    assert len(game.inputs) == 3
+
+
+@pytest.mark.parametrize("bad_lines", [
+    # 双按钮弹窗（含取消）不得误点
+    [
+        ([(120, 140), (760, 140), (760, 175), (120, 175)], ("登录异常：请检查网络状态", 0.98)),
+        ([(260, 275), (320, 275), (320, 305), (260, 305)], ("取消", 0.99)),
+        ([(410, 275), (470, 275), (470, 305), (410, 305)], ("确认", 0.99)),
+    ],
+    # 通用确认弹窗无登录网络异常上下文，不得误点
+    [
+        ([(200, 140), (680, 140), (680, 175), (200, 175)], ("提示：是否开始更新资源包", 0.98)),
+        ([(410, 275), (470, 275), (470, 305), (410, 305)], ("确认", 0.99)),
+    ],
+])
+def test_login_network_prompt_rejects_unrelated_or_two_button_dialogs(monkeypatch, bad_lines):
+    import module.ocr
+    from module.game.adb_ready import _detect_login_network_prompt
+
+    monkeypatch.setattr(module.ocr.ocr, "recognize_multi_lines", lambda _img: bad_lines)
+    assert _detect_login_network_prompt(_textured_frame()) is None
+
+
+def test_app_clone_picker_fails_fast_with_clear_error(startup_game, monkeypatch):
+    import module.ocr
+
+    game = startup_game(state="stream", cloud_client=False)
+    textured = _textured_frame()
+
+    def capture_picker(**_kwargs):
+        game.samples += 1
+        game.now += 0.05
+        return textured, (0, 0, 1280, 720), 1
+
+    game.controller.capture_frame = capture_picker
+    picker_lines = [
+        ([(280, 50), (520, 50), (520, 90), (280, 90)], ("选择要使用的应用", 0.99)),
+        ([(140, 230), (340, 230), (340, 260), (140, 260)], ("崩坏：星穹铁道", 0.99)),
+        ([(460, 230), (680, 230), (680, 260), (460, 260)], ("II·崩坏：星穹铁道", 0.98)),
+    ]
+    monkeypatch.setattr(module.ocr.ocr, "recognize_multi_lines", lambda _img: picker_lines)
+    game.on_wait = lambda: setattr(game, "now", game.now + 9.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 120)
+
+    assert failed.value.code == "app_clone_picker"
+    assert game.inputs == []
+
+
+def test_wait_for_game_skips_pure_black_frames_and_throttles_full_screen_scan(startup_game, monkeypatch):
+    game = startup_game(state="stream", cloud_client=False)
+    black = Image.new("RGB", (1280, 720), (0, 0, 0))
+    textured = _textured_frame()
+    calls = []
+    real_get = game.nav.get_current_screen
+
+    def traced_get(*args, **kwargs):
+        calls.append((kwargs.get("candidate_screens"), kwargs.get("allow_text_fallback")))
+        return real_get(*args, **kwargs)
+
+    monkeypatch.setattr(game.nav, "get_current_screen", traced_get)
+    frames_seen = 0
+
+    def capture_sequence(**_kwargs):
+        nonlocal frames_seen
+        frames_seen += 1
+        game.samples += 1
+        game.now += 0.05
+        # 前 3 帧纯黑（应完全跳过界面扫描），后续 5 帧非黑未知画面（每帧仅扫 main，4s 才全量扫 1 次）。
+        image = black if frames_seen <= 3 else textured
+        return image, (0, 0, 1280, 720), 1
+
+    game.controller.capture_frame = capture_sequence
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 3.0)
+
+    assert failed.value.code == "game_start_timeout"
+    full_scans = [c for c in calls if c[0] is None]
+    fast_scans = [c for c in calls if c[0] == ("main",)]
+    assert frames_seen > 5
+    # 3 帧黑屏不触发任何扫描；约 2 秒内只触发 1 次全量扫描，其余均为轻量 main 探测。
+    assert len(fast_scans) == frames_seen - 3
+    assert len(full_scans) == 1
+
+
+def test_post_freeze_rescue_succeeds_immediately_when_game_already_ready(startup_game):
+    from module.game.adb_ready import ProcessFreezeTracker
+
+    game = startup_game(state="main", cloud_client=False)
+    tracker = ProcessFreezeTracker(stage="launch")
+    # 复现 0J7R-V4M1 / 5BA1-KCK2：launch 期间应用在后台冻结 718 秒，进入 wait_for_game 时预算已为负。
+    tracker.record_gap(718.0, in_background=True)
+
+    ready = game.startup.wait_for_game(
+        game.controller,
+        -118.0,
+        freeze_tracker=tracker,
+        total_budget=600.0,
+    )
+
+    assert ready == "main"
+    assert game.samples == 1
+
+
+def test_post_freeze_grants_single_bounded_grace_window_and_enters_game(startup_game):
+    from module.game.adb_ready import ProcessFreezeTracker
+
+    game = startup_game(state="title", cloud_client=False)
+    tracker = ProcessFreezeTracker(stage="launch")
+    tracker.record_gap(650.0, in_background=True)
+
+    ready = game.startup.wait_for_game(
+        game.controller,
+        -50.0,
+        freeze_tracker=tracker,
+        total_budget=600.0,
+    )
+
+    assert ready == "main"
+    assert [page for page, _ in game.inputs] == ["title"]
+
+
+def test_persistent_background_freeze_fails_bounded_with_app_background_frozen(startup_game):
+    from module.game.adb_ready import ProcessFreezeTracker
+
+    game = startup_game(state="stream", cloud_client=False)
+    tracker = ProcessFreezeTracker(stage="launch")
+    tracker.record_gap(680.0, in_background=True)
+    game.on_wait = lambda: setattr(game, "now", game.now + 10.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(
+            game.controller,
+            -80.0,
+            freeze_tracker=tracker,
+            total_budget=600.0,
+        )
+
+    assert failed.value.code == "app_background_frozen"
+    # 仅给 1 次有界 90s 解冻恢复窗口，绝不循环续命。
+    assert 85.0 <= game.now - 100.0 <= 110.0
+
+
+def test_freeze_tracker_poll_now_detects_wall_and_mono_jump_without_double_count():
+    from module.game.adb_ready import ProcessFreezeTracker
+
+    clocks = {"mono": 100.0, "wall": 1000.0}
+    bg = {"value": True}
+    tracker = ProcessFreezeTracker(
+        stage="launch",
+        was_in_background=lambda: bg["value"],
+        mono_clock=lambda: clocks["mono"],
+        wall_clock=lambda: clocks["wall"],
+    )
+    tracker._last_mono = clocks["mono"]
+    tracker._last_wall = clocks["wall"]
+
+    # 正常 2 秒心跳不计冻结。
+    clocks["mono"] += 2.0
+    clocks["wall"] += 2.0
+    assert tracker.poll_now() is False
+    assert tracker.freeze_count == 0
+
+    # CPU 休眠导致 wall 时钟跳变 400 秒（即使 mono 未动）也会被识别。
+    clocks["wall"] += 400.0
+    assert tracker.poll_now() is True
+    assert tracker.freeze_count == 1
+    assert tracker.total_freeze_seconds == pytest.approx(400.0)
+    assert tracker.is_severe_background_freeze(600.0) is True
+
+    # 紧接着再次 poll_now 不会重复计数。
+    assert tracker.poll_now() is False
+    assert tracker.freeze_count == 1
+
+
+def test_resource_download_prevents_false_display_scale_and_reports_game_updating(startup_game, monkeypatch):
+    import module.ocr
+
+    game = startup_game(state="stream", cloud_client=False)
+    textured = _textured_frame()
+
+    def capture_updating(**_kwargs):
+        game.samples += 1
+        game.now += 0.05
+        return textured, (0, 0, 1280, 720), 1
+
+    game.controller.capture_frame = capture_updating
+    dl_lines = [
+        ([(30, 20), (800, 20), (800, 50), (30, 50)], ("Downloading resources. Background downloading is supported.", 0.98)),
+        ([(880, 30), (960, 30), (960, 55), (880, 55)], ("79.9%", 0.99)),
+    ]
+    monkeypatch.setattr(module.ocr.ocr, "recognize_multi_lines", lambda _img: dl_lines)
+    game.on_wait = lambda: setattr(game, "now", game.now + 6.0)
+
+    with pytest.raises(AdbError) as failed:
+        game.startup.wait_for_game(game.controller, 60)
+
+    assert failed.value.code == "game_updating"
+    assert game.inputs == []
+
+
+def test_extract_display_clues_reads_vendor_keys_and_small_window_bounds():
+    from module.game.adb_ready import _extract_display_clues
+
+    clues = _extract_display_clues({
+        "small_window_bounds": "800x450",
+        "display_settings": {
+            "vivo_eyeprotect": "1",
+            "vivo_power_save": "2",
+            "honor_rog_feature": "1",
+        },
+    })
+    assert clues == {
+        "power_save_mode": True,
+        "eye_protect": True,
+        "low_resolution_switch": True,
+        "small_window_bounds": "800x450",
+    }

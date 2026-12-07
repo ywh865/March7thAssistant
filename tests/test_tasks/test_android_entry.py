@@ -210,6 +210,20 @@ def test_cloud_progress_goes_to_the_app_without_a_watchdog_log(entry):
     assert bridge.calls == [("cloudState", "queue", "预计等待时间，10～20分钟")]
 
 
+def test_startup_display_degraded_event_forwards_compact_json_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "startup_display_degraded",
+        "details": {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"},
+    })
+
+    assert len(bridge.calls) == 1
+    assert bridge.calls[0][0] == "startupDisplayDegraded"
+    assert json.loads(bridge.calls[0][1]) == {"template": "click_enter", "score": 0.676, "buffer_size": "960x540"}
+
+
 def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error_event(entry):
     bridge = Bridge()
     session = entry._AppSession(Mock(closed=False), bridge)
@@ -226,6 +240,52 @@ def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error
     assert any("native crash detail" in line for line in diagnostics)
     assert any("process_checks" in line and "not found" in line for line in diagnostics)
     assert ("gameEvent", "game_exited", -1) in bridge.calls
+    exit_details = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert exit_details == [{"category": "crash"}]
+
+
+def test_game_exit_and_move_back_breaker_forward_structured_summary_to_app(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({
+        "event": "game_exited",
+        "pid": 14131,
+        "observation": {"exit_context": "pulled_to_primary_display", "pulled_to_primary_without_sdk": True},
+        "diagnostics": {
+            "status": "ok",
+            "assessment": {
+                "category": "system_force_stop",
+                "basis": "near_last_seen_exit_record",
+                "reason": 10,
+                "status": 0,
+                "caller_hint": "vivo_abe",
+            },
+        },
+    })
+    session.record_event({
+        "event": "move_back_failed",
+        "reason": "game_exited_after_move_back",
+        "final": True,
+        "pulled_to_primary": True,
+    })
+
+    summaries = [json.loads(call[1]) for call in bridge.calls if call[0] == "gameExitDetails"]
+    assert summaries == [
+        {
+            "category": "system_force_stop",
+            "basis": "near_last_seen_exit_record",
+            "caller_hint": "vivo_abe",
+            "reason": 10,
+            "status": 0,
+            "exit_context": "pulled_to_primary_display",
+            "pulled_to_primary": True,
+        },
+        {
+            "exit_context": "after_move_back",
+            "pulled_to_primary": True,
+        },
+    ]
 
 
 def record(level, message, **extra):
@@ -2132,6 +2192,40 @@ def test_runtime_frame_timeout_collects_evidence_once_on_exit(entry, device, mon
         call[:2] == ("log", "DEBUG") and "process_state" in call[2] and "do_freezer_trap" in call[2]
         for call in bridge.calls
     )
+
+
+def test_privacy_scrubs_email_and_skips_saving_sensitive_login_frames(entry, tmp_path):
+    from utils.privacy import is_sensitive_login_screen, scrub_text
+
+    assert scrub_text("account user.name@example.com phone 13800138000 UID:100937547") == (
+        "account ***@*** phone *********** UID:***"
+    )
+    login_lines = [
+        [[[300, 200], [600, 200], [600, 240], [300, 240]], ("账号密码登录", 0.99)],
+        [[[300, 260], [600, 260], [600, 290], [300, 290]], ("请输入短信验证码", 0.98)],
+    ]
+    assert is_sensitive_login_screen(login_lines) is True
+    assert is_sensitive_login_screen([[[[10, 10], [80, 10], [80, 30], [10, 30]], ("自动登录中", 0.99)]]) is False
+
+    handler = entry._TaskLog(Bridge())
+    handler.remember_screen(full_screen("white"))
+    handler.emit(record(logging.ERROR, "检测到游戏弹出登录或安全验证页面，需要手动处理"))
+    ocr = Mock()
+    ocr.recognize_multi_lines.return_value = login_lines
+
+    saved = handler.save_frames(tmp_path / "sensitive", ocr)
+    assert saved == []
+    assert handler.skipped_sensitive_frames == 1
+    assert not (tmp_path / "sensitive").exists()
+
+    # OCR 不可用但错误信息明确指向手动登录时同样 fail-closed 跳过落盘。
+    handler2 = entry._TaskLog(Bridge())
+    handler2.remember_screen(full_screen("white"))
+    handler2.emit(record(logging.ERROR, "游戏需要手动登录，请在设备上完成后重试"))
+    saved2 = handler2.save_frames(tmp_path / "fail_closed", ocr=None)
+    assert saved2 == []
+    assert handler2.skipped_sensitive_frames == 1
+    assert not (tmp_path / "fail_closed").exists()
 
 
 

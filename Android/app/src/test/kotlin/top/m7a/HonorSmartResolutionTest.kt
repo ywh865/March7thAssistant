@@ -93,6 +93,11 @@ class HonorSmartResolutionTest {
             "game_exited",
             "disconnected",
             "template_missing",
+            "game_stuck_off_display",
+            "login_network_error",
+            "app_clone_picker",
+            "app_background_frozen",
+            "game_updating",
         )
         for (code in skipCodes) {
             assertFalse(

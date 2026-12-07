@@ -1,5 +1,6 @@
 package top.m7a
 
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -65,10 +66,18 @@ data class TaskState(
     val waitingForGameSince: Long? = null,
     /** 启动阶段连续多次点按标题界面仍无响应，供首页提前显示排查提示。 */
     val startupInputUnresponsive: Boolean = false,
+    /** 启动阶段检测到标题文字可见但 1:1 模板持续失配（画面缩放或模糊），供首页提前提醒。 */
+    val startupDisplayDegraded: Boolean = false,
     /** 仅荣耀设备未确认关闭「智能分辨率」且本轮触发异常时为真，界面据此弹出强确认提示。 */
     val honorSmartResolutionPrompt: Boolean = false,
     /** 仅 OPPO / 一加 / 真我设备 Shizuku 模式未确认开启「禁止权限监控」且本轮触发异常时为真。 */
     val oplusPermissionMonitoringPrompt: Boolean = false,
+    /** 检测到画面缩放/模糊导致无法识别标题按钮时为真，界面据此弹出排查指引。 */
+    val displayScalePrompt: Boolean = false,
+    /** 本轮或最近一轮启动画面退化诊断 JSON，用于展示已检出的只读诱因线索与随报告附带。 */
+    val displayScaleDetails: String? = null,
+    /** 本轮或最近一轮游戏退出归因摘要 JSON，用于按真实原因展示分级提示与随报告附带。 */
+    val gameExitDetails: String? = null,
 ) {
     val busy: Boolean
         get() = service == ServiceState.RECOVERING || phase in setOf(
@@ -130,6 +139,7 @@ class TaskController private constructor(private val context: Context) {
     // 可见状态与日志共用锁，任务开始时也读取同一份状态。
     private var appVisible = false
     private var backgroundSince: Long? = null
+    private var lastReturnedForegroundAt: Long? = null
     // 偏好键与早期版本不同名，旧键留在文件里也不会被读到。
     private val stateData = MutableStateFlow(
         TaskState(
@@ -201,6 +211,9 @@ class TaskController private constructor(private val context: Context) {
             if (appVisible == visible) return
             val backgroundMs = if (visible) backgroundSince?.let { (elapsed - it).coerceAtLeast(0) } else null
             appVisible = visible
+            if (visible && backgroundSince != null) {
+                lastReturnedForegroundAt = elapsed
+            }
             backgroundSince = if (visible) null else elapsed
             // 空闲时只更新可见状态，避免把打开历史日志的动作写进上一轮报告。
             if (active?.record == null || !state.value.busy) return
@@ -310,7 +323,9 @@ class TaskController private constructor(private val context: Context) {
             it.copy(
                 phase = TaskPhase.PREPARING, game = GameState.OFF, errorCode = null, summary = null, steps = steps,
                 cloudStage = null, cloudProgress = null, waitingForGameSince = null,
-                startupInputUnresponsive = false, honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
+                startupInputUnresponsive = false, startupDisplayDegraded = false,
+                honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
+                displayScalePrompt = false, displayScaleDetails = null, gameExitDetails = null,
             )
         }
         return try {
@@ -353,6 +368,11 @@ class TaskController private constructor(private val context: Context) {
     private fun oplusPermissionMonitoringConfirmedOrNull(): Boolean? =
         if (isOplusDevice()) prefs.getBoolean(KEY_OPLUS_PERMISSION_MONITORING_CONFIRMED, false) else null
 
+    /** 关闭本次「画面缩放或模糊」排查指引弹窗。 */
+    fun dismissDisplayScalePrompt() {
+        stateData.update { it.copy(displayScalePrompt = false) }
+    }
+
     /** 在 I/O 线程调用，把最近一轮的日志、出错画面和手机信息打成反馈 zip。流由调用者关闭。 */
     internal fun writeFeedback(output: OutputStream, includeFrames: Boolean) {
         val snapshot = state.value
@@ -360,6 +380,8 @@ class TaskController private constructor(private val context: Context) {
             snapshot.privilege, snapshot.permission, snapshot.config.gameClient,
             honorSmartResolutionConfirmed = honorSmartResolutionConfirmedOrNull(),
             oplusPermissionMonitoringConfirmed = oplusPermissionMonitoringConfirmedOrNull(),
+            displayScaleDiagnosis = parseDisplayScaleMap(snapshot.displayScaleDetails),
+            gameExitDiagnosis = parseGameExitMap(snapshot.gameExitDetails),
         )
         synchronized(logLock) {
             val sources = FeedbackSources(
@@ -380,6 +402,8 @@ class TaskController private constructor(private val context: Context) {
             snapshot.privilege, snapshot.permission, snapshot.config.gameClient,
             honorSmartResolutionConfirmed = honorSmartResolutionConfirmedOrNull(),
             oplusPermissionMonitoringConfirmed = oplusPermissionMonitoringConfirmedOrNull(),
+            displayScaleDiagnosis = parseDisplayScaleMap(snapshot.displayScaleDetails),
+            gameExitDiagnosis = parseGameExitMap(snapshot.gameExitDetails),
         )
         synchronized(logLock) {
             val record = recordData.value
@@ -435,12 +459,21 @@ class TaskController private constructor(private val context: Context) {
                     manualLoginSeen = run.manualLoginSeen,
                     inCloudQueue = run.inCloudQueue,
                 )
-                val promptOplus = oplusConfirmed != null && shouldPromptOplusPermissionMonitoring(
+                val promptDisplayScale = shouldPromptDisplayScaleAbnormal(
+                    result = result,
+                    startupDisplayDegraded = run.startupDisplayDegraded,
+                    honorPromptShown = promptHonor,
+                    gameReadyReached = run.gameReadyReached,
+                    manualLoginSeen = run.manualLoginSeen,
+                    inCloudQueue = run.inCloudQueue,
+                )
+                val promptOplus = !promptDisplayScale && oplusConfirmed != null && shouldPromptOplusPermissionMonitoring(
                     oplusDevice = true,
                     privilege = run.privilege,
                     alreadyConfirmed = oplusConfirmed,
                     result = result,
                     startupInputUnresponsive = run.startupInputUnresponsive,
+                    startupDisplayDegraded = run.startupDisplayDegraded,
                     waitingForGameDurationMs = waitingDurationMs,
                     gameReadyReached = run.gameReadyReached,
                     manualLoginSeen = run.manualLoginSeen,
@@ -463,8 +496,12 @@ class TaskController private constructor(private val context: Context) {
                         steps = it.steps.finished(result),
                         waitingForGameSince = null,
                         startupInputUnresponsive = false,
+                        startupDisplayDegraded = false,
                         honorSmartResolutionPrompt = promptHonor,
                         oplusPermissionMonitoringPrompt = promptOplus,
+                        displayScalePrompt = promptDisplayScale,
+                        displayScaleDetails = run.displayScaleDetails,
+                        gameExitDetails = run.gameExitDetails.takeIf { result == "game_exited" },
                     )
                 }
                 run.record?.let { started ->
@@ -487,8 +524,9 @@ class TaskController private constructor(private val context: Context) {
         stateData.update {
             it.copy(
                 phase = TaskPhase.FAILED, errorCode = code, summary = null, steps = emptyList(),
-                waitingForGameSince = null, startupInputUnresponsive = false,
+                waitingForGameSince = null, startupInputUnresponsive = false, startupDisplayDegraded = false,
                 honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
+                displayScalePrompt = false, displayScaleDetails = null, gameExitDetails = null,
             )
         }
         worker.execute { recordFailedStart(current, code) }
@@ -558,6 +596,9 @@ class TaskController private constructor(private val context: Context) {
         @Volatile internal var stoppedAt: Long? = null
         @Volatile internal var waitingForGameStartedAt: Long? = null
         @Volatile internal var startupInputUnresponsive = false
+        @Volatile internal var startupDisplayDegraded = false
+        @Volatile internal var displayScaleDetails: String? = null
+        @Volatile internal var gameExitDetails: String? = null
         @Volatile internal var manualLoginSeen = false
         @Volatile internal var gameReadyReached = false
         @Volatile internal var inCloudQueue = false
@@ -616,6 +657,15 @@ class TaskController private constructor(private val context: Context) {
                 synchronized(logLock) {
                     appLog(LogLevel.INFO, "任务开始时应用在${if (appVisible) "前台" else "后台"}")
                 }
+                val power = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
+                val activities = runCatching { context.getSystemService(ActivityManager::class.java) }.getOrNull()
+                val ignoringBattery = runCatching { power?.isIgnoringBatteryOptimizations(context.packageName) }.getOrNull()
+                val backgroundRestricted = runCatching { activities?.isBackgroundRestricted }.getOrNull()
+                val powerSave = runCatching { power?.isPowerSaveMode }.getOrNull()
+                appLog(
+                    LogLevel.DEBUG,
+                    "启动电池与后台环境：ignore_battery_optimizations=$ignoringBattery, background_restricted=$backgroundRestricted, power_save_mode=$powerSave",
+                )
                 appLog(LogLevel.DEBUG, context.lastProcessExitDescription())
                 val markerStream = marker.startWrite()
                 try {
@@ -693,6 +743,13 @@ class TaskController private constructor(private val context: Context) {
 
         // 以下方法由同一工作线程上的 Python 调用。
         fun isCancelled(): Boolean = cancelled.get()
+
+        /** 当前在后台，或刚在 10 秒内从后台返回前台时返回 true，用于识别解冻瞬间的后台冻结事件。 */
+        fun wasInBackgroundRecently(): Boolean = synchronized(logLock) {
+            if (!appVisible) return@synchronized true
+            val returned = lastReturnedForegroundAt ?: return@synchronized false
+            (SystemClock.elapsedRealtime() - returned) in 0L..10_000L
+        }
 
         private fun observeStage(stage: UsageStage) {
             usageStage = stage
@@ -869,6 +926,27 @@ class TaskController private constructor(private val context: Context) {
             }
         }
 
+        /** 启动期检测到标题文字可见但 1:1 模板持续失配（画面缩放或模糊）时由 Python 通知。 */
+        fun startupDisplayDegraded(detailsJson: String?) {
+            startupDisplayDegraded = true
+            val details = detailsJson?.takeIf { it.isNotBlank() }
+            if (details != null) displayScaleDetails = details
+            stateData.update {
+                if (it.phase == TaskPhase.WAITING_FOR_GAME) {
+                    it.copy(
+                        startupDisplayDegraded = true,
+                        displayScaleDetails = details ?: it.displayScaleDetails,
+                    )
+                } else it
+            }
+        }
+
+        /** 游戏退出或回迁熔断时由 Python 传入只读归因摘要，供首页展示针对性排查建议。 */
+        fun gameExitDetails(detailsJson: String?) {
+            val details = detailsJson?.takeIf { it.isNotBlank() } ?: return
+            gameExitDetails = details
+        }
+
         fun gameReady(elapsedMs: Long) {
             gameReadyReached = true
             inCloudQueue = false
@@ -880,6 +958,7 @@ class TaskController private constructor(private val context: Context) {
                     phase = if (isCancelled()) it.phase else TaskPhase.RUNNING,
                     waitingForGameSince = null,
                     startupInputUnresponsive = false,
+                    startupDisplayDegraded = false,
                 )
             }
         }
@@ -895,7 +974,7 @@ class TaskController private constructor(private val context: Context) {
             stateData.update {
                 it.copy(
                     service = ServiceState.CLEANING, phase = TaskPhase.CLEANING,
-                    waitingForGameSince = null, startupInputUnresponsive = false,
+                    waitingForGameSince = null, startupInputUnresponsive = false, startupDisplayDegraded = false,
                 )
             }
         }
