@@ -192,7 +192,7 @@ def test_open_report_without_runs_explains(window, backend):
 def test_history_button_reports_then_copies_the_code(qtbot, backend, monkeypatch):
     model = Mock()
     model.entry.return_value = ENTRY
-    model.log.return_value = []
+    model.log_updates.return_value = (False, [])
     model.retry_text.return_value = ""
     model.days.return_value = []
     model.accounts.return_value = ()
@@ -215,7 +215,7 @@ def test_history_button_reports_then_copies_the_code(qtbot, backend, monkeypatch
 def test_running_run_has_no_report_button(qtbot, backend):
     model = Mock()
     model.entry.return_value = SimpleNamespace(**{**vars(ENTRY), "status": "running"})
-    model.log.return_value = []
+    model.log_updates.return_value = (False, [])
     model.retry_text.return_value = ""
     model.days.return_value = []
     model.accounts.return_value = ()

@@ -85,6 +85,38 @@ def save(rid, **fields):
     return record
 
 
+def test_history_page_refreshes_external_log_and_reads_final_lines(host, qtbot):
+    from app.run.history import HistoryPage
+
+    run_id = runs.new_run_id()
+    record = save(run_id, task="story-route", trigger="manual", invoker="cli")
+    log = Path(runs.run_file(run_id, ".log"))
+    log.write_text("10:00:00 | INFO | 已确认路线起点\n", encoding="utf-8")
+    host.runHistory.refresh()
+    page = HistoryPage(host.runHistory, host)
+    host.show()
+    page.show()
+    assert page.select(run_id)
+    assert "已确认路线起点" in page.log.view.toPlainText()
+    assert not page.reportButton.isVisible()
+    initial_block = page.log.view.document().firstBlock()
+
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write("10:00:01 | INFO | 等待下一检查点\n")
+    qtbot.waitUntil(lambda: "等待下一检查点" in page.log.view.toPlainText(), timeout=3000)
+    assert initial_block.isValid() and initial_block.text().endswith("已确认路线起点")
+
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write("10:00:02 | INFO | 已确认目标更新")
+    page._refreshLog()
+    assert "已确认目标更新" not in page.log.view.toPlainText()
+    save(run_id, **dict(record, status="success"))
+    host.runHistory.refresh()
+    qtbot.waitUntil(lambda: "已确认目标更新" in page.log.view.toPlainText(), timeout=1200)
+    assert not page._log_timer.isActive()
+    assert page.reportButton.isVisible()
+
+
 def test_parent_child_history_control_tail_and_stale_pid(host, monkeypatch):
     c, h = host.runController, host.runHistory
     root, child = runs.new_run_id(), runs.new_run_id()

@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+import os
 import re
 
 MAX_LINES = 5000
@@ -145,3 +146,48 @@ def read_log(path):
         return []
     result.extend(parser.feed("", final=True))
     return list(result)
+
+
+class LogFileTail:
+    """Read appended entries for one selected history record."""
+
+    def __init__(self):
+        self.path = None
+        self.stamp = None
+        self.offset = 0
+        self.partial = b""
+        self.parser = LogParser()
+        self.finished = False
+
+    def read(self, path, *, final=False):
+        changed_path = path != self.path
+        if changed_path:
+            self.__init__()
+            self.path = path
+        if path is None:
+            return changed_path, []
+        try:
+            with path.open("rb") as stream:
+                stat = os.fstat(stream.fileno())
+                stamp = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+                if stamp == self.stamp and final == self.finished:
+                    return False, []
+                reset = (self.stamp is None or self.stamp[:2] != stamp[:2]
+                         or stat.st_size < self.offset or (stat.st_size == self.offset and stamp != self.stamp))
+                offset = tail_offset(stream) if reset else self.offset
+                if not reset and stat.st_size - offset > 1024 * 1024:
+                    offset = max(offset, tail_offset(stream))
+                    reset = offset > self.offset
+                stream.seek(offset)
+                data = stream.read(stat.st_size - offset)
+        except OSError:
+            return changed_path, []
+        if reset:
+            self.parser.reset()
+            self.partial = b""
+        self.stamp, self.offset, self.finished = stamp, offset + len(data), final
+        pending = self.partial + data
+        end = len(pending) if final else pending.rfind(b"\n") + 1
+        self.partial = pending[end:]
+        entries = self.parser.feed(pending[:end].decode("utf-8", "replace"), final=final)
+        return reset, entries[-MAX_LINES:]

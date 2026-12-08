@@ -1,7 +1,7 @@
 """运行记录：按天列出每次运行，右侧看步骤、原因、截图和日志。"""
 from datetime import timedelta
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
@@ -15,6 +15,7 @@ from app.overview.widgets import LinkButton
 from app.pages import style
 from app.pages.common import Divider, is_evernight, secondary, style_primary
 from module.localization import tr
+from module.overview.run_log import LogFileTail
 from .cards import BADGES, RUN_TONES, RunCard, run_text
 from .log_view import LogPanel
 
@@ -154,6 +155,9 @@ class HistoryPage(QWidget):
         super().__init__(parent)
         self.model = model
         self._shown = None
+        self._log_tail = LogFileTail()
+        self._log_timer = QTimer(self, interval=750)
+        self._log_timer.timeout.connect(self._refreshLog)
         self.accountCombo = ComboBox(self)
         self.resultCombo = ComboBox(self)
         for combo in (self.accountCombo, self.resultCombo):
@@ -269,6 +273,10 @@ class HistoryPage(QWidget):
         self._fillFilters()
         self.refresh()
 
+    def hideEvent(self, event):
+        self._log_timer.stop()
+        super().hideEvent(event)
+
     def refresh(self):
         if not self.isVisible():
             return
@@ -280,6 +288,8 @@ class HistoryPage(QWidget):
         self.list.setDays(days, self.model.today(), selected)
         if not days:
             self._shown = None
+            self._log_tail = LogFileTail()
+            self._log_timer.stop()
             self.card.hide()
             self.log.clear()
 
@@ -302,11 +312,25 @@ class HistoryPage(QWidget):
         entry = self.model.entry(run_id)
         if entry is None:
             return
-        changed = self._shown is None or self._shown.id != entry.id
         self._shown = entry
         self._render(entry)
-        if changed or entry.status == "running":
-            self.log.setEntries(self.model.log(entry))
+        self._refreshLog()
+        if self.isVisible() and entry.status == "running":
+            if not self._log_timer.isActive():
+                self._log_timer.start()
+        else:
+            self._log_timer.stop()
+
+    def _refreshLog(self):
+        entry = self._shown
+        if entry is None:
+            return
+        # 外部 CLI 追加日志时不一定写运行记录 JSON。完成时也要读一次尾部。
+        reset, entries = self.model.log_updates(entry, self._log_tail)
+        if reset:
+            self.log.setEntries(entries)
+        elif entries:
+            self.log.append(entries)
 
     def _showParent(self):
         if self._shown is not None and self._shown.parent_id:

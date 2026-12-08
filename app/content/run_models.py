@@ -143,8 +143,15 @@ class RunHistory(QObject):
                 refs.setdefault(a.uid, Ref(a.uid, a.name, a.color))
         return tuple(refs.values())
 
+    def _log_path(self, entry):
+        return self._root / (entry.id + ".log") if entry and self.entry(entry.id) else None
+
+    def log_updates(self, entry, tail):
+        return tail.read(self._log_path(entry), final=entry.status != "running")
+
     def log(self, entry):
-        return read_log(runs.run_file(entry.id, ".log")) if entry and self.entry(entry.id) else []
+        path = self._log_path(entry)
+        return read_log(path) if path is not None else []
 
     def _retry_command(self, entry):
         record = self.raw(entry.id)
@@ -209,7 +216,8 @@ class RunHistory(QObject):
         return bool(command)
 
     def open_log(self, entry):
-        return self._open(runs.run_file(entry.id, ".log")) if entry and self.entry(entry.id) else False
+        path = self._log_path(entry)
+        return self._open(path) if path is not None else False
 
     def open_screenshot(self, entry):
         if not entry or Path(entry.screenshot).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
