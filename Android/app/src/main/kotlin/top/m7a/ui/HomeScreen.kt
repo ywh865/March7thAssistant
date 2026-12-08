@@ -178,7 +178,7 @@ internal fun shouldShowBatteryOptimizationPreflight(ignoringBatteryOptimizations
 @Composable
 private fun headline(state: TaskState): Headline {
     val task = tr(state.task.title)
-    val error = errorInfo(state.errorCode)
+    val error = errorInfo(state.errorCode, shizukuStopped = state.shizukuStopped, shizukuStopRisk = state.shizukuStopRisk)
     return when {
         state.service == ServiceState.RECOVERING -> Headline(
             R.string.pill_working, Tone.ACTIVE, tr(R.string.home_recovering), tr(R.string.home_recovering_detail), R.drawable.chibi_typing
@@ -272,6 +272,8 @@ internal fun HomeScreen(
         miui = device.miui,
         vivo = device.vivo,
         gameExitDetails = parseGameExitDetails(state.gameExitDetails),
+        shizukuStopped = state.shizukuStopped,
+        shizukuStopRisk = state.shizukuStopRisk,
     ).takeUnless { state.busy || stepFailure }
     val showResult = finished && state.steps.isNotEmpty() && (state.phase == TaskPhase.SUCCEEDED || stepFailure || started)
     val idle = plannedSteps(state.task, state.config, LocalDate.now().dayOfWeek.value).idle
@@ -335,9 +337,6 @@ internal fun HomeScreen(
                 }
             }
             Hero(state, appearance, openTheme)
-            if (state.busy && state.service != ServiceState.RECOVERING) {
-                PhaseBar(state.phase, Modifier.padding(horizontal = 20.dp))
-            }
             if (state.busy && state.game == GameState.MANUAL_LOGIN) {
                 Notice(tr(R.string.home_manual_login_notice), tone = Tone.WARNING, icon = M7Icons.Warning)
             }
@@ -372,6 +371,17 @@ internal fun HomeScreen(
                 Notice(slowNotice, tone = Tone.WARNING, icon = M7Icons.Hourglass)
             }
             if (!state.busy) {
+                // Android 17 上的旧版 Shizuku 打开游戏后不久就会停止，开始前先提醒换装；错误卡已经在说这件事时不重复。
+                val android17StopCard = error != null && state.errorCode == "disconnected" && state.shizukuStopped
+                if (state.shizukuStopRisk && !android17StopCard) {
+                    Notice(
+                        tr(R.string.home_shizuku_android17_notice),
+                        tone = Tone.WARNING,
+                        icon = M7Icons.Warning,
+                        actionLabel = tr(R.string.home_shizuku_android17_action),
+                        onAction = { navigator.open(SubPage.GUIDE) },
+                    )
+                }
                 val preflightNotices = preflightDisplayNoticeParts(device.powerSaveMode, device.colorCorrectionActive)
                 if (preflightNotices.isNotEmpty()) {
                     Notice(
@@ -509,18 +519,25 @@ private fun Hero(state: TaskState, appearance: Appearance, openTheme: () -> Unit
                 EvernightSky(true, artWidth / 2, Modifier.matchParentSize().graphicsLayer { alpha = if (revealing) fade.value else 1f })
             }
         }
-        Column(Modifier.fillMaxWidth().absolutePadding(left = 20.dp, right = artWidth, top = 12.dp, bottom = 12.dp)) {
-            HeroStatus(head, active && !appearance.shortcutUsed, openTheme)
-            Spacer(Modifier.height(8.dp))
-            Text(head.title, style = MaterialTheme.typography.headlineSmall)
-            if (head.detail.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(head.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().heightIn(min = HeroArtHeight)) {
+                Column(Modifier.fillMaxWidth().absolutePadding(left = 20.dp, right = artWidth, top = 12.dp, bottom = 12.dp)) {
+                    HeroStatus(head, active && !appearance.shortcutUsed, openTheme)
+                    Spacer(Modifier.height(8.dp))
+                    Text(head.title, style = MaterialTheme.typography.headlineSmall)
+                    if (head.detail.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(head.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                val art = if (appearance.mascotDizzy) R.drawable.chibi_dizzy else themeArt(head.art)
+                HeroArt(art, revealing, Modifier.align(AbsoluteAlignment.BottomRight).size(artWidth, HeroArtHeight)) {
+                    appearance.tap(TapSource.MASCOT)
+                }
             }
-        }
-        val art = if (appearance.mascotDizzy) R.drawable.chibi_dizzy else themeArt(head.art)
-        HeroArt(art, revealing, Modifier.align(AbsoluteAlignment.BottomRight).size(artWidth, HeroArtHeight)) {
-            appearance.tap(TapSource.MASCOT)
+            if (state.busy && state.service != ServiceState.RECOVERING) {
+                PhaseBar(state.phase, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 18.dp))
+            }
         }
         appearance.hint?.let { FloatingTapHint(it, Modifier.matchParentSize().clip(shape)) }
     }

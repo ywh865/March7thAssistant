@@ -127,7 +127,7 @@ internal fun LogsScreen(
             }
             LogsSection.HELP -> HelpList(
                 state.errorCode, helpTarget, state.shizukuAndroid17Warning, state.config.gameClient,
-                state.privilege, device,
+                state.privilege, device, state.shizukuStopped, state.shizukuStopRisk,
             ) {
                 navigator.open(SubPage.FEEDBACK)
             }
@@ -148,7 +148,8 @@ private fun LogList(state: TaskState, logs: List<LogEntry>, onHelp: () -> Unit) 
         val term = query.trim()
         entries.filter { (level == null || it.level == level) && it.message.contains(term, ignoreCase = true) }
     }
-    val error = errorInfo(state.errorCode).takeUnless { state.busy }
+    val error = errorInfo(state.errorCode, shizukuStopped = state.shizukuStopped, shizukuStopRisk = state.shizukuStopRisk)
+        .takeUnless { state.busy }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (error != null) {
@@ -357,9 +358,11 @@ private fun HelpList(
     client: GameClient,
     privilege: Privilege,
     device: DeviceInfo,
+    shizukuStopped: Boolean,
+    shizukuStopRisk: Boolean,
     onReport: () -> Unit,
 ) {
-    val currentTitle = errorInfo(current)?.title
+    val currentTitle = errorInfo(current, shizukuStopped = shizukuStopped, shizukuStopRisk = shizukuStopRisk)?.title
     val targetTitle = errorInfo(target)?.title
     // 共用同一条说明的错误码只列一次，也按说明匹配跳转目标。
     val codes = remember(current, target) {
@@ -389,6 +392,9 @@ private fun HelpList(
                 honor = device.honor,
                 oplus = device.oplus,
                 miui = device.miui,
+                // 只有本次遇到的这一条按这一轮的情况细分，其余条目是通用说明。
+                shizukuStopped = shizukuStopped && code == current,
+                shizukuStopRisk = shizukuStopRisk,
             ) ?: return@items
             val active = currentTitle == info.title
             var open by rememberSaveable { mutableStateOf(active || targetTitle == info.title) }

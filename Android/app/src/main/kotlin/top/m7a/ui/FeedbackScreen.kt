@@ -251,7 +251,7 @@ private fun RunCard(record: RunRecord, busy: Boolean, sentCode: String?, onCopy:
             }
             StatusPill(tr(label), tone)
         }
-        val error = errorInfo(record.result.takeIf { failed }, client = record.client)
+        val error = errorInfo(record.result.takeIf { failed }, client = record.client, shizukuStopped = record.shizukuStopped)
         if (error != null) {
             Text(
                 tr(error.title), Modifier.padding(top = 10.dp),
@@ -307,7 +307,7 @@ private fun HistoryRow(entry: ReportEntry, onCopy: () -> Unit) {
     }
 }
 
-/** 上报成功后的弹窗：大字编号，复制后去群里发。 */
+/** 上报成功后的弹窗：大字编号，用户反馈时带上它。 */
 @Composable
 private fun SentDialog(sent: ReportState.Sent, onCopy: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(

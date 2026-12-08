@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
 /*
- * 一键上报：把最近一轮的日志、手机信息和出错画面发给开发者，换回一个编号让用户发到群里。
+ * 一键上报：把最近一轮的日志、手机信息和出错画面发给开发者，换回一个编号，用户反馈时带上它。
  * 协议见 telemetry_server 的 reports.py：先签名申请编号，再按服务端要的文件逐个上传。
  * 服务端按 run_id 认同一份报告，所以一轮的文件打好后原样留着，重试时不重新生成。
  */
@@ -239,19 +239,31 @@ internal fun reportDevice(environment: Map<String, Any?>): Map<String, Any?> {
 }
 
 /** Traceback 只留最后的异常那一行。 */
-private fun errorLine(message: String): String {
+internal fun errorLine(message: String): String {
     if (!message.startsWith(TRACEBACK)) return message
     return message.lineSequence().drop(1).lastOrNull { it.isNotBlank() && !it.first().isWhitespace() } ?: message
 }
 
-/** 这一轮出错的原因：失败步骤的说明；没有的话取日志里最后一条错误，跳过收尾那句「本轮结束」。 */
+/**
+ * 这一轮出错的原因：失败步骤的说明；没有的话用收尾开始前记下的最后一条错误。旧版本的记录没有这一项，
+ * 就翻日志里最后一条错误，跳过收尾时的「本轮结束」和清理没能确认，它们是结果不是原因。
+ * Shizuku 服务中途停止的，前面注明，看板上和连接超时分得开。
+ */
 internal fun reportLastError(sources: FeedbackSources): String? {
-    val step = sources.record?.steps?.firstOrNull { it.status == StepStatus.FAILED }?.detail
-    val text = step ?: runCatching { sources.runLog.readRunLog(500) }.getOrDefault(emptyList())
-        .lastOrNull { it.level == LogLevel.ERROR && !it.message.startsWith(RUN_END_LOG) }
-        ?.let { errorLine(it.message) }
-    return text?.let { scrubPrivateText(it.replace('\n', ' ')).trim().take(REPORT_NOTE_LIMIT) }?.takeIf { it.isNotEmpty() }
+    val record = sources.record
+    val text = record?.steps?.firstOrNull { it.status == StepStatus.FAILED }?.detail
+        ?: record?.failure?.let(::errorLine)
+        ?: runCatching { sources.runLog.readRunLog(500) }.getOrDefault(emptyList())
+            .lastOrNull {
+                it.level == LogLevel.ERROR && !it.message.startsWith(RUN_END_LOG) && !it.message.startsWith(CLEANUP_UNCONFIRMED_LOG)
+            }
+            ?.let { errorLine(it.message) }
+    val cause = if (record?.shizukuStopped == true) SHIZUKU_STOPPED_CAUSE else ""
+    return text?.let { scrubPrivateText((cause + it).replace('\n', ' ')).trim().take(REPORT_NOTE_LIMIT) }?.takeIf { it.isNotEmpty() }
 }
+
+/** Shizuku 中途停止的一轮，上报摘要以它开头。 */
+internal const val SHIZUKU_STOPPED_CAUSE = "Shizuku 服务中途停止："
 
 /** 申请编号时附带的字段，不含文件清单。可选字段为空时不发。 */
 internal fun reportFields(runId: String, input: ReportInput): Map<String, Any?> {
