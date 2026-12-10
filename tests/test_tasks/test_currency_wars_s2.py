@@ -12382,16 +12382,19 @@ def test_rank_climb_transition_inventory_path_rechecks_board_and_stock(world, ch
     assert world.war._climb_inventory_option(team, frame, transition, (), stock) is None
 
 
-def test_rank_climb_crafts_an_exact_cerydra_launcher_in_the_first_recommendation(monkeypatch, world):
+@pytest.mark.parametrize("support_stars,hp,damage,carry_gear", ((2, 75, 0, 0), (1, 53, 15, 2)))
+def test_rank_climb_crafts_an_exact_cerydra_launcher_in_the_first_recommendation(
+        monkeypatch, world, support_stars, hp, damage, carry_gear):
     from tasks.weekly.currency_wars_equipment import Equipment
 
-    carry = slot("front", 0, CORE)
-    support = slot("back", 0, replace(CER, stars=2, equipment=0))
-    team = board(carry, support, stage="1-9", final_node="3-7", rank_climb=True,
+    carry = slot("front", 0, replace(CORE, stars=2, equipment=carry_gear))
+    support = slot("back", 0, replace(CER, stars=support_stars, equipment=0))
+    team = board(carry, support, stage="2-5", final_node="3-7", rank_climb=True, hp=hp, recent_damage=damage,
                  lineup=policy.LINEUPS[policy.HIGH_ANAXA])
     stock = (((1844, 248), "和平手枪"), ((1844, 325), "和平手枪"), ((1844, 402), "轮滑鞋"))
     ready = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
-                 card_equipment=lambda _: 0, slot_occupied=lambda _: True, inventory_equipment=lambda: stock)
+                 card_equipment=lambda member: carry_gear if member == carry else 0,
+                 slot_occupied=lambda _: True, inventory_equipment=lambda: stock)
     equipped = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
                     card_equipment=lambda member: int(member == support), inventory_equipment=lambda: stock[:1])
     recipe = Equipment("电磁弹射器", ("和平手枪", "轮滑鞋"), (1032, 652))
@@ -12406,6 +12409,20 @@ def test_rank_climb_crafts_an_exact_cerydra_launcher_in_the_first_recommendation
     assert world.war._equip_team(ready, team) is equipped
     open_menu.assert_called_once_with(ready, support)
     equip.assert_called_once_with(menu, ready, support, preferred=recipe)
+
+
+@pytest.mark.parametrize("carry_stars,carry_gear,hp,damage", ((1, 2, 53, 15), (2, 0, 53, 15), (2, 2, 75, 0)))
+def test_rank_climb_only_prioritizes_one_star_cerydra_when_an_equipped_carry_needs_help(
+        world, carry_stars, carry_gear, hp, damage):
+    carry = slot("front", 0, replace(CORE, stars=carry_stars))
+    support = slot("back", 0, replace(CER, stars=1))
+    team = board(carry, support, stage="2-5", final_node="3-7", rank_climb=True, hp=hp, recent_damage=damage,
+                 lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    stock = (((1844, 248), "和平手枪"), ((1844, 325), "轮滑鞋"))
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity), slot_occupied=lambda _: True,
+                 card_equipment=lambda member: carry_gear if member == carry else 0)
+
+    assert world.war._climb_launcher_recipient(team, frame, stock, (carry, support)) is None
 
 
 @pytest.mark.parametrize("change", ("extra_damage_part", "unread_item", "slot_changed", "already_worn", "final"))

@@ -3491,7 +3491,7 @@ class CurrencyWars:
 
     @staticmethod
     def _climb_launcher_recipient(board, frame, inventory, candidates):
-        """前中期只有手枪和一双轮滑鞋可用时，先检查二星刻律德菈的启动装。"""
+        """前中期材料只够启动装时，优先检查能立即补强的刻律德菈。"""
         if (not board.rank_climb or board.a820 or board.lineup is None or board.stage == board.final_node
                 or not board.stage.startswith(("1-", "2-")) or "刻律德菈" not in board.lineup.preferences
                 or frame.page != Page.BOARD or frame.stage != board.stage
@@ -3506,7 +3506,14 @@ class CurrencyWars:
             materials[name] += 1
         if not materials["和平手枪"] or materials["轮滑鞋"] != 1:
             return None
-        return next((slot for slot in candidates if slot.unit.name == "刻律德菈" and (slot.unit.stars or 0) >= 2
+        carry = CurrencyWars._climb_damage_recipient(board)
+        under_pressure = board.recent_damage >= 8 or board.hp is not None and board.hp <= 60
+        # 掉血后，已经有装备的二星输出需要启动辅助，不必等刻律德菈二星才做弹射器。
+        allow_one_star = (under_pressure and carry is not None and (carry.unit.stars or 0) >= 2
+                          and frame.slot_occupied(carry.point) and frame.card_equipment(carry) in (1, 2, 3))
+        minimum_stars = 1 if allow_one_star else 2
+        return next((slot for slot in candidates if slot.unit.name == "刻律德菈"
+                     and (slot.unit.stars or 0) >= minimum_stars
                      and frame.slot_occupied(slot.point) and frame.card_equipment(slot) == 0), None)
 
     @staticmethod
