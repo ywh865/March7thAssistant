@@ -28,8 +28,9 @@ from tasks.base.list_drag import drag_list
 from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
-    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, DAMAGE, DREAM_EMBLEM, OPENING, RECIPES, SPEED,
-    Equipment, EquipmentOption, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
+    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, CLIMB_CRAFT_PRODUCTS, DAMAGE, DREAM_EMBLEM,
+    OPENING, RECIPES, SPEED, Equipment, EquipmentOption, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON,
+    ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3612,11 +3613,17 @@ class CurrencyWars:
                 or len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn)
                 or frame.spare_inventory_items()):
             return None
+        stock = Counter(name for _, name in inventory if name is not None)
+        under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
+                          or board.hp is not None and board.hp <= 60)
+        # 掉血时把恰好可用的刀花补给当前输出。要求确认已有装备，避免覆盖满装或重复穿戴。
+        if (board.rank_climb and not board.a820 and under_pressure and RED_EYE not in worn
+                and len(inventory) == 2 and stock == Counter(RED_EYE_PARTS)):
+            return EquipmentOption(slot, Equipment(RED_EYE, RED_EYE_PARTS), worn)
         damage_gear = CurrencyWars._climb_damage_gear(board, slot, worn)
         if not damage_gear:
             return None
         # 只用能识别的材料选配方。执行时仍需核对预览、背包扣料、成品和角色详情。
-        stock = Counter(name for _, name in inventory if name is not None)
         options = [EquipmentOption(slot, Equipment(name), worn) for name in stock if name in damage_gear]
         if not options:
             for ingredients, name in RECIPES.items():
@@ -3920,7 +3927,10 @@ class CurrencyWars:
             else:
                 role = ("后台输出" if action.name == ORBITAL_CANNON else
                         "核心" if board.is_core(option.slot.unit.name) else "过渡输出")
-                kind = "终战第三件成装" if board.stage == board.final_node and len(option.worn) == 2 else "首件输出成装"
+                if board.stage == board.final_node and len(option.worn) == 2:
+                    kind = "终战第三件成装"
+                else:
+                    kind = "输出成装" if action.name == RED_EYE and option.worn else "首件输出成装"
             log.info(f"{board.stage} 冲阶已从背包为{role}{option.slot.unit.name}确认{kind}「{action.name}」")
         elif action.ingredients and frame.page == Page.BOARD and frame.stage == board.stage:
             self.equipment_deferred_stage = board.stage
@@ -4235,7 +4245,7 @@ class CurrencyWars:
                     visible_parts = Counter(part for part in recipe.ingredients if part)
                     recipes = ui.A820_RECIPES if board.a820 else RECIPES
                     result = recipe.name or recipes.get(frozenset(recipe.ingredients))
-                    if not board.a820 and action.name in (ORBITAL_CANNON, LIGHT_SHIELD) and recipe.name != action.name:
+                    if not board.a820 and action.name in CLIMB_CRAFT_PRODUCTS and recipe.name != action.name:
                         return None
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):

@@ -14,7 +14,7 @@ from module.logger import log
 from tasks.weekly import weekly_reward as reward_ui
 from tasks.weekly.currency_wars_equipment import (
     BLUE_DIAMOND, DREAM_EMBLEM, EXTRA_EQUIPMENT, PRIVILEGED_PROPELLER, RED_DIAMOND, ROASTED_SWEET_POTATO,
-    A820_RECIPES, Equipment, ITEMS, LIGHT_SHIELD, ORBITAL_CANNON, RECIPES,
+    A820_RECIPES, CLIMB_CRAFT_PRODUCTS, Equipment, ITEMS, RECIPES, RED_EYE,
 )
 from tasks.weekly.currency_wars_strategy import (
     A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, EMPLOYEE_NAME_ALIASES, Offer, Point, Slot,
@@ -329,7 +329,7 @@ def _equipment_icon_patterns():
         if name in ("反螺旋舞步", "蓄能帆", "生命之环"):
             # 以内侧图案定位，给装备格内的少量偏移留出余量。
             images += (images[-1][5:-5, 5:-5], images[-1][8:-8, 8:-8])
-        if name == DREAM_EMBLEM or name in ("冷笑话引擎", "动能激发剑", "很硬的甲", "痛觉阻断芯片", "永动机", "杀红眼"):
+        if name == DREAM_EMBLEM or name in ("冷笑话引擎", "动能激发剑", "很硬的甲", "痛觉阻断芯片", "永动机", RED_EYE):
             # 使用背包中放大后的内部图案，避开角标和裁切边缘。
             inventory_art = cv2.resize(art, (56, 56), interpolation=cv2.INTER_AREA)
             images += (inventory_art[10:-10, 10:-10], inventory_art[14:-14, 14:-14])
@@ -354,7 +354,7 @@ def equipment_name(mark: np.ndarray, *, a820=False, climb=False) -> str | None:
         matches = sorted(((max(cv2.matchTemplate(sample, art, cv2.TM_CCOEFF_NORMED).max()
                                for art in patterns), name)
                           for name, patterns in _equipment_icon_patterns()
-                          if a820 or name in (ORBITAL_CANNON, LIGHT_SHIELD)), reverse=True)
+                          if a820 or name in CLIMB_CRAFT_PRODUCTS), reverse=True)
         score, name = matches[0]
         if (score >= 0.75 and (scores[0][1] == name or score - scores[0][0] >= 0.12)
                 and (len(matches) == 1 or score - matches[1][0] >= 0.08)):

@@ -24,6 +24,10 @@ ORBITAL_CANNON = "天基轨道炮"
 ORBITAL_CANNON_PARTS = ("和平手枪", "和平手枪")
 LIGHT_SHIELD = "光能盾牌"
 LIGHT_SHIELD_PARTS = ("光能电池", "量产型装甲")
+RED_EYE = "杀红眼"
+RED_EYE_PARTS = ("折叠小刀", "生命之花")
+# 这些成装在标准博弈背包里必须识别到成品，不能只靠材料猜结果。
+CLIMB_CRAFT_PRODUCTS = {ORBITAL_CANNON, LIGHT_SHIELD, RED_EYE}
 A820_EMBLEMS = {
     "连击星徽": (COMBO_MEMBERS, (2, 4, 6, 8)),
     "奇兽花园星徽": (A820_GARDEN, (3,)),
@@ -66,7 +70,7 @@ A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("幸运星", "生命之花"): "热血沸腾拳",
     ("幸运星", "量产型装甲"): "幻造巨铠",
     ("折叠小刀", "折叠小刀"): "碎星斩舰刀",
-    ("折叠小刀", "生命之花"): "杀红眼",
+    RED_EYE_PARTS: RED_EYE,
     ("量产型装甲", "量产型装甲"): "很硬的甲",
     (RED_DIAMOND, "生命之花"): DREAM_EMBLEM,
     (RED_DIAMOND, "轮滑鞋"): "奇兽花园星徽",

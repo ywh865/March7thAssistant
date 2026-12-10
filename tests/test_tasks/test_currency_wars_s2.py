@@ -12293,16 +12293,20 @@ def test_inventory_craft_prompt_is_recognized_in_standard_rank_climb():
     assert frame.page == Page.INVENTORY_CRAFT
 
 
-@pytest.mark.parametrize("valid_preview,unread_item", ((True, False), (True, True), (False, True)))
-def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, valid_preview, unread_item):
-    from tasks.weekly.currency_wars_equipment import Equipment
+@pytest.mark.parametrize("red_eye,preview_status,unread_item", (
+    (False, "matches", False), (False, "matches", True), (False, "wrong", True),
+    (True, "matches", False), (True, "wrong", False), (True, "unread", False),
+))
+def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, red_eye, preview_status, unread_item):
+    from tasks.weekly.currency_wars_equipment import Equipment, RED_EYE, RED_EYE_PARTS
 
     core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=1))
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
-    team = board(core, stage="2-2", used=1, rank_climb=True, lineup=lineup)
-    worn = ("反重力皮靴",)
-    components = ("轮滑鞋", "折叠小刀")
-    result = "火力风暴潮"
+    team = board(core, stage="2-2", used=1, rank_climb=True, lineup=lineup, hp=54 if red_eye else 100)
+    worn = ("高周波电锯" if red_eye else "反重力皮靴",)
+    components = RED_EYE_PARTS if red_eye else ("轮滑鞋", "折叠小刀")
+    result = RED_EYE if red_eye else "火力风暴潮"
+    preview_name = {"matches": result, "wrong": "星航履", "unread": None}[preview_status]
     first, second = (1844, 248), (1844, 350)
     unknown = (((1844, 427), None),) if unread_item else ()
     cancel, confirm = (1635, 560), (1750, 560)
@@ -12320,7 +12324,7 @@ def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, 
     detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: core.unit.name,
                   equipped_names=lambda: (*worn, result))
     preview = page(Page.INVENTORY_CRAFT, stage=team.stage,
-                   inventory_craft_prompt=(cancel, confirm, Equipment(result if valid_preview else "星航履", components)))
+                   inventory_craft_prompt=(cancel, confirm, Equipment(preview_name, components)))
     state = drive(monkeypatch, world, before, lambda s, point: setattr(s, "frame", crafted if point == confirm else before))
     drags = []
 
@@ -12337,10 +12341,25 @@ def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, 
     monkeypatch.setattr(world.war, "_open_detail", open_detail)
     monkeypatch.setattr(world.war, "_close_detail", Mock(return_value=equipped))
 
+    if red_eye:
+        stock = before.inventory_equipment()
+        assert world.war._climb_inventory_option(replace(team, hp=80), before, core, worn, stock) is None
+        assert world.war._climb_inventory_option(team, before, core, (RED_EYE,), stock) is None
+        assert world.war._climb_inventory_option(team, before, core, worn, (*stock, ((1844, 427), None))) is None
+    valid_preview = preview_status == "matches"
     assert world.war._equip_team(before, team) is (equipped if valid_preview else before)
     assert drags == [(first, second)] + ([(first, core.point)] if valid_preview else [])
     assert state.clicks == [(Page.INVENTORY_CRAFT, confirm if valid_preview else cancel)]
     assert open_detail.call_count == int(valid_preview)
+
+
+def test_climb_craft_products_are_recognized_from_the_equipment_atlas():
+    from tasks.weekly.currency_wars_equipment import CLIMB_CRAFT_PRODUCTS, EXTRA_EQUIPMENT
+
+    atlas = ui.template("screen/currency_wars/s2_extra_equipment.png")
+    for name in CLIMB_CRAFT_PRODUCTS:
+        column = EXTRA_EQUIPMENT.index(name)
+        assert ui.equipment_name(atlas[:, column * 64:(column + 1) * 64], climb=True) == name
 
 
 @pytest.mark.parametrize("shield", (False, True))
