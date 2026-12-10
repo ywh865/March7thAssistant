@@ -22,6 +22,8 @@ PRIVILEGED_PROPELLER = "光速螺旋桨·特权"
 ROASTED_SWEET_POTATO = "迷境烤红薯"
 ORBITAL_CANNON = "天基轨道炮"
 ORBITAL_CANNON_PARTS = ("和平手枪", "和平手枪")
+LIGHT_SHIELD = "光能盾牌"
+LIGHT_SHIELD_PARTS = ("光能电池", "量产型装甲")
 A820_EMBLEMS = {
     "连击星徽": (COMBO_MEMBERS, (2, 4, 6, 8)),
     "奇兽花园星徽": (A820_GARDEN, (3,)),
@@ -57,7 +59,7 @@ A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("以太钻头", "量产型装甲"): "闪光手榴弹",
     ("光能电池", "折叠小刀"): "战场进化手册",
     ("光能电池", "生命之花"): "绝对热量",
-    ("光能电池", "量产型装甲"): "光能盾牌",
+    LIGHT_SHIELD_PARTS: LIGHT_SHIELD,
     ("和平手枪", "幸运星"): "反卫星狙击枪",
     ("和平手枪", "量产型装甲"): "未唱名面具",
     ("幸运星", "幸运星"): "随便骰子",
@@ -91,7 +93,7 @@ A820_GUIDE_RECIPES = {name: Counter(tuple(parts) if len(parts) == 2 else tuple(p
 A820_COMPONENT_ORDER = ("轮滑鞋", "生命之花", "折叠小刀", "光能电池", "量产型装甲", "和平手枪", "幸运星", "以太钻头")
 A820_BACKUP_DAMAGE = {"高周波电锯", "冷笑话引擎", "碎星斩舰刀", "战场进化手册", "杀红眼", "光速螺旋桨", "追逐星辰"}
 A820_TEMP_OUTPUTS = {"瓦尔特", "景元"}
-A820_VANGUARD_GEAR = {"痛觉阻断芯片", "生命之环", "掩体生成枪", "很硬的甲", "光能盾牌", "绝对热量"}
+A820_VANGUARD_GEAR = {"痛觉阻断芯片", "生命之环", "掩体生成枪", "很硬的甲", LIGHT_SHIELD, "绝对热量"}
 A820_TEAM_STARTUP = {"动能激发剑", "流星飞翼"}
 A820_UTILITY = {
     "刻律德菈": ("电磁弹射器", "蓄能帆", "星航履", "反重力皮靴", "胜利之旗"),

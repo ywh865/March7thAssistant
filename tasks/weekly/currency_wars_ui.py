@@ -14,7 +14,7 @@ from module.logger import log
 from tasks.weekly import weekly_reward as reward_ui
 from tasks.weekly.currency_wars_equipment import (
     BLUE_DIAMOND, DREAM_EMBLEM, EXTRA_EQUIPMENT, PRIVILEGED_PROPELLER, RED_DIAMOND, ROASTED_SWEET_POTATO,
-    A820_RECIPES, Equipment, ITEMS, ORBITAL_CANNON, RECIPES,
+    A820_RECIPES, Equipment, ITEMS, LIGHT_SHIELD, ORBITAL_CANNON, RECIPES,
 )
 from tasks.weekly.currency_wars_strategy import (
     A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, EMPLOYEE_NAME_ALIASES, Offer, Point, Slot,
@@ -353,7 +353,8 @@ def equipment_name(mark: np.ndarray, *, a820=False, climb=False) -> str | None:
         # 背包与配方小图有留边，允许在固定图标格内少量缩放。
         matches = sorted(((max(cv2.matchTemplate(sample, art, cv2.TM_CCOEFF_NORMED).max()
                                for art in patterns), name)
-                          for name, patterns in _equipment_icon_patterns() if a820 or name == ORBITAL_CANNON), reverse=True)
+                          for name, patterns in _equipment_icon_patterns()
+                          if a820 or name in (ORBITAL_CANNON, LIGHT_SHIELD)), reverse=True)
         score, name = matches[0]
         if (score >= 0.75 and (scores[0][1] == name or score - scores[0][0] >= 0.12)
                 and (len(matches) == 1 or score - matches[1][0] >= 0.08)):

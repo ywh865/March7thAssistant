@@ -12343,31 +12343,36 @@ def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, 
     assert open_detail.call_count == int(valid_preview)
 
 
-@pytest.mark.parametrize("preview_name", ("天基轨道炮", "蓄能帆", None))
-def test_rank_climb_double_pistol_checks_result_and_rear_output_receipts(monkeypatch, world, preview_name):
-    from tasks.weekly.currency_wars_equipment import Equipment
+@pytest.mark.parametrize("shield", (False, True))
+@pytest.mark.parametrize("preview_status", ("matches", "wrong", "unread"))
+def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, world, shield, preview_status):
+    from tasks.weekly.currency_wars_equipment import Equipment, LIGHT_SHIELD, LIGHT_SHIELD_PARTS
 
-    rear = slot("back", 0, policy.Unit("千冶·刃", True, True, 2, output=True, equipment=0))
+    wearer = (slot("front", 1, policy.Unit("风堇", True, True, 2, equipment=0)) if shield else
+              slot("back", 0, policy.Unit("千冶·刃", True, True, 2, output=True, equipment=0)))
     front = slot("front", 0, CORE)
-    team = board(front, rear, stage="2-4", final_node="3-7", rank_climb=True,
-                 lineup=replace(policy.LINEUPS[policy.HIGH_ANAXA], back=(rear.unit.name,)))
-    gun, cannon = "和平手枪", "天基轨道炮"
+    team = board(front, wearer, stage="2-4", final_node="3-7", rank_climb=True, hp=59,
+                 lineup=replace(policy.LINEUPS[policy.HIGH_ANAXA], back=() if shield else (wearer.unit.name,)))
+    parts = LIGHT_SHIELD_PARTS if shield else ("和平手枪", "和平手枪")
+    product = LIGHT_SHIELD if shield else "天基轨道炮"
+    preview_name = {"matches": product, "wrong": "蓄能帆", "unread": None}[preview_status]
     first, second = (1844, 248), (1844, 325)
     cancel, confirm = (1635, 560), (1750, 560)
 
     def ready(stock, gear=0):
         return page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
-                    slot_occupied=lambda point: point in (front.point, rear.point),
-                    card_equipment=lambda member: gear if member == rear else 0,
+                    slot_occupied=lambda point: point in (front.point, wearer.point),
+                    card_equipment=lambda member: gear if member == wearer else 0,
                     slot_portrait_matches=lambda *_: True, inventory_equipment=lambda: stock)
 
-    before = ready(((first, gun), (second, gun)))
-    crafted = ready(((first, cannon),))
+    materials = ((first, parts[0]), (second, parts[1]))
+    before = ready(materials)
+    crafted = ready(((first, product),))
     equipped = ready((), 1)
-    detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: rear.unit.name,
-                  equipped_names=lambda: (cannon,))
+    detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: wearer.unit.name,
+                  equipped_names=lambda: (product,))
     preview = page(Page.INVENTORY_CRAFT, stage=team.stage,
-                   inventory_craft_prompt=(cancel, confirm, Equipment(preview_name, (gun, gun))))
+                   inventory_craft_prompt=(cancel, confirm, Equipment(preview_name, parts)))
     state = drive(monkeypatch, world, before, lambda s, point: setattr(s, "frame", crafted if point == confirm else before))
     drags = []
 
@@ -12385,14 +12390,16 @@ def test_rank_climb_double_pistol_checks_result_and_rear_output_receipts(monkeyp
     monkeypatch.setattr(world.war, "_open_detail", open_detail)
     monkeypatch.setattr(world.war, "_close_detail", Mock(return_value=equipped))
 
-    assert world.war._climb_orbital_option(team, before, ((first, gun),), (rear,)) is None
-    assert world.war._climb_orbital_option(team, before, ((first, gun), (second, gun)), (front,)) is None
-    valid = preview_name == cannon
+    assert world.war._climb_exact_recipe_option(team, before, materials[:1], (wearer,)) is None
+    assert world.war._climb_exact_recipe_option(team, before, materials, (front,)) is None
+    if shield:
+        assert world.war._climb_exact_recipe_option(replace(team, hp=80), before, materials, (wearer,)) is None
+    valid = preview_status == "matches"
     assert world.war._equip_team(before, team) is (equipped if valid else before)
-    assert drags == [(first, second)] + ([(first, rear.point)] if valid else [])
+    assert drags == [(first, second)] + ([(first, wearer.point)] if valid else [])
     assert state.clicks == [(Page.INVENTORY_CRAFT, confirm if valid else cancel)]
     if valid:
-        open_detail.assert_called_once_with(equipped, rear, check_portrait=True)
+        open_detail.assert_called_once_with(equipped, wearer, check_portrait=True)
         open_menu.assert_not_called()
     else:
         open_detail.assert_not_called()
@@ -12406,6 +12413,31 @@ def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
                  slot_occupied=lambda _: True, card_equipment=lambda _: 0)
     stock = (((1844, 248), "折叠小刀"), ((1844, 325), None))
     assert world.war._climb_inventory_option(team, frame, core, (), stock) is None
+
+
+@pytest.mark.parametrize("case,expected", (
+    ("final_finished_item", True), ("final_exact_recipe", True), ("duplicate", False),
+    ("before_final", False), ("unread_material", False), ("unconfirmed_count", False),
+))
+def test_rank_climb_fills_final_carry_third_equipment_slot_with_verified_damage_gear(world, case, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=2))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
+    stage = "3-6" if case == "before_final" else "3-7"
+    team = board(core, stage=stage, final_node="3-7", rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD, stage=stage, capacity=(team.used, team.capacity), slot_occupied=lambda _: True,
+                 card_equipment=lambda _: 1 if case == "unconfirmed_count" else 2)
+    worn = ("火力风暴潮", "星航履")
+    name = "火力风暴潮" if case == "duplicate" else "光速螺旋桨"
+    ingredients = ("以太钻头", "轮滑鞋") if case in ("final_exact_recipe", "unread_material") else ()
+    items = ("以太钻头", None) if case == "unread_material" else ingredients or (name,)
+    stock = tuple(((1844, 248 + index * 77), item) for index, item in enumerate(items))
+    option = EquipmentOption(core, Equipment(name, ingredients), worn)
+    goal = option if expected else None
+
+    assert world.war._climb_first_equipment_option(team, frame, (option,), stock) == goal
+    assert world.war._climb_inventory_option(team, frame, core, worn, stock) == goal
 
 
 @pytest.mark.parametrize("state,expected", (
@@ -12449,6 +12481,40 @@ def test_rank_climb_transition_inventory_path_rechecks_board_and_stock(world, ch
     assert world.war._climb_inventory_option(team, frame, transition, (), stock) is None
 
 
+@pytest.mark.parametrize("case", ("exact", "extra_component", "unread_identity", "preview_refused"))
+def test_rank_climb_starts_with_backpack_preview_only_for_an_exact_first_damage_recipe(monkeypatch, world, case):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    carry = slot("front", 0, replace(CORE, stars=2, equipment=0))
+    team = board(carry, rank_climb=True, lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    names = ("折叠小刀", "轮滑鞋") + (("光能电池",) if case == "extra_component" else ())
+    inventory = tuple(((1844, 248 + 77 * i), name) for i, name in enumerate(names))
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                 slot_occupied=lambda point: point == carry.point, card_equipment=lambda _: 0,
+                 inventory_equipment=lambda: inventory)
+    equipped = page(Page.BOARD, stage=team.stage, inventory_equipment=lambda: ())
+    preview_refused = case == "preview_refused"
+    equip = Mock(return_value=(frame, False) if preview_refused else (equipped, True))
+    open_menu = Mock(return_value=frame)
+    monkeypatch.setattr(world.war, "_cached_identity", lambda *_: None if case == "unread_identity" else carry.unit)
+    monkeypatch.setattr(world.war, "_equip_climb_inventory", equip)
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+
+    result = world.war._equip_team(frame, team)
+
+    if case in ("exact", "preview_refused"):
+        recipe = Equipment("火力风暴潮", ("折叠小刀", "轮滑鞋"))
+        equip.assert_called_once_with(frame, team, EquipmentOption(carry, recipe, ()))
+    else:
+        equip.assert_not_called()
+    if case == "exact":
+        assert result is equipped
+        open_menu.assert_not_called()
+    else:
+        assert result is frame
+        open_menu.assert_called_once_with(frame, carry)
+
+
 @pytest.mark.parametrize("support_stars,hp,damage,carry_gear", ((2, 75, 0, 0), (1, 53, 15, 2)))
 def test_rank_climb_crafts_an_exact_cerydra_launcher_in_the_first_recommendation(
         monkeypatch, world, support_stars, hp, damage, carry_gear):
@@ -12489,7 +12555,7 @@ def test_rank_climb_only_prioritizes_one_star_cerydra_when_an_equipped_carry_nee
     frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity), slot_occupied=lambda _: True,
                  card_equipment=lambda member: carry_gear if member == carry else 0)
 
-    assert world.war._climb_launcher_recipient(team, frame, stock, (carry, support)) is None
+    assert world.war._climb_startup_recipient(team, frame, stock, (carry, support)) is None
 
 
 @pytest.mark.parametrize("change", ("extra_damage_part", "unread_item", "slot_changed", "already_worn", "final"))
@@ -12506,7 +12572,34 @@ def test_rank_climb_keeps_full_equipment_selection_when_launcher_is_not_the_clea
     frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
                  card_equipment=lambda _: int(change == "already_worn"), slot_occupied=lambda _: change != "slot_changed")
 
-    assert world.war._climb_launcher_recipient(team, frame, stock, [support]) is None
+    assert world.war._climb_startup_recipient(team, frame, stock, [support]) is None
+
+
+@pytest.mark.parametrize("stock,ingredients,stars,pick_first,equip", (
+    (("星航履",), (), 2, True, True),
+    (("光能电池", "轮滑鞋"), ("光能电池", "轮滑鞋"), 2, True, True),
+    (("光能电池", "轮滑鞋"), ("轮滑鞋", "轮滑鞋"), 2, True, False),
+    (("光能电池", "轮滑鞋"), ("光能电池", "轮滑鞋"), 1, False, False),
+    (("光能电池", "量产型装甲"), ("光能电池", "轮滑鞋"), 2, False, False),
+    (("光能电池", "轮滑鞋", "折叠小刀"), ("光能电池", "轮滑鞋"), 2, False, False),
+))
+def test_rank_climb_checks_two_star_cerydra_first_for_a_verified_startup_item(
+        world, stock, ingredients, stars, pick_first, equip):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    support = slot("back", 0, replace(CER, stars=stars))
+    team = board(support, stage="1-6", final_node="3-7", rank_climb=True,
+                 lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                 slot_occupied=lambda point: point == support.point, card_equipment=lambda _: 0)
+    inventory = tuple(((1844, 248 + 77 * index), name) for index, name in enumerate(stock))
+    option = EquipmentOption(support, Equipment("星航履", ingredients), ())
+
+    recipient = world.war._climb_startup_recipient(team, frame, inventory, (support,))
+    assert recipient == (support if pick_first else None)
+    assert world.war._climb_first_equipment_option(
+        team, frame, (option,), inventory, startup_recipient=recipient,
+    ) == (option if equip else None)
 
 
 @pytest.mark.parametrize("stock,ingredients,card_gear,worn,output,multi,expected", (

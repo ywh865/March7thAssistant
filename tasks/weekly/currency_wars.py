@@ -29,7 +29,7 @@ from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
     A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, DAMAGE, DREAM_EMBLEM, OPENING, RECIPES, SPEED,
-    Equipment, EquipmentOption, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
+    Equipment, EquipmentOption, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3523,8 +3523,8 @@ class CurrencyWars:
                      and strategy._zone_allowed(board, slot.unit, slot.zone)), None)
 
     @staticmethod
-    def _climb_launcher_recipient(board, frame, inventory, candidates):
-        """前中期材料只够启动装时，优先检查能立即补强的刻律德菈。"""
+    def _climb_startup_recipient(board, frame, inventory, candidates):
+        """前中期背包只有已核对的启动装或配方时，先检查刻律德菈。"""
         if (not board.rank_climb or board.a820 or board.lineup is None or board.stage == board.final_node
                 or not board.stage.startswith(("1-", "2-")) or "刻律德菈" not in board.lineup.preferences
                 or frame.page != Page.BOARD or frame.stage != board.stage
@@ -3534,29 +3534,31 @@ class CurrencyWars:
         for point, name in inventory:
             if name is None and frame.inventory_icon_looks_like_emblem(point):
                 continue
-            if name not in {"和平手枪", "轮滑鞋"}:
+            if name is None:
                 return None
             materials[name] += 1
-        if not materials["和平手枪"] or materials["轮滑鞋"] != 1:
+        launcher = materials.keys() == {"和平手枪", "轮滑鞋"} and materials["轮滑鞋"] == 1
+        shoes = materials in (Counter({"星航履": 1}), Counter({"光能电池": 1, "轮滑鞋": 1}))
+        if not (launcher or shoes):
             return None
         carry = CurrencyWars._climb_damage_recipient(board)
         under_pressure = board.recent_damage >= 8 or board.hp is not None and board.hp <= 60
         # 掉血后，已经有装备的二星输出需要启动辅助，不必等刻律德菈二星才做弹射器。
         allow_one_star = (under_pressure and carry is not None and (carry.unit.stars or 0) >= 2
                           and frame.slot_occupied(carry.point) and frame.card_equipment(carry) in (1, 2, 3))
-        minimum_stars = 1 if allow_one_star else 2
+        minimum_stars = 1 if launcher and allow_one_star else 2
         return next((slot for slot in candidates if slot.unit.name == "刻律德菈"
                      and (slot.unit.stars or 0) >= minimum_stars
                      and frame.slot_occupied(slot.point) and frame.card_equipment(slot) == 0), None)
 
     @staticmethod
-    def _climb_first_equipment_option(board, frame, options, inventory, *, launcher_recipient=None):
+    def _climb_first_equipment_option(board, frame, options, inventory, *, startup_recipient=None):
         if not options:
             return None
         slot = options[0].slot
         worn = options[0].worn
-        launcher = slot == launcher_recipient
-        if not launcher and slot != CurrencyWars._climb_damage_recipient(board):
+        startup_support = slot == startup_recipient
+        if not startup_support and slot != CurrencyWars._climb_damage_recipient(board):
             return None
         if len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn):
             return None
@@ -3568,28 +3570,41 @@ class CurrencyWars:
             requirements = CurrencyWars._equipment_requirements(option.action)
             if requirements and not requirements - stock:
                 ready.append(option)
-        if launcher and not worn:
-            launchers = [option for option in ready if option.action.name == "电磁弹射器"
-                         and CurrencyWars._equipment_requirements(option.action) == Counter({"和平手枪": 1, "轮滑鞋": 1})]
-            return launchers[0] if len(launchers) == 1 else None
-        # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
-        damage_gear = DAMAGE - BASIC
-        if not damage_gear.intersection(worn):
+        if startup_support and not worn:
+            choices = []
+            for option in ready:
+                action = option.action
+                if action.name not in ("电磁弹射器", "星航履"):
+                    continue
+                if action.ingredients and RECIPES.get(frozenset(action.ingredients)) != action.name:
+                    continue
+                choices.append(option)
+            return choices[0] if len(choices) == 1 else None
+        # 优先确认首件输出装，终战也及时补齐主力的最后一格。
+        damage_gear = CurrencyWars._climb_damage_gear(board, slot, worn)
+        if damage_gear:
             choices = equipment_order(board, tuple(option for option in ready if option.action.name in damage_gear))
             if choices:
                 return choices[0]
         # 仍有输出装可配或材料未认清时，留给全队流程核查，避免提前消耗输出配方的材料。
         if (slot.unit.name != board.core or worn or sum(stock.values()) != len(inventory)
-                or frame.spare_inventory_items() or damage_gear.intersection(stock)
-                or any(name in damage_gear and not (Counter(parts) - stock) for parts, name in RECIPES.items())):
+                or frame.spare_inventory_items() or (DAMAGE - BASIC).intersection(stock)
+                or any(name in DAMAGE - BASIC and not (Counter(parts) - stock) for parts, name in RECIPES.items())):
             return None
         opening_gear = (SPEED | OPENING) - BASIC
         choices = equipment_order(board, tuple(option for option in ready if option.action.name in opening_gear))
         return choices[0] if choices else None
 
     @staticmethod
+    def _climb_damage_gear(board, slot, worn):
+        damage_gear = DAMAGE - BASIC
+        if board.stage == board.final_node and slot.unit.name == board.core and len(worn) == 2:
+            return damage_gear.difference(worn)
+        return set() if damage_gear.intersection(worn) else damage_gear
+
+    @staticmethod
     def _climb_inventory_option(board, frame, slot, worn, inventory):
-        """推荐页没有可用成装时，补已核对上阵输出的首件输出装。"""
+        """推荐页没有可用成装时，给已核对上阵的输出补装。"""
         if slot is None or slot != CurrencyWars._climb_damage_recipient(board):
             return None
         if (frame.page != Page.BOARD or frame.stage != board.stage
@@ -3597,8 +3612,8 @@ class CurrencyWars:
                 or len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn)
                 or frame.spare_inventory_items()):
             return None
-        damage_gear = DAMAGE - BASIC
-        if damage_gear.intersection(worn):
+        damage_gear = CurrencyWars._climb_damage_gear(board, slot, worn)
+        if not damage_gear:
             return None
         # 只用能识别的材料选配方。执行时仍需核对预览、背包扣料、成品和角色详情。
         stock = Counter(name for _, name in inventory if name is not None)
@@ -3610,19 +3625,32 @@ class CurrencyWars:
         choices = equipment_order(board, tuple(options))
         return choices[0] if choices else None
 
-    def _climb_orbital_option(self, board, frame, inventory, candidates):
+    def _climb_exact_recipe_option(self, board, frame, inventory, candidates):
         if (not board.rank_climb or board.a820 or frame.page != Page.BOARD or frame.stage != board.stage
-                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items()
-                or tuple(name for _, name in inventory) != ORBITAL_CANNON_PARTS):
+                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items() or len(inventory) != 2):
             return None
-        # 只在没有其他配对材料时动用双枪。后台输出没有空白装备栏时，继续常规推荐。
+        stock = Counter(name for _, name in inventory)
+        under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
+                          or board.hp is not None and board.hp <= 60)
+        if stock == Counter(ORBITAL_CANNON_PARTS):
+            action = Equipment(ORBITAL_CANNON, ORBITAL_CANNON_PARTS)
+        elif under_pressure and stock == Counter(LIGHT_SHIELD_PARTS):
+            action = Equipment(LIGHT_SHIELD, LIGHT_SHIELD_PARTS)
+        else:
+            return None
         for slot in candidates:
-            if (slot.zone != "back" or not slot.unit.is_output or slot.blocked
-                    or not frame.slot_occupied(slot.point) or frame.card_equipment(slot) != 0):
+            if slot.blocked or not frame.slot_occupied(slot.point) or frame.card_equipment(slot) != 0:
+                continue
+            if action.name == ORBITAL_CANNON:
+                fit = slot.zone == "back" and slot.unit.is_output
+            else:
+                fit = (slot.zone == "front" and slot.unit.name in board.sustain
+                       and strategy._zone_allowed(board, slot.unit, slot.zone))
+            if not fit:
                 continue
             identity = self._cached_identity(frame, slot)
             if identity and identity.name == slot.unit.name:
-                return EquipmentOption(slot, Equipment(ORBITAL_CANNON, ORBITAL_CANNON_PARTS), ())
+                return EquipmentOption(slot, action, ())
         return None
 
     def _save_climb_equipment_sample(self, menu, board_frame, slot):
@@ -3657,7 +3685,7 @@ class CurrencyWars:
         menus_seen: dict[str, int] = {}
         empty_sample = None
         inventory_core_attempted = False
-        orbital_attempted = False
+        exact_recipe_attempted = False
 
         def return_from_menu(menu):
             nonlocal return_seconds
@@ -3688,26 +3716,25 @@ class CurrencyWars:
                 # 单独的简易材料留给后续奖励配对。终局交给游戏推荐的可穿戴项。
                 if (board.stage != board.final_node and len(inventory) == 1 and inventory[0][1] in ui.ITEMS[:8]):
                     break
-                if not orbital_attempted:
-                    orbital = self._climb_orbital_option(board, frame, inventory, candidates)
-                    if orbital:
-                        orbital_attempted = True
-                        frame, equipped = self._equip_climb_inventory(frame, board, orbital)
+                if not exact_recipe_attempted:
+                    option = self._climb_exact_recipe_option(board, frame, inventory, candidates)
+                    if option:
+                        exact_recipe_attempted = True
+                        frame, equipped = self._equip_climb_inventory(frame, board, option)
                         confirmed += int(equipped)
                         if (frame.page != Page.BOARD or frame.stage != board.stage
                                 or self.equipment_deferred_stage == board.stage):
                             return frame
                         continue
-                if (board.rank_climb and not inventory_core_attempted and len(inventory) == 1
-                        and inventory[0][1] in DAMAGE - BASIC):
-                    # 唯一输出成装可以直接给尚未配装的当前主力，先复核卡位和身份。
+                if board.rank_climb and not inventory_core_attempted and len(inventory) in (1, 2):
+                    # 背包只够一件输出成装时，可直接走背包预览，确认扣料、成品和穿戴。
                     core = self._climb_damage_recipient(board)
                     if core not in candidates:
                         core = None
-                    identity = self._cached_identity(frame, core) if core and frame.slot_occupied(core.point) else None
-                    if identity and identity.name == core.unit.name:
-                        option = self._climb_inventory_option(board, frame, core, (), inventory)
-                        if option:
+                    option = self._climb_inventory_option(board, frame, core, (), inventory)
+                    if option and self._equipment_requirements(option.action) == Counter(name for _, name in inventory):
+                        identity = self._cached_identity(frame, core)
+                        if identity and identity.name == core.unit.name:
                             inventory_core_attempted = True
                             frame, equipped = self._equip_climb_inventory(frame, board, option)
                             confirmed += int(equipped)
@@ -3728,8 +3755,8 @@ class CurrencyWars:
                 checked_empty_menus = 0
                 tried = None
                 applied = False
-                launcher = self._climb_launcher_recipient(board, frame, inventory, candidates)
-                ordered = [launcher, *(slot for slot in candidates if slot != launcher)] if launcher else candidates
+                startup = self._climb_startup_recipient(board, frame, inventory, candidates)
+                ordered = [startup, *(slot for slot in candidates if slot != startup)] if startup else candidates
                 for index, slot in enumerate(ordered):
                     if not frame.slot_occupied(slot.point):
                         continue
@@ -3769,7 +3796,7 @@ class CurrencyWars:
                     options = tuple(EquipmentOption(slot, frame.equipment_option(button), worn) for button in actions)
                     scanned[slot] = options
                     first = None if tried is not None else self._climb_first_equipment_option(
-                        board, original, options, inventory, launcher_recipient=launcher,
+                        board, original, options, inventory, startup_recipient=startup,
                     )
                     inventory_core = None
                     if not refused and first is None and not inventory_core_attempted:
@@ -3814,8 +3841,10 @@ class CurrencyWars:
                         if applied:
                             if first and frame.card_equipment(slot) == len(worn) + 1:
                                 kind = "首件输出成装" if tried.action.name in DAMAGE - BASIC else "首件成装"
+                                if board.stage == board.final_node and len(worn) == 2:
+                                    kind = "终战第三件成装"
                                 role = "核心" if slot.unit.name == board.core else "过渡输出"
-                                if slot == launcher:
+                                if slot == startup:
                                     role = "辅助"
                                 log.info(f"{board.stage} 冲阶已为{role}{slot.unit.name}优先确认{kind}「{tried.action.name}」")
                             reused += len(known) - len(scanned)
@@ -3886,8 +3915,13 @@ class CurrencyWars:
             option = replace(option, action=Equipment(action.name))
         frame, equipped = self._inventory_equipment_action(frame, board, option)
         if equipped:
-            role = "后台输出" if action.name == ORBITAL_CANNON else "核心"
-            log.info(f"{board.stage} 冲阶已从背包为{role}{option.slot.unit.name}确认首件输出成装「{action.name}」")
+            if action.name == LIGHT_SHIELD:
+                role, kind = "前排", "首件生存成装"
+            else:
+                role = ("后台输出" if action.name == ORBITAL_CANNON else
+                        "核心" if board.is_core(option.slot.unit.name) else "过渡输出")
+                kind = "终战第三件成装" if board.stage == board.final_node and len(option.worn) == 2 else "首件输出成装"
+            log.info(f"{board.stage} 冲阶已从背包为{role}{option.slot.unit.name}确认{kind}「{action.name}」")
         elif action.ingredients and frame.page == Page.BOARD and frame.stage == board.stage:
             self.equipment_deferred_stage = board.stage
         return frame, equipped
@@ -4201,7 +4235,7 @@ class CurrencyWars:
                     visible_parts = Counter(part for part in recipe.ingredients if part)
                     recipes = ui.A820_RECIPES if board.a820 else RECIPES
                     result = recipe.name or recipes.get(frozenset(recipe.ingredients))
-                    if not board.a820 and action.name == ORBITAL_CANNON and recipe.name != ORBITAL_CANNON:
+                    if not board.a820 and action.name in (ORBITAL_CANNON, LIGHT_SHIELD) and recipe.name != action.name:
                         return None
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):
