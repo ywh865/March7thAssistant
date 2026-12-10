@@ -9757,6 +9757,44 @@ def test_rank_climb_at_one_health_spends_on_recruitment_before_the_guide_level()
     assert not policy.should_refresh(team, 2, 6, experience_price=4)
 
 
+def test_rank_climb_leaves_money_to_find_aglaea_after_leveling():
+    from dynamic_guide import AGLAEA_LATE_GUIDE, _build_lineup
+
+    lineup = _build_lineup(AGLAEA_LATE_GUIDE, "", ("阿格莱雅", CORE.name), (BAILU.name, "赛飞儿"), ())
+    bench_fill = policy.Unit("赛飞儿", False, True, 1)
+    team = board(slot("front", 0, CORE), slot("back", 0, BAILU), slot("back", 1),
+                 slot("bench", 0, bench_fill), slot("bench", 1), slot("bench", 2),
+                 lineup=lineup, stage="3-4", final_node="3-7", level=8, exp=(18, 72),
+                 hp=26, recent_damage=21, used=2, capacity=2, gold=61, rank_climb=True)
+
+    assert team.purchases_to_level == 14
+    assert not policy.should_buy_exp(team, 4)
+    assert policy.should_refresh(team, 2, 5, experience_price=4)
+    assert not policy.should_refresh(team, 2, 6, experience_price=4)
+    assert not policy.should_refresh(replace(team, level=6), 2, 0, experience_price=4)
+
+    funded = replace(team, gold=69)
+    assert policy.should_buy_exp(funded, 4)
+    assert not policy.should_refresh(funded, 2, 0, experience_price=4)
+    assert policy.should_buy_exp(replace(team, rank_climb=False), 4)
+    carry = policy.Unit("阿格莱雅", True, False, 1, output=True, cost=5)
+    assert policy.should_buy_exp(replace(team, slots=(replace(team.slots[0], unit=carry), *team.slots[1:])), 4)
+
+
+def test_rank_climb_reserves_the_cost_of_aglaeas_first_copy_at_final_shop():
+    from dynamic_guide import AGLAEA_LATE_GUIDE, _build_lineup
+
+    lineup = _build_lineup(AGLAEA_LATE_GUIDE, "", ("阿格莱雅", CORE.name), (BAILU.name,), ())
+    team = board(slot("front", 0, CORE), slot("back", 0, replace(BAILU, stars=2)),
+                 slot("bench", 0), slot("bench", 1), lineup=lineup, stage="3-7", final_node="3-7",
+                 level=9, hp=26, used=2, capacity=2, gold=7, rank_climb=True)
+    offer = policy.Offer("阿格莱雅", 5, (200, 260), 0, front=True, back=False)
+
+    assert policy.should_refresh(team, 2, 0, experience_price=4)
+    assert not policy.should_refresh(replace(team, gold=6), 2, 0, experience_price=4)
+    assert policy.shop_purchase(replace(team, gold=5), (offer,), experience_price=4) == offer
+
+
 @pytest.mark.parametrize("stage,level,floor", [("2-4", 5, 6), ("3-1", 6, 8)])
 def test_rank_climb_saves_for_population_without_a_guide_search_level(stage, level, floor):
     carry = policy.Unit("景元", True, False, 2)

@@ -168,6 +168,8 @@ EQUIPMENT_SPREAD_HP = 80
 CLIMB_EARLY_REFRESH_LIMIT = 2
 CLIMB_LAST_CHANCE_REFRESH_LIMIT = 12
 CLIMB_FINAL_REFRESH_LIMIT = 32
+CLIMB_LATE_CARRY_COSTS = {"阿格莱雅": 5}
+CLIMB_LATE_CARRY_SEARCH_RESERVE = 8  # 升到九级后留四次常规报价的搜索预算，另留买第一张的费用。
 STRATEGY_NAMES = {
     DEFAULT_STRATEGY: "默认",
     HIGH_ANAXA: "连击那刻夏",
@@ -1482,6 +1484,8 @@ def _experience_reserve(board: Board) -> int:
     plane, _, final = _progress(board)
     if final:
         return 0
+    if board.level == 8 and (carry_cost := _climb_late_carry_cost(board)) is not None:
+        return carry_cost + CLIMB_LATE_CARRY_SEARCH_RESERVE
     pressure = _quality_pressure(board)
     if board.hp is not None and board.hp <= 45:
         return 2 if pressure >= 3 else 0
@@ -2621,6 +2625,16 @@ def _climb_under_lethal_pressure(board: Board) -> bool:
     return board.hp is not None and (board.hp <= 25 or board.hp <= 40 and board.recent_damage >= 8)
 
 
+def _climb_late_carry_cost(board: Board) -> int | None:
+    """九级搜牌攻略在第三位面的首张五费主力预算。"""
+    if (not board.rank_climb or board.lineup is None or board.lineup.shop_search_level != 9
+            or _progress(board)[0] != 3 or (board.level or 0) < 7 or board.deployment_deferred
+            or not board.has_bench_space or board.used >= board.capacity and len(board.empty_bench) < 2
+            or _owned(board, board.core)):
+        return None
+    return CLIMB_LATE_CARRY_COSTS.get(board.core)
+
+
 def _climb_checkpoint_pair(board: Board) -> Offer | None:
     """速升攻略到指定人口时，找已上阵、确认只差一张的低费核心。"""
     checkpoint = board.lineup.shop_search_checkpoint
@@ -2721,6 +2735,7 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         return False
     urgent = board.hp is not None and board.hp <= 55
     pressure = _quality_pressure(board)
+    late_carry_cost = _climb_late_carry_cost(board)
     open_bench = len(board.empty_bench)
     needed = []
     targets = _search_targets(board)
@@ -2809,16 +2824,18 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         # 攻略要求先升人口。血量吃紧又买不起一级时，有限试搜防止继续掉血。
         # 已接近升级所需金币时，保住下一节点的升级机会。
         close_to_expansion = expand is not None and board.gold + price >= expand and board.hp > 25
-        # 第三位面可能一战出局时，买不起一级便优先寻找当场补强。
+        # 血量和近期掉血提示风险时，九级预算不足也可在现有商店提前搜第一张。
+        late_carry_search = late_carry_cost is not None and _climb_under_lethal_pressure(board)
         critical_chase = (board.rank_climb and plane == 3 and not board.core_ready
-                          and board.hp <= max(10, board.recent_damage))
+                          and (board.hp <= max(10, board.recent_damage) or late_carry_search))
         before_search_limit = 6 if critical_chase else 2
-        if not immediate_merge and (not urgent or funded_expansion or close_to_expansion
+        if not immediate_merge and (not urgent or funded_expansion or (close_to_expansion and not late_carry_search)
                                     or refreshes >= before_search_limit):
             return False
     if funded_expansion and not immediate_merge and _late_expansion_can_recruit(board, experience_price):
         return False
-    purchase_budget = min(final_upgrades.get(name, COSTS.get(name, 2)) for name, _ in needed)
+    prices = {board.core: late_carry_cost} if late_carry_cost is not None else {}
+    purchase_budget = min(final_upgrades.get(name, prices.get(name, COSTS.get(name, 2))) for name, _ in needed)
     reserve = 7 if plane == 1 else 5
     if core_missing_quality:
         reserve = min(reserve, 4)
