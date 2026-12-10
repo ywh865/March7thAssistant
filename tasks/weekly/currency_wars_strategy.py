@@ -2621,6 +2621,29 @@ def _climb_under_lethal_pressure(board: Board) -> bool:
     return board.hp is not None and (board.hp <= 25 or board.hp <= 40 and board.recent_damage >= 8)
 
 
+def _climb_checkpoint_pair(board: Board) -> Offer | None:
+    """速升攻略到指定人口时，找已上阵、确认只差一张的低费核心。"""
+    checkpoint = board.lineup.shop_search_checkpoint
+    if not checkpoint or board.hp is None or board.hp > 65 or board.used != board.capacity:
+        return None
+    level, name = checkpoint
+    if board.level != level or not board.is_core(name):
+        return None
+    copies = _owned(board, name)
+    if len(copies) != 2 or not _field_merge_ready(copies):
+        return None
+    deployed = next(slot.unit for slot in copies if slot.zone != "bench")
+    cost = COSTS.get(name)
+    if cost is None:
+        observed = {slot.unit.cost for slot in copies if slot.unit.cost is not None}
+        if len(observed) != 1:
+            return None
+        cost = observed.pop()
+    if cost not in (1, 2):
+        return None
+    return Offer(name, cost, (0, 0), 0, deployed.front, deployed.back)
+
+
 def _climb_final_upgrade_costs(board: Board, offers: tuple[Offer, ...] | None = None, *,
                                open_bench: int | None = None) -> dict[str, int]:
     """冲阶终战的额外搜牌目标：给已上阵的一星攻略角色补二星。"""
@@ -2664,6 +2687,11 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
     if board.gold is None or price < 0:
         return False
     plane, node, final = _progress(board)
+    if (board.rank_climb and not final and refreshes < CLIMB_EARLY_REFRESH_LIMIT
+            and (plane, node) >= (1, 4) and (offer := _climb_checkpoint_pair(board)) is not None
+            and board.gold >= price + offer.cost + 2
+            and _high_purchase(replace(board, gold=board.gold - price), (offer,), experience_price, None) == offer):
+        return True
     last_chance_limit = 6 if plane == 2 else CLIMB_LAST_CHANCE_REFRESH_LIMIT
     if (board.rank_climb and plane >= 2 and not final and board.hp is not None
             and 0 < board.hp <= max(5, min(25, board.recent_damage)) and refreshes < last_chance_limit):

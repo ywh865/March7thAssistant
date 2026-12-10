@@ -1915,6 +1915,7 @@ class CurrencyWars:
         occupied, capacity = frame.capacity
         board_page = frame.page
         a820 = bool(self.lineup and self.lineup.a820)
+        checkpoint = self.lineup.shop_search_checkpoint if self.rank_climb and self.lineup else None
         scanned = []
         for slot in slots:
             if front_only and (slot.zone != "front" or frame.assigned_halo(slot.point)):
@@ -2006,7 +2007,8 @@ class CurrencyWars:
             final_climb_upgrade = (self.rank_climb and self.lineup and not a820 and slot.zone != "bench"
                                    and frame.stage == BOSS_STAGES[self.mode][-1] and stars == 1
                                    and name in self.lineup.preferences and name not in strategy.COSTS)
-            cost = frame.card_cost(slot) if final_climb_upgrade or a820 and slot.zone == "bench" else None
+            checkpoint_copy = checkpoint is not None and name == checkpoint[1] and stars == 1
+            cost = frame.card_cost(slot) if final_climb_upgrade or checkpoint_copy or a820 and slot.zone == "bench" else None
             unit = strategy.Unit(name, front, back, stars, output, equipment=equipped, cost=cost)
             scanned.append(replace(slot, unit=unit))
         if (self.rank_climb and self.lineup and not a820 and not (front_only or bench_only)
@@ -3519,11 +3521,16 @@ class CurrencyWars:
         if len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn):
             return None
         stock = Counter(name for _, name in inventory if name)
-        ready = tuple(option for option in options if option.slot == slot and option.worn == worn and option.action.name
-                      and not (Counter(option.action.ingredients or (option.action.name,)) - stock))
+        ready = []
+        for option in options:
+            if option.slot != slot or option.worn != worn or not option.action.name:
+                continue
+            requirements = CurrencyWars._equipment_requirements(option.action)
+            if requirements and not requirements - stock:
+                ready.append(option)
         if launcher and not worn:
             launchers = [option for option in ready if option.action.name == "电磁弹射器"
-                         and Counter(option.action.ingredients) == Counter({"和平手枪": 1, "轮滑鞋": 1})]
+                         and CurrencyWars._equipment_requirements(option.action) == Counter({"和平手枪": 1, "轮滑鞋": 1})]
             return launchers[0] if len(launchers) == 1 else None
         # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
         damage_gear = DAMAGE - BASIC

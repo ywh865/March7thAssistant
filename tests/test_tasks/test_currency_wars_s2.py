@@ -9654,6 +9654,27 @@ def test_dynamic_guide_searches_for_two_star_carry_before_resuming_leveling():
     assert policy.should_refresh(replace(upgraded, level=9), 2, 0)
 
 
+def test_rank_climb_can_buy_one_more_refresh_for_a_verified_checkpoint_pair():
+    carry = policy.Unit("景元", True, True, 1, output=True, cost=1)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,), ((carry.name, 2),),
+                          frozenset((carry.name,)), shop_search_level=9, shop_search_checkpoint=(6, carry.name))
+    deployed = slot("front", 0, carry), slot("back", 0, BAILU)
+    team = board(*deployed, slot("bench", 0, carry), slot("bench", 1), rank_climb=True,
+                 lineup=lineup, stage="1-6", final_node="3-7", hp=58, used=2, capacity=2,
+                 level=6, exp=(2, 40), gold=6)
+    offer = policy.Offer(carry.name, 1, (200, 260), 0, front=True, back=True)
+
+    assert policy.should_refresh(team, 2, 1, experience_price=4)
+    assert policy.shop_purchase(replace(team, gold=4), (offer,), experience_price=4) == offer
+    assert not policy.should_refresh(replace(team, gold=4), 2, 1, experience_price=4)
+    assert not policy.should_refresh(team, 2, 2, experience_price=4)
+    assert not policy.should_refresh(replace(team, level=5), 2, 1, experience_price=4)
+    ambiguous = replace(team, slots=(*deployed, slot("bench", 0, replace(carry, cost=2)), team.slots[-1]))
+    assert not policy.should_refresh(ambiguous, 2, 1, experience_price=4)
+    single_copy = replace(team, slots=(*deployed, slot("bench", 0), team.slots[-1]))
+    assert not policy.should_refresh(single_copy, 2, 1, experience_price=4)
+
+
 def test_late_full_team_can_level_and_recruit_even_without_a_ready_substitute():
     lineup = policy.Lineup(("景元",), ("景元",), ("长夜月",), (("景元", 2),), frozenset(("景元",)))
     carry = policy.Unit("景元", True, False, 1)
@@ -12173,6 +12194,25 @@ def test_rank_climb_defers_extra_empty_support_menus_only_with_a_stable_carry(
     assert open_menu.call_count == expected_menus
     last_support = supports[-1]
     assert ((last_support.unit.name, last_support.point) in war.equipment_checks) == (expected_menus == 6)
+
+
+@pytest.mark.parametrize("parts,stock,expected", (
+    ((None, "轮滑鞋"), ("折叠小刀", "轮滑鞋"), True),
+    ((None, "和平手枪"), ("折叠小刀", "轮滑鞋"), False),
+    ((None, "轮滑鞋"), ("和平手枪", "轮滑鞋"), False),
+))
+def test_rank_climb_first_core_recipe_requires_available_verified_materials(world, parts, stock, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    carry = slot("front", 0, replace(CORE, output=True, equipment=0))
+    team = board(carry, stage="1-6", rank_climb=True, lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    snapshot = page(Page.BOARD, stage=team.stage, card_equipment=lambda _: 0)
+    inventory = tuple(((1844, 248 + i * 77), item) for i, item in enumerate(stock))
+    option = EquipmentOption(carry, Equipment("火力风暴潮", parts, (1010, 656)), ())
+
+    assert world.war._climb_first_equipment_option(team, snapshot, (option,), inventory) == (
+        option if expected else None
+    )
 
 
 @pytest.mark.parametrize("item,parts,worn", (
