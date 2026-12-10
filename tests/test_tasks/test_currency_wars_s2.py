@@ -12181,6 +12181,47 @@ def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
     assert world.war._climb_inventory_option(team, frame, core, (), stock) is None
 
 
+@pytest.mark.parametrize("state,expected", (
+    ("absent", True), ("bench", False), ("field", False), ("one_star", False),
+    ("final", False), ("outside_lineup", False), ("not_output", False),
+))
+def test_rank_climb_prioritizes_early_gear_for_a_confirmed_two_star_transition(world, state, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    transition = slot("front", 1, policy.Unit("镜流", True, False, 1 if state == "one_star" else 2,
+                                             output=state != "not_output", equipment=0))
+    eventual_carry = policy.Unit("风堇·云边拾暖", True, True, 1, output=True, equipment=0)
+    core = slot("bench" if state == "bench" else "front", 0, eventual_carry)
+    members = (transition, core) if state in {"bench", "field"} else (transition,)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(eventual_carry.name,),
+                     front=(eventual_carry.name,) if state == "outside_lineup" else
+                     (eventual_carry.name, transition.unit.name))
+    stage = "2-7"
+    team = board(*members, rank_climb=True, lineup=lineup, stage=stage,
+                 final_node=stage if state == "final" else "3-7")
+    frame = page(Page.BOARD, stage=stage, capacity=(team.used, team.capacity),
+                 slot_occupied=lambda point: point == transition.point, card_equipment=lambda _: 0)
+    stock = (((1844, 248), "火力风暴潮"),)
+    option = EquipmentOption(transition, Equipment("火力风暴潮"), ())
+    expected_option = option if expected else None
+
+    assert world.war._first_core_equipment_option(team, frame, (option,), stock) == expected_option
+    assert world.war._climb_inventory_option(team, frame, transition, (), stock) == expected_option
+
+
+@pytest.mark.parametrize("change", ("different_stage", "capacity", "empty_slot", "gear_count", "unknown_material"))
+def test_rank_climb_transition_inventory_path_rechecks_board_and_stock(world, change):
+    transition = slot("front", 0, CORE)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("风堇·云边拾暖",))
+    team = board(transition, rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD, stage="1-4" if change == "different_stage" else team.stage,
+                 capacity=(team.used, team.capacity + int(change == "capacity")),
+                 slot_occupied=lambda _: change != "empty_slot", card_equipment=lambda _: int(change == "gear_count"))
+    stock = (((1844, 248), "折叠小刀"), ((1844, 325), None if change == "unknown_material" else "轮滑鞋"))
+
+    assert world.war._climb_inventory_option(team, frame, transition, (), stock) is None
+
+
 @pytest.mark.parametrize("stock,ingredients,card_gear,worn,output,multi,expected", (
     (("火力风暴潮",), (), 0, (), True, False, True),
     (("折叠小刀", "轮滑鞋"), ("折叠小刀", "轮滑鞋"), 0, (), True, False, True),

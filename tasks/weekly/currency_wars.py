@@ -3469,12 +3469,29 @@ class CurrencyWars:
         return reusable
 
     @staticmethod
+    def _climb_damage_recipient(board):
+        """找出可以优先获得首件输出装的已部署角色。"""
+        if not board.rank_climb or board.a820 or board.lineup is None or len(board.cores) != 1:
+            return None
+        owned = strategy._owned(board, board.core)
+        if owned:
+            return next((slot for slot in owned if slot.zone != "bench" and slot.unit.is_output
+                         and strategy._zone_allowed(board, slot.unit, slot.zone)), None)
+        if not board.stage.startswith(("1-", "2-")) or board.stage == board.final_node:
+            return None
+        # 主力未到场时，先给会留在攻略阵容里的二星前台输出一件成装。
+        return next((slot for name in board.lineup.front for slot in board.field
+                     if slot.zone == "front" and not slot.blocked and slot.unit
+                     and slot.unit.name == name and slot.unit.is_output and (slot.unit.stars or 0) >= 2
+                     and strategy._zone_allowed(board, slot.unit, slot.zone)), None)
+
+    @staticmethod
     def _first_core_equipment_option(board, frame, options, inventory):
-        if not options or not board.rank_climb or len(board.cores) != 1:
+        if not options:
             return None
         slot = options[0].slot
         worn = options[0].worn
-        if (slot.unit.name != board.core or not slot.unit.is_output or len(worn) >= 3
+        if (slot != CurrencyWars._climb_damage_recipient(board) or len(worn) >= 3
                 or None in worn or frame.card_equipment(slot) != len(worn)):
             return None
         # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
@@ -3487,7 +3504,8 @@ class CurrencyWars:
             if choices:
                 return choices[0]
         # 仍有输出装可配或材料未认清时，留给全队流程核查，避免提前消耗输出配方的材料。
-        if (worn or sum(stock.values()) != len(inventory) or frame.spare_inventory_items() or damage_gear.intersection(stock)
+        if (slot.unit.name != board.core or worn or sum(stock.values()) != len(inventory)
+                or frame.spare_inventory_items() or damage_gear.intersection(stock)
                 or any(name in damage_gear and not (Counter(parts) - stock) for parts, name in RECIPES.items())):
             return None
         opening_gear = (SPEED | OPENING) - BASIC
@@ -3496,10 +3514,8 @@ class CurrencyWars:
 
     @staticmethod
     def _climb_inventory_option(board, frame, slot, worn, inventory):
-        """推荐页没有可用成装时，只补已核对上阵的单核心的首件输出装。"""
-        if (not board.rank_climb or board.a820 or len(board.cores) != 1 or slot not in board.field
-                or not slot.unit or slot.unit.name != board.core or not slot.unit.is_output
-                or not strategy._zone_allowed(board, slot.unit, slot.zone)):
+        """推荐页没有可用成装时，补已核对上阵输出的首件输出装。"""
+        if slot is None or slot != CurrencyWars._climb_damage_recipient(board):
             return None
         if (frame.page != Page.BOARD or frame.stage != board.stage
                 or frame.capacity != (board.used, board.capacity) or not frame.slot_occupied(slot.point)
@@ -3583,8 +3599,10 @@ class CurrencyWars:
                     break
                 if (board.rank_climb and not inventory_core_attempted and len(inventory) == 1
                         and inventory[0][1] in DAMAGE - BASIC):
-                    # 唯一输出成装可以直接给尚未配装的核心，先复核卡位和身份。
-                    core = next((slot for slot in candidates if slot.unit.name == board.core), None)
+                    # 唯一输出成装可以直接给尚未配装的当前主力，先复核卡位和身份。
+                    core = self._climb_damage_recipient(board)
+                    if core not in candidates:
+                        core = None
                     identity = self._cached_identity(frame, core) if core and frame.slot_occupied(core.point) else None
                     if identity and identity.name == core.unit.name:
                         option = self._climb_inventory_option(board, frame, core, (), inventory)
@@ -3692,7 +3710,8 @@ class CurrencyWars:
                         if applied:
                             if first_core and frame.card_equipment(slot) == len(worn) + 1:
                                 kind = "首件输出成装" if tried.action.name in DAMAGE - BASIC else "首件成装"
-                                log.info(f"{board.stage} 冲阶已为核心{slot.unit.name}优先确认{kind}「{tried.action.name}」")
+                                role = "核心" if slot.unit.name == board.core else "过渡输出"
+                                log.info(f"{board.stage} 冲阶已为{role}{slot.unit.name}优先确认{kind}「{tried.action.name}」")
                             reused += len(known) - len(scanned)
                             reusable = self._equipment_reusable_options(board, original, frame, tried, known)
                             break
@@ -3772,6 +3791,10 @@ class CurrencyWars:
              and (not board.rank_climb or strategy._zone_allowed(board, slot.unit, slot.zone))),
             key=lambda slot: strategy.slot_priority(board, slot.unit, slot.zone), reverse=True,
         )
+        carry = self._climb_damage_recipient(board)
+        if carry in candidates:
+            candidates.remove(carry)
+            candidates.insert(0, carry)
         previous = self.climb_last_fight
         previous_hp = previous.hp if previous is not None else None
         # 续局后没有上一场血量，只在确认满血时按稳定阵容处理。
