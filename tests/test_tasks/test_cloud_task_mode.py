@@ -281,6 +281,7 @@ PC_TASK_HANDLERS = {
     "purefiction": "challenge.start",
     "apocalyptic": "challenge.start",
     "currencywarsloop": "CurrencyWars.return_value.start",
+    "currencywarsrank": "CurrencyWars.return_value.start",
     "currencywarstemp": "CurrencyWars.return_value.start",
     "divergentloop": "DivergentUniverse.return_value.start",
     "divergenttemp": "DivergentUniverse.return_value.start",
@@ -327,7 +328,21 @@ def test_pc_command_dispatches_to_expected_handler(runner, action):
         handler.assert_called_once_with(category="universe")
     if action in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
         handler.assert_called_once_with(resume=True)
+    if action == "currencywarsrank":
+        handler.assert_called_once_with(climb=True)
+        runner.game.prepare_local_takeover.assert_called_once()
     runner.publish_status.assert_not_called()
+
+
+def test_pc_rank_dispatch_passes_confirmed_resume_guide(runner):
+    guide = "【4连击4召唤】景元速通套组|5级搜牌"
+    start = runner.CurrencyWars.return_value.start
+    start.return_value = True
+
+    assert runner.main(action="currencywarsrank", handoff_guide=guide) is True
+
+    start.assert_called_once_with(climb=True, handoff_guide=guide)
+    runner.game.prepare_local_takeover.assert_called_once()
 
 
 @pytest.mark.parametrize("action,mode", [("story-route", "story"), ("chest-route", "chest")])

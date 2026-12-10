@@ -75,6 +75,12 @@ class Lineup:
     # 丹恒·饮月上阵时，「双龙吟」要加入的羁绊。
     dragon_bond: str | None = None
     a820: bool = False
+    # 局内攻略建议开始付费搜牌的人口等级。
+    shop_search_level: int | None = None
+    # 局内攻略可要求在较早的人口等级先把指定角色升到二星。
+    shop_search_checkpoint: tuple[int, str] | None = None
+    # 局内攻略明确到二星停搜时，冲阶后期留少量刷新给尚未到场的成型角色。
+    complete_guide_formation: bool = False
 
     @property
     def core(self) -> str:
@@ -153,6 +159,9 @@ LINEUPS = {
 # 那刻夏穿满三件。
 EQUIPMENT_FOCUS = {HIGH_ANAXA: frozenset((CORE, "昔涟", BACK_LEAD))}
 EQUIPMENT_SPREAD_HP = 80
+CLIMB_EARLY_REFRESH_LIMIT = 2
+CLIMB_LAST_CHANCE_REFRESH_LIMIT = 12
+CLIMB_FINAL_REFRESH_LIMIT = 32
 STRATEGY_NAMES = {
     DEFAULT_STRATEGY: "默认",
     HIGH_ANAXA: "连击那刻夏",
@@ -230,6 +239,9 @@ class Board:
     transition_interest_floor: int | None = None
     replaced_transitions: frozenset[str] = frozenset()
     cyrene_perpetual_ready: bool = False
+    sold_reserves: frozenset[str] = frozenset()
+    rank_climb: bool = False
+    deployment_deferred: bool = False
 
     @property
     def core(self) -> str:
@@ -290,6 +302,10 @@ class Board:
     def front_output_count(self) -> int:
         return sum(slot.zone == "front" and slot.unit is not None and (slot.unit.is_output or self.is_core(slot.unit.name))
                    for slot in self.field)
+
+    @property
+    def front_real_output_count(self) -> int:
+        return sum(1 for slot in self.field if slot.zone == "front" and slot.unit and slot.unit.is_output)
 
     @property
     def empty_bench(self) -> tuple[Slot, ...]:
@@ -494,13 +510,13 @@ def can_move(board: Board, source: Slot, target: Slot, *, replacing_same_name=Fa
     if not _zone_allowed(board, unit, target.zone):
         return False
     if source.zone == "bench":
-        return board.used < board.capacity and all(
+        return unit.name not in board.rejected_recruits and board.used < board.capacity and all(
             slot.unit is None or slot.unit.name != unit.name for slot in board.field
         )
     if source.zone == "front" and target.zone == "back":
         # 真输出计数：辅助核心(星期日 output=False)被 front_output_count 算成输出时，
         # 会把前台唯一真输出误判成"还有第二个输出"而放行退到后台，最终前台全是辅助。
-        real_outputs = sum(s.zone == "front" and s.unit and s.unit.is_output for s in board.field)
+        real_outputs = board.front_real_output_count
         return board.front_count > 1 and (not (unit.is_output or board.is_core(unit.name)) or real_outputs > 1)
     return True
 
@@ -827,7 +843,7 @@ def deployment(board: Board, *, overflow=False) -> tuple[Move, ...]:
     competitors = tuple(s for s in front if s.unit and (
         is_competitor(s.unit) or not overflow and _prefers_back(board, s.unit.name)
     ))
-    has_rear_sustain = any(s.unit and s.unit.name in board.sustain for s in rear)
+    rear_sustain = sum(1 for slot in rear if slot.unit and slot.unit.name in board.sustain)
 
     if not overflow and spare is not None:
         for deployed in sorted(board.field, key=lambda s: s.unit is not None and board.is_core(s.unit.name),
@@ -892,7 +908,7 @@ def deployment(board: Board, *, overflow=False) -> tuple[Move, ...]:
                     # 否则 _next_deployment 姓名不符清空计划、本节点暂缓部署。
                     stored = replace(spare, occupied=True, unit=yielding.unit)
                     return ((yielding, spare), (source, _empty(yielding)), (stored, _empty(source)))
-    if board.lineup and not overflow and not has_rear_sustain:
+    if board.lineup and not overflow and not rear_sustain:
         reserve = next((s for s in front if s.unit and s.unit.name in board.sustain and s.unit.back
                         and not board.is_core(s.unit.name)), None)
         if reserve is not None and (target := next((s for s in rear if can_move(board, reserve, s)), None)):
@@ -986,8 +1002,13 @@ def deployment(board: Board, *, overflow=False) -> tuple[Move, ...]:
                     continue
                 # 前台唯一真输出不能被换下，除非换上来的是真输出。
                 # 这里必须数真 is_output：辅助核心(如星期日)被 front_output_count 计入会误判成"还有输出"。
-                real_outputs = sum(s.zone == "front" and s.unit and s.unit.is_output for s in board.field)
+                real_outputs = board.front_real_output_count
                 if victim.zone == "front" and unit.is_output and real_outputs == 1 and not adds_output:
+                    continue
+                if (board.rank_climb and victim.zone == "back" and unit.name in board.sustain
+                        and rear_sustain == 1 and not (zone == "back" and source.unit.name in board.sustain)
+                        and not (need_output and adds_output)):
+                    # 不用非生存角色换掉后台唯一生存位，下一轮会把刚换下的角色再拉回后台。
                     continue
                 combo_delta = 0
                 if board.lineup:
@@ -1008,6 +1029,17 @@ def deployment(board: Board, *, overflow=False) -> tuple[Move, ...]:
                 equipped_loss = 16 * (unit.equipment or 0) if board.lineup else 0
                 gain = (incoming - slot_priority(board, unit, victim.zone) + combo_delta
                         + 35 * (victim in competitors) - equipped_loss)
+                if (board.lineup and victim.zone == "front" and unit.name in board.lineup.guide_front
+                        and zone == "back" and empty is not None):
+                    # 换下攻略前台后，补位的可能是已有的后台角色。按补位后的分数比较整个换人方案。
+                    newcomer = replace(empty, occupied=True, unit=source.unit)
+                    projected_slots = tuple(newcomer if s == empty else _empty(s) if s in (victim, source) else s
+                                            for s in board.slots)
+                    projected = replace(board, slots=projected_slots)
+                    projected_rear = tuple(s for s in projected.slots if s.zone == "back")
+                    if fill := _front_vacancy_source(projected, projected_rear):
+                        gain -= max(0, slot_priority(projected, fill.unit, "back")
+                                    - slot_priority(projected, fill.unit, "front"))
                 for shifted in shifts:
                     if shifted is None:
                         moves = ((victim, spare), (source, empty or _empty(victim)))
@@ -1177,7 +1209,7 @@ def _a820_deployment(board: Board, *, overflow=False) -> tuple[Move, ...]:
                     continue
                 if board.front_count - (victim.zone == "front") + (zone == "front") == 0:
                     continue
-                real_outputs = sum(s.zone == "front" and s.unit and s.unit.is_output for s in board.field)
+                real_outputs = board.front_real_output_count
                 if victim.zone == "front" and front_damage(unit) and real_outputs == 1 and not adds_output:
                     continue
                 if (source.unit.name == board.core and not board.core_upgraded
@@ -1267,6 +1299,47 @@ def experience_purchases(experience: tuple[int, int] | None, per_purchase: int =
     return (required - current + per_purchase - 1) // per_purchase
 
 
+def _guide_search_checkpoint(board: Board) -> str | None:
+    checkpoint = board.lineup.shop_search_checkpoint if board.lineup else None
+    if checkpoint is None or board.hp is None or board.hp <= 55 or not board.has_bench_space:
+        return None
+    level, name = checkpoint
+    if board.level == level and board.stage != board.final_node and not board.core_upgraded_for(name):
+        return name
+    return None
+
+
+def _climb_population_floor(board: Board) -> int:
+    """冲阶已有二星主力或过渡输出时，第二和第三位面优先积攒人口预算。"""
+    if not board.rank_climb:
+        return 0
+    plane, _, final = _progress(board)
+    floor = {2: 6, 3: 8}.get(plane, 0)
+    if final or not floor:
+        return 0
+    if board.core_ready:
+        return floor
+    if board.lineup and board.lineup.shop_search_level is None and any(
+            s.zone == "front" and s.unit and s.unit.is_output and (s.unit.stars or 0) >= 2
+            for s in board.field):
+        return floor
+    return 0
+
+
+def _late_expansion_can_recruit(board: Board, price: int | None) -> bool:
+    """资金够升级和补位时，允许先扩容，再从商店找人。"""
+    plane, _, final = _progress(board)
+    purchases = board.purchases_to_level
+    if (final or price != 4 or board.level is None
+            or board.hp is None or board.gold is None or not purchases or not board.has_bench_space):
+        return False
+    if not (plane == 3 and board.level in (6, 7, 8) or board.level < _climb_population_floor(board)):
+        return False
+    recruit_reserve = 8  # 给升人口后的刷新和招募留出费用。
+    return (board.gold >= purchases * price + _experience_reserve(board) + recruit_reserve
+            and any(s.zone != "bench" and not s.occupied and not s.blocked for s in board.slots))
+
+
 def _can_expand(board: Board, price: int | None) -> bool:
     if not board.a820:
         if board.lineup and _progress(board)[:2] < board.lineup.level_from:
@@ -1274,8 +1347,19 @@ def _can_expand(board: Board, price: int | None) -> bool:
         if not (price == 4 and board.level is not None and board.level < 10
                 and board.front_count > 0 and board.used == board.capacity):
             return False
-        # 攻略停搜后直接升人口，新开的位置再找关键辅助补上；其余情况要有能上场的候补才升。
-        return _open_field_count(board) > 0 or search_settled(board)
+        if board.rank_climb and board.stage and board.stage == board.final_node and not any(
+                slot.zone != "bench" and not slot.occupied and not slot.blocked for slot in board.slots):
+            # 终战棋盘已满，升级也不能再上人。金币留给当场能升星的角色。
+            return False
+        if _guide_search_checkpoint(board) is not None:
+            return False
+        # 攻略要求先升级商店时，满编后也可以先升级，再补新打开的位置。
+        search_level = board.lineup.shop_search_level if board.lineup else None
+        if search_level is not None and board.level < search_level:
+            if any(s.zone != "bench" and not s.occupied and not s.blocked for s in board.slots):
+                return True
+        return (_open_field_count(board) > 0 or search_settled(board)
+                or board.lineup is not None and _late_expansion_can_recruit(board, price))
     if board.stage in ("1-1", "1-2", "1-3") and (
             board.hp is None or board.hp > A820_CRITICAL_HP):
         return False
@@ -1723,6 +1807,16 @@ def _merge_ready(copies: tuple[Slot, ...]) -> bool:
     return sum(slot.unit.stars == 1 for slot in copies) >= 2
 
 
+def _field_merge_ready(copies: tuple[Slot, ...]) -> bool:
+    if not _merge_ready(copies):
+        return False
+    if any(slot.zone != "bench" and slot.unit.stars == 1 for slot in copies):
+        return True
+    # 候补席合出的二星只有能和场上的二星连锁升到三星时，才立即补强阵容。
+    two_star = tuple(slot for slot in copies if slot.unit.stars == 2)
+    return len(two_star) >= 2 and any(slot.zone != "bench" for slot in two_star)
+
+
 def _a820_anaxa_missing(board: Board, copies: tuple[Slot, ...]) -> int | None:
     """Return the number of one-star copies needed for a confirmed three-star upgrade."""
     stars = tuple(slot.unit.stars for slot in copies)
@@ -1784,7 +1878,11 @@ def has_merge_pair(board: Board) -> bool:
     names = lineup.preferences if lineup.combo_goal else tuple(name for name, _ in lineup.stars)
     if _a820_anaxa_two_star_pair(board, _owned(board, board.core)):
         return True
-    return any(_merge_ready(_owned(board, name)) for name in names)
+    stabilize = _climb_early_upgrade(board)
+    if stabilize is not None and _merge_ready(_owned(board, stabilize[0])):
+        return True
+    return (any(_merge_ready(_owned(board, name)) for name in names)
+            or any(_merge_ready(_owned(board, name)) for name in _climb_final_upgrade_costs(board)))
 
 
 def _high_target(board: Board, name: str, stars: int, copies: tuple[Slot, ...]) -> int:
@@ -2001,6 +2099,9 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
     can_deploy = board.used < board.capacity or open_bench >= 2
     targets = dict(lineup.stars)
     preferences = lineup.preferences
+    formation = _climb_formation_targets(board)
+    final_upgrades = _climb_final_upgrade_costs(board, offers)
+    stabilize = _climb_early_upgrade(board)
     level_budget = _upgrade_budget(board, experience_price)
     expand = level_budget is not None and board.gold >= level_budget
     economy = 0 if urgent or final else 2 if plane == 1 else 4
@@ -2028,11 +2129,22 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
             skip(offer, "备战席已满且买入无法立即合成")
             continue
         preferred = name in preferences
+        stabilizing = stabilize is not None and name == stabilize[0]
+        if not preferred and not stabilizing and name in board.sold_reserves:
+            skip(offer, "本节点已出售此过渡角色")
+            continue
+        if board.rank_climb and board.deployment_deferred and not preferred and not stabilizing:
+            skip(offer, "本节点部署暂缓，跳过无法立即上阵的过渡角色")
+            continue
         unit = _potential_offer(board, offer)
         if offer.stars > 1 and offer.stars > best_star and can_deploy and (board.is_core(name) or preferred):
             value = 139 if board.is_core(name) else 105
         elif copies:
-            if name in targets:
+            if name in final_upgrades:
+                target = max(2, targets.get(name, 2))
+            elif stabilizing:
+                target = 2
+            elif name in targets:
                 target = targets[name]
             elif not preferred:
                 # 阵容外的卡会立即出售，不为它们买同名卡。
@@ -2054,13 +2166,20 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
                 skip(offer, "保留最后一格供调位，买入无法立即合成")
                 continue
             if final and not merging:
-                skip(offer, "终局暂缓购入不能立即合成的同名卡")
-                continue
+                remaining = final_upgrades.get(name)
+                if remaining is None or board.gold < remaining:
+                    skip(offer, "终局暂缓购入不能立即合成的同名卡")
+                    continue
             if offer.cost >= 4 and not merging and (plane == 1 or name not in field and not board.core_ready):
                 skip(offer, "当前阶段暂缓购入不能立即合成的高费同名卡")
                 continue
             # 最优先核对能立即到账的升星。高费辅助的对子和单张仍留出人口预算。
-            if merging:
+            if stabilizing and (merging or board.gold >= stabilize[1] + _climb_early_reserve(board)):
+                value = 119 if merging else 92
+            elif stabilizing and not preferred:
+                skip(offer, "补强后需保留人口预算")
+                continue
+            elif merging:
                 value = 118 if core_two or board.is_core(name) else 100 if name in field else 83
             else:
                 value = 94 if core_two else 80 if board.is_core(name) else 58 if name in field else 43
@@ -2075,7 +2194,7 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
                 if name == "希露瓦" and plane == 1 and deployed_healer and board.front_output_count:
                     value = 89
             elif preferred:
-                key = name in lineup.key_supports
+                key = name in lineup.key_supports or name in formation
                 if holds >= 5 and board.used == board.capacity and name not in targets and not key:
                     skip(offer, "已满编且候补较多，暂缓未设追星目标的角色")
                     continue
@@ -2087,8 +2206,8 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
                     value += 19
                 if name in COMBO_SUPPORT and len(field & set(COMBO_SUPPORT)) < 4:
                     value += 12
-                if key and search_settled(board):
-                    # 攻略九人口的关键辅助：停搜后见到就买，换下白露、缇宝等过渡位。仍为升人口留钱。
+                if name in formation or key and search_settled(board):
+                    # 后段成型角色优先于普通候补，仍为升人口留钱。
                     value = max(value, 88)
             elif board.used + _open_field_count(board) < board.capacity and offer.cost <= 3:
                 # 优先用可上场的过渡位补人数，避免反复占用已满的一侧。前台由核心把守时部署不放阵容外的输出，
@@ -2409,6 +2528,8 @@ def _copies_short(board: Board, name: str, stars: int) -> int:
 def _search_targets(board: Board) -> tuple[tuple[str, int], ...]:
     """刷新商店要找的角色和目标星级。"""
     lineup = board.lineup
+    if (name := _guide_search_checkpoint(board)) is not None and board.used == board.capacity and board.front_count:
+        return ((name, 2),)
     if not lineup.combo_goal or board.hp is not None and board.hp <= 55:
         return lineup.stars
     if not search_settled(board):
@@ -2430,36 +2551,178 @@ def _search_targets(board: Board) -> tuple[tuple[str, int], ...]:
     return tuple(wanted)
 
 
+def _climb_formation_targets(board: Board) -> tuple[str, ...]:
+    lineup = board.lineup
+    if not (board.rank_climb and lineup and lineup.complete_guide_formation and board.core_ready
+            and (board.level or 0) >= 8 and _progress(board)[0] == 3):
+        return ()
+    if board.level == 8 and board.recent_damage < 8 and (board.hp is None or board.hp > 55):
+        return ()
+    owned = {slot.unit.name for slot in board.slots if slot.unit}
+    return tuple(name for name in dict.fromkeys((*lineup.front, *lineup.back))
+                 if name not in owned and name not in SPECIAL)
+
+
+def _climb_early_upgrade(board: Board) -> tuple[str, int] | None:
+    """速升攻略掉血时，只追一名已在场、能用低费补到二星的输出。"""
+    lineup = board.lineup
+    search_level = lineup.shop_search_level if lineup is not None else None
+    if (not board.rank_climb or board.a820 or search_level is None or board.level is None
+            or board.level >= search_level or board.core_upgraded or board.used < board.capacity
+            or board.hp is None or board.hp > 65 and (board.hp > 80 or board.recent_damage < 8)):
+        return None
+    plane, node, final = _progress(board)
+    if final or (plane, node) < (1, 4) or plane > 2 and not _climb_under_lethal_pressure(board):
+        return None
+    outputs = [slot.unit for slot in board.field if slot.unit and not slot.blocked
+               and (board.is_core(slot.unit.name) or slot.zone == "front" and slot.unit.is_output)]
+    if any((unit.stars or 0) >= 2 for unit in outputs):
+        return None
+    candidates = []
+    for unit in outputs:
+        if unit.stars != 1 or unit.name in SPECIAL:
+            continue
+        cost = COSTS.get(unit.name)
+        copies = _owned(board, unit.name)
+        if cost not in (1, 2) or not _needs_copy(board, unit.name, 2, copies):
+            continue
+        missing = 3 - len(copies)
+        if missing == 1 or missing == 2 and len(board.empty_bench) >= 2:
+            candidates.append((missing, -(unit.equipment or 0), cost, unit.name))
+    if not candidates:
+        return None
+    missing, _, cost, name = min(candidates)
+    return name, missing * cost
+
+
+def _climb_early_reserve(board: Board) -> int:
+    if _climb_under_lethal_pressure(board):
+        return 2
+    return 5 if board.hp <= 55 else 10
+
+
+def _climb_under_lethal_pressure(board: Board) -> bool:
+    return board.hp is not None and (board.hp <= 25 or board.hp <= 40 and board.recent_damage >= 8)
+
+
+def _climb_final_upgrade_costs(board: Board, offers: tuple[Offer, ...] | None = None, *,
+                               open_bench: int | None = None) -> dict[str, int]:
+    """冲阶终战的额外搜牌目标：给已上阵的一星攻略角色补二星。"""
+    if not board.rank_climb or board.stage != board.final_node or board.a820 or board.lineup is None:
+        return {}
+    if open_bench is None:
+        open_bench = len(board.empty_bench)
+    preferences = board.lineup.preferences
+    budgets = {}
+    for slot in board.field:
+        unit = slot.unit
+        if not unit or slot.blocked or unit.stars != 1 or unit.name not in preferences:
+            continue
+        name = unit.name
+        if name in SPECIAL:
+            continue
+        cost = COSTS.get(name)
+        if cost is None and offers is not None:
+            # 商店报价优先于棋盘色阶。若同屏同名牌报价冲突，就暂缓为这名角色预留预算。
+            prices = {offer.cost for offer in offers if offer.name == name and offer.stars == 1 and offer.cost > 0}
+            if len(prices) > 1:
+                continue
+            cost = next(iter(prices), unit.cost)
+        elif cost is None:
+            # 搜牌时可以先按一星普通牌的最高费用预留。实际购买仍须核对可见报价。
+            cost = unit.cost or 5
+        if cost is None or not 1 <= cost <= 5:
+            continue
+        copies = _owned(board, name)
+        if not _needs_copy(board, name, 2, copies):
+            continue
+        missing = 3 - len(copies)
+        if missing == 1 or missing == 2 and open_bench >= 2:
+            budgets[name] = missing * cost
+    return budgets
+
+
 def _high_refresh(board: Board, price: int, refreshes: int, experience_price: int | None) -> bool:
     if board.a820:
         return _a820_refresh(board, price, refreshes, experience_price)
-    if board.gold is None or price < 0 or not board.has_bench_space:
+    if board.gold is None or price < 0:
         return False
     plane, node, final = _progress(board)
+    if (board.rank_climb and plane == 3 and not final and board.hp is not None
+            and 0 < board.hp <= min(25, board.recent_damage)
+            and refreshes < CLIMB_LAST_CHANCE_REFRESH_LIMIT):
+        # 再承受上一场的掉血量就会出局。免费次数用完后，仍可以为差一张的在阵对子搜牌。
+        for slot in board.field:
+            unit = slot.unit
+            if not unit or slot.blocked or unit.name not in board.lineup.preferences:
+                continue
+            cost = COSTS.get(unit.name, unit.cost)
+            if (cost is None or not 1 <= cost <= 5 or board.gold < price + cost
+                    or not _field_merge_ready(_owned(board, unit.name))):
+                continue
+            offer = Offer(unit.name, cost, (0, 0), 0, unit.front, unit.back)
+            if _high_purchase(replace(board, gold=board.gold - price), (offer,), experience_price, None) == offer:
+                return True
+    final_upgrades = _climb_final_upgrade_costs(board)
+    stabilize = _climb_early_upgrade(board)
+    early_limit = 6 if _climb_under_lethal_pressure(board) else CLIMB_EARLY_REFRESH_LIMIT
+    if stabilize is not None and refreshes < early_limit:
+        name, budget = stabilize
+        # 能马上补新人口时，只有差一张能升星的组合优先搜索。
+        if (board.gold >= price + budget + _climb_early_reserve(board)
+                and (_field_merge_ready(_owned(board, name)) or not should_buy_exp(board, experience_price))):
+            return True
+    if not board.has_bench_space and not final_upgrades:
+        return False
     urgent = board.hp is not None and board.hp <= 55
     pressure = _quality_pressure(board)
     open_bench = len(board.empty_bench)
     needed = []
-    for name, stars in _search_targets(board):
+    targets = _search_targets(board)
+    if final_upgrades:
+        adjusted = dict(targets)
+        for name in final_upgrades:
+            adjusted[name] = max(2, adjusted.get(name, 2))
+        targets = tuple(adjusted.items())
+    for name, stars in targets:
+        if name in SPECIAL:
+            continue
         copies = _owned(board, name)
         can_buy = (open_bench >= 2 or _merge_ready(copies) or not copies and board.used < board.capacity
                    or board.is_core(name) and not board.core_upgraded and _spare_to_sell(board))
         if can_buy and _needs_copy(board, name, stars, copies):
             needed.append((name, copies))
     if not needed:
-        return False
-    if final and not any(_merge_ready(copies) or not copies for _, copies in needed):
-        return False
+        # 核心已经停追星。只为未拥有的攻略角色试搜，留出招募和下一战的金币。
+        if not _climb_formation_targets(board) or (board.used == board.capacity and open_bench < 2):
+            return False
+        if refreshes >= (3 if final else 2):
+            return False
+        if price == 0:
+            return True
+        if _late_expansion_can_recruit(board, experience_price):
+            return False
+        reserve = 0 if final else (6 if urgent or board.recent_damage >= 8 else 10)
+        return board.gold >= price + reserve + 4
+    if final:
+        viable = [(name, copies) for name, copies in needed
+                  if not copies or _merge_ready(copies) or name in final_upgrades]
+        if not viable:
+            return False
+        if final_upgrades:
+            needed = viable
     core_missing_quality = any(board.is_core(name) for name, _ in needed)
     late_critical = plane == 3 and urgent and pressure >= 2
     limit = 4 if plane >= 2 or node >= 5 else 3
     if final:
-        limit = 8
+        # 终战没有后续利息。在阵升星目标的搜索预算由下方的购买预留决定。
+        # 在异常大额余额或连续免费刷新时，仍有单节点操作上限。
+        limit = CLIMB_FINAL_REFRESH_LIMIT if final_upgrades else 8
     elif late_critical:
         limit = 8
     elif urgent or core_missing_quality and node >= 5:
         limit = 6
-    if board.lineup.combo_goal and not urgent and not _owned(board, board.core):
+    if board.lineup.combo_goal and not urgent and not _owned(board, board.core) and not final_upgrades:
         # 一张核心都没有时搜牌命中率低，每节点最多刷两次，省下的钱先升人口。
         limit = min(limit, 2)
     if refreshes >= limit:
@@ -2468,17 +2731,43 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         return True
     if node == 1 and plane == 1 and not urgent:
         return False
-    purchase_budget = min(COSTS.get(name, 2) for name, _ in needed)
+    search_level = board.lineup.shop_search_level
+    if experience_price == 4 and board.purchases_to_level and board.level is not None:
+        if any(s.zone != "bench" and not s.occupied and not s.blocked for s in board.slots):
+            search_level = max(search_level or 0, _climb_population_floor(board)) or None
+    if board.lineup.shop_search_checkpoint and not board.core_upgraded_for(board.lineup.shop_search_checkpoint[1]):
+        checkpoint_level, _ = board.lineup.shop_search_checkpoint
+        if board.level is not None and board.level <= checkpoint_level:
+            search_level = checkpoint_level
+    expand = _upgrade_budget(board, experience_price)
+    funded_expansion = expand is not None and board.gold >= expand
+    immediate_merge = any(_field_merge_ready(copies) for _, copies in needed)
+    if (search_level is not None and board.level is not None and board.level < search_level
+            and board.hp is not None and not final and board.used == board.capacity and board.front_count):
+        # 满编且未掉血，提前找一张升星牌也要给升人口留预算。免费刷新已在上面放行。
+        if (board.rank_climb and board.hp >= EQUIPMENT_SPREAD_HP and not board.recent_damage
+                and refreshes >= 2):
+            return False
+        # 攻略要求先升人口。血量吃紧又买不起一级时，有限试搜防止继续掉血。
+        # 已接近升级所需金币时，保住下一节点的升级机会。
+        close_to_expansion = expand is not None and board.gold + price >= expand and board.hp > 25
+        # 第三位面可能一战出局时，买不起一级便优先寻找当场补强。
+        critical_chase = (board.rank_climb and plane == 3 and not board.core_ready
+                          and board.hp <= max(10, board.recent_damage))
+        before_search_limit = 6 if critical_chase else 2
+        if not immediate_merge and (not urgent or funded_expansion or close_to_expansion
+                                    or refreshes >= before_search_limit):
+            return False
+    if funded_expansion and not immediate_merge and _late_expansion_can_recruit(board, experience_price):
+        return False
+    purchase_budget = min(final_upgrades.get(name, COSTS.get(name, 2)) for name, _ in needed)
     reserve = 7 if plane == 1 else 5
     if core_missing_quality:
         reserve = min(reserve, 4)
     if urgent or final:
         reserve = 0 if final else 2
     reserve += purchase_budget
-    expand = _upgrade_budget(board, experience_price)
-    immediate_merge = any(_merge_ready(copies) and any(s.zone != "bench" for s in copies)
-                          for _, copies in needed)
-    if expand is not None and board.gold >= expand and (pressure < 3 or _valuable_expansion(board)):
+    if funded_expansion and (pressure < 3 or _valuable_expansion(board)):
         if not (late_critical and immediate_merge):
             reserve = max(reserve, expand)
     return board.gold >= price + reserve
@@ -2608,20 +2897,34 @@ def _a820_refresh(board: Board, price: int, refreshes: int, experience_price: in
 
 
 def off_roster_bench(board: Board) -> tuple[Slot, ...]:
-    """阵容外的备战席角色立即出售，不占备战位。部署已先用它们补满空位；第一位面再留一张最能补位的，供升级后上场。
-    特殊对象、带装备或星级未读清的卡不在此出售。"""
+    """清理阵容外的候补，给第一位面和冲阶速升攻略保留下一人口的补位卡。"""
     if board.lineup is None:
         return ()
+    if board.rank_climb and board.deployment_deferred and board.has_bench_space:
+        return ()  # 有备战位时保留过渡牌，下一节点可重新尝试部署。
     roster = set(board.lineup.preferences)
+    if stabilize := _climb_early_upgrade(board):
+        roster.add(stabilize[0])
     outsiders = [slot for slot in board.slots
                  if slot.zone == "bench" and not slot.blocked and slot.unit and slot.unit.name not in roster
                  and slot.unit.name not in SPECIAL and slot.unit.stars is not None and slot.unit.equipment == 0]
-    if outsiders and _progress(board)[0] == 1:
+    if not outsiders:
+        return ()
+    if _progress(board)[0] == 1:
         def filler_value(slot):
             return max((slot_priority(board, slot.unit, zone) for zone in ("front", "back")
                         if _can_deploy_to(board, slot.unit, zone)), default=0), -slot.index
 
         outsiders.remove(max(outsiders, key=filler_value))
+    elif (board.rank_climb and board.core_ready and board.used == board.capacity
+          and board.stage != board.final_node and board.level is not None
+          and board.lineup.shop_search_level is not None and board.level < board.lineup.shop_search_level
+          and (board.has_bench_space or len(outsiders) > 1)):
+        expanded = replace(board, level=board.level + 1, capacity=board.capacity + 1)
+        recruit = next((source for source, target in deployment(expanded)
+                        if source.zone == "bench" and target.zone != "bench" and not target.occupied), None)
+        if recruit in outsiders:
+            outsiders.remove(recruit)
     return tuple(outsiders)
 
 
@@ -2629,6 +2932,8 @@ def disposable_bench(board: Board, *, kept: dict[Slot, str] | None = None) -> tu
     if board.lineup is None:
         return ()
     preferred = set(board.lineup.preferences)
+    if stabilize := _climb_early_upgrade(board):
+        preferred.add(stabilize[0])
     special = SPECIAL | {"昔涟", "砂金·戏浪"}
     reserve = []
     for slot in board.slots:
@@ -2792,9 +3097,15 @@ def should_make_shop_space(board: Board, *, kept: dict[Slot, str] | None = None)
     candidates = disposable_bench(board, kept=kept)
     if kept is not None:
         kept.update((slot, "装备未确认为空") for slot in candidates if slot.unit.equipment != 0)
-    spare = next((slot for slot in candidates if slot.unit.equipment == 0), None)
-    if spare is None:
+    disposable = tuple(slot for slot in candidates if slot.unit.equipment == 0)
+    if not disposable:
         return False
+    if empty + len(disposable) >= 2:
+        final_upgrades = _climb_final_upgrade_costs(board, open_bench=2)
+        # 终战二星差两张，需要在备战席留出买第一张和后续调位的空间。
+        if any(budget + 2 <= board.gold and not _merge_ready(_owned(board, name))
+               for name, budget in final_upgrades.items()):
+            return True
     if not board.core_ready and empty == 0:
         return board.gold >= COSTS.get(board.core, 1)
     plane, _, final = _progress(board)
@@ -2807,6 +3118,7 @@ def should_make_shop_space(board: Board, *, kept: dict[Slot, str] | None = None)
             return True
     # 满席也可能挡住已买到的关键辅助，先留出一次安全调位所需的空格。
     if empty == 0:
+        spare = disposable[0]
         freed = replace(board, slots=tuple(_empty(slot) if slot == spare else slot for slot in board.slots))
         return bool(deployment(freed))
     return False
@@ -2818,6 +3130,8 @@ def overflow_reserves(board: Board) -> tuple[Slot, ...]:
     if board.lineup:
         protected |= {name for name, target in board.lineup.stars if name not in deployed
                       or _needs_copy(board, name, target, _owned(board, name))}
+    if stabilize := _climb_early_upgrade(board):
+        protected |= {stabilize[0]}
     choices = [
         slot for slot in board.slots
         if (slot.zone == "bench" and not slot.blocked and slot.unit

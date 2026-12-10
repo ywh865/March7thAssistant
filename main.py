@@ -136,6 +136,7 @@ def parse_args():
     agent.add_argument('--account', metavar='UID/名称/all', help='指定本地账号或全部参与轮流的账号')
     agent.add_argument('--account-timeout', type=int, default=8 * 60 * 60, help=argparse.SUPPRESS)
     agent.add_argument('--run-id', help=argparse.SUPPRESS)
+    agent.add_argument('--currencywars-handoff-guide', metavar='TITLE', help=argparse.SUPPRESS)
     # 内部参数：由免 UAC 计划任务启动时最小化自身窗口（计划任务无法指定窗口状态）
     agent.add_argument('--minimize-console', action='store_true', help=argparse.SUPPRESS)
 
@@ -243,6 +244,8 @@ def parse_args():
 
     if args.task and args.workflow_name:
         parser.error('不能同时指定 TASK 和 --workflow-name')
+    if args.currencywars_handoff_guide and args.task != 'currencywarsrank':
+        parser.error('--currencywars-handoff-guide 只用于 currencywarsrank')
 
     if args.workflow_step_path and not args.workflow_name:
         parser.error('--workflow-step-path 需要配合 --workflow-name 使用')
@@ -626,14 +629,14 @@ def run_main_actions(no_run_immediately=False):
                 raise
 
 
-def run_sub_task(action, task_override=None):
+def run_sub_task(action, task_override=None, *, handoff_guide=None):
     from utils.runs import effective_after_finish, observe_step, publish_progress
 
     publish_progress(phase="launch")
     # 不兼容无窗口模式的任务仅覆盖本次启动方式，不修改用户配置。
     visible_cloud_tasks = {"fight", "universe"}
     success = True
-    if action not in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
+    if action not in ("currencywarsrank", "currencywarstemp", "divergenttemp", "unknowabletemp"):
         game.start(headless=False if action in visible_cloud_tasks else None)
     else:
         task_power_request.acquire(log)
@@ -664,6 +667,10 @@ def run_sub_task(action, task_override=None):
         war = CurrencyWars()
         if mode == "loop":
             _run_loop_task_with_telemetry("currencywarsloop", lambda: war.start(loop=True))
+        elif mode == "rank":
+            if handoff_guide:
+                return war.start(climb=True, handoff_guide=handoff_guide)
+            return war.start(climb=True)
         else:
             return war.start(resume=mode == "temp")
 
@@ -682,6 +689,7 @@ def run_sub_task(action, task_override=None):
         "power": Power.run,
         "currencywars": lambda: currencywars(),
         "currencywarsloop": lambda: currencywars("loop"),
+        "currencywarsrank": lambda: currencywars("rank"),
         "currencywarstemp": lambda: currencywars("temp"),
         "divergent": lambda: divergent(),
         "divergentloop": lambda: divergent("loop"),
@@ -780,7 +788,7 @@ def run_workflow_action(workflow_name: str, workflow_step_path=None):
     return runner.run(workflow)
 
 
-def main(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None):
+def main(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None, *, handoff_guide=None):
     task_id = "workflow" if workflow_name else action or "main"
     if not task_is_supported(task_id, cfg):
         title = workflow_name or tr((AVAILABLE_TASKS | CLI_ONLY_TASKS).get(task_id, task_id))
@@ -794,14 +802,14 @@ def main(action=None, no_run_immediately=False, workflow_name=None, workflow_ste
             return _run_action(action, no_run_immediately, workflow_name, workflow_step_path)
         # 完整运行逐轮管理连接，独立任务则在退出前清理本次连接。
         with _game_connection(task_id):
-            return _run_action(action, no_run_immediately, workflow_name, workflow_step_path)
+            return _run_action(action, no_run_immediately, workflow_name, workflow_step_path, handoff_guide=handoff_guide)
     finally:
         # 任务失败时也更新核对过的登录，正常结束时 game.stop 已经做过。
         game.renew_login(cfg)
         task_power_request.release(log)
 
 
-def _run_action(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None):
+def _run_action(action=None, no_run_immediately=False, workflow_name=None, workflow_step_path=None, *, handoff_guide=None):
     from utils.runs import publish_progress
 
     touch = get_ui_profile(cfg).name == "touch_720"
@@ -861,7 +869,7 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
         return run_main_actions(no_run_immediately)
 
     # 子任务
-    elif action in ["routine", "daily", "power", "currencywars", "currencywarsloop", "currencywarstemp", "divergent", "divergentloop", "divergenttemp", "unknowable", "unknowabletemp", "fight", "universe", "forgottenhall", "purefiction", "apocalyptic", "redemption", "screen_test", "character_export"]:
+    elif action in ["routine", "daily", "power", "currencywars", "currencywarsloop", "currencywarsrank", "currencywarstemp", "divergent", "divergentloop", "divergenttemp", "unknowable", "unknowabletemp", "fight", "universe", "forgottenhall", "purefiction", "apocalyptic", "redemption", "screen_test", "character_export"]:
         page_task = run_session.record.get("page_task")
         if action == "routine" and isinstance(page_task, str):
             from tasks.page_actions import run_page
@@ -886,6 +894,8 @@ def _run_action(action=None, no_run_immediately=False, workflow_name=None, workf
                 "routine": rewards.routine,
             }
             return run_sub_task(action, task_override=touch_actions[action])
+        if action == "currencywarsrank":
+            return run_sub_task(action, handoff_guide=handoff_guide)
         return run_sub_task(action)
 
     publish_progress(phase="launch" if action == "game" else "execute")
@@ -958,6 +968,9 @@ if __name__ == "__main__":
                     workflow_name=args.workflow_name,
                     workflow_step_path=args.workflow_step_path,
                 )
+            elif args.task == "currencywarsrank":
+                result = main(action=args.task, no_run_immediately=args.no_run_immediately,
+                              handoff_guide=args.currencywars_handoff_guide)
             elif args.task:
                 result = main(action=args.task, no_run_immediately=args.no_run_immediately)
             else:

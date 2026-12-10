@@ -17,12 +17,23 @@ from tasks.weekly.currency_wars_equipment import (
     A820_RECIPES, Equipment, ITEMS, RECIPES,
 )
 from tasks.weekly.currency_wars_strategy import A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, Offer, Point, Slot
+from utils.image_utils import ImageUtils
 
 Area = tuple[int, int, int, int]
 WHOLE = (0, 0, 1920, 1080)
 SEASON = (35, 35, 290, 205)
 HOME_START = (1300, 905, 1895, 1030)
 HOME_POINTS = (30, 915, 430, 1025)
+HOME_ADVANTAGE = (35, 336, 285, 392)
+ADVANTAGE_TITLE = (85, 58, 263, 103)
+ADVANTAGE_TABS = ("常驻优势", "赛季优势")
+ADVANTAGE_TAB_BAR = (582, 101, 1340, 149)
+ADVANTAGE_BALANCE = (1680, 45, 1776, 88)
+ADVANTAGE_COUNT = (1565, 150, 1858, 185)
+ADVANTAGE_TREE = (0, 209, 1920, 818)
+ADVANTAGE_NAME = (395, 858, 820, 906)
+ADVANTAGE_PRICE = (1572, 908, 1639, 962)
+ADVANTAGE_APPLY = (1660, 908, 1810, 962)
 MODE_CARDS = (50, 174, 510, 550)
 BOTTOM_RIGHT = (1200, 880, 1920, 1040)
 MODE_HEADER = (570, 123, 1110, 200)
@@ -76,6 +87,7 @@ DETAIL_FUNCTION = (1740, 242, 1888, 340)
 BENCH_BOX = (375, 925, 1496, 981)
 DETAIL_EQUIP = (1360, 765, 1610, 900)
 DETAIL_RECOMMEND = ('推荐', '装备推荐')
+EQUIPMENT_ACTION_ROWS = (720, 908)
 # 物品栏右列放满后向左扩列的区域。右列按格读取。
 # 物品栏右列，以及物品超过六件后依次向左扩出的列。
 INVENTORY_COLUMNS = (1844, 1766, 1688)
@@ -166,6 +178,7 @@ HALO_CONFIRM = (760, 913, 1152, 987)
 HALO_GOLD = (1342, 930, 1426, 983)
 HALO_REFRESH = (290, 739, 560, 816)
 HALO_REFRESH_AREAS = (HALO_REFRESH, (1360, 739, 1638, 816))
+HALO_REFRESH_TUTORIAL_TEXT = (582, 580, 1100, 726)
 HALO_FRONT = ((803, 618), (908, 618), (1013, 618), (1118, 618))
 HALO_PORTRAIT_MIN_SCORE = 0.72
 HALO_PORTRAIT_MIN_GAP = 0.08
@@ -184,6 +197,8 @@ TEA_RETURN = (1600, 20, 1919, 115)
 AUTO_CONTROLS = (1592, 17, 1912, 98)
 AUTO_HINT = (0, 903, 144, 1023)
 BATTLE_AUTO_CONTROL = (1724, 25, 1803, 75)
+BATTLE_SPEED_CONTROL = (1545, 19, 1722, 87)
+BATTLE_PAUSE_CONTROL = (1812, 17, 1912, 98)
 BATTLE_HUD = (650, 4, 855, 54)
 AUTO_TOGGLE = (1764, 46)
 
@@ -224,6 +239,14 @@ class Label:
     confidence: float = 1.0
 
 
+@dataclass(frozen=True)
+class AdvantageState:
+    tab: str
+    balance: int
+    unlocked: int
+    total: int
+
+
 def _employee_name(text: str) -> str:
     return "千冶·刃" if text == "干冶·刃" else text
 
@@ -232,6 +255,7 @@ class Page(Enum):
     UNKNOWN = "未知页面"
     CONFLICT = "识别冲突"
     HOME = "入画奇航首页"
+    ADVANTAGE = "优势布局"
     MODES = "模式选择"
     RANK = "职级选择"
     END_MATCH_CONFIRM = "结束旧对局确认"
@@ -337,10 +361,13 @@ def equipment_name(mark: np.ndarray, *, a820=False) -> str | None:
 
 class Frame:
     a820 = False
+    climb_equipment = False
+    climb_box_components: tuple[str, ...] = ()
 
     def __init__(self, image: Image.Image, labels: tuple[Label, ...]):
         self.image = image
         self.labels = labels
+        self._local_text: dict[tuple[Area, bool, bool], str] = {}
 
     @classmethod
     def from_ocr(cls, image: Image.Image, results):
@@ -401,6 +428,9 @@ class Frame:
     def read_local(self, area: Area, *, recognition_only=False, all_lines=False) -> str | None:
         from module.ocr import ocr
 
+        key = area, recognition_only, all_lines
+        if key in self._local_text:
+            return self._local_text[key]
         try:
             crop = cv2.resize(self.crop(area), None, fx=2, fy=2)
             if recognition_only:
@@ -408,15 +438,20 @@ class Frame:
                 if not rows or len(rows) != 1:
                     return None
                 value, confidence = rows[0][1]
-                return normalized(value) if confidence >= 0.72 else None
-            if all_lines:
+                text = normalized(value) if confidence >= 0.72 else None
+            elif all_lines:
                 rows = ocr.recognize_multi_lines(crop) or ()
-                return "".join(normalized(value) for _, (value, confidence) in rows if confidence >= 0.55) or None
-            result = ocr.recognize_single_line(crop)
-            return normalized(result[0]) if result and result[1] >= 0.55 else None
+                text = "".join(normalized(value) for _, (value, confidence) in rows if confidence >= 0.55) or None
+            else:
+                result = ocr.recognize_single_line(crop)
+                text = normalized(result[0]) if result and result[1] >= 0.55 else None
         except Exception as error:
             log.debug(f"货币战争局部文字暂未识别（{area}）：{error}")
             return None
+        # 同一帧内页面判断和动作守卫可能读同一个区域。漏读可重试，新帧永远独立识别。
+        if text:
+            self._local_text[key] = text
+        return text
 
     def number(self, area: Area, upper: int, *, local=False, badge=False) -> int | None:
         pattern = r"\d{1,7}"
@@ -480,6 +515,57 @@ class Frame:
     @cached_property
     def season(self) -> bool:
         return self.has(SEASON_TITLE, "货币战争" + SEASON_TITLE, area=SEASON)
+
+    @cached_property
+    def advantage_state(self) -> AdvantageState | None:
+        if self.page != Page.ADVANTAGE:
+            return None
+        active_tabs = tuple(label.text for label in self.matching(ADVANTAGE_TABS, ADVANTAGE_TAB_BAR)
+                            if self.enabled_button(label))
+        balance = self.number(ADVANTAGE_BALANCE, 99999, local=True)
+        count = self.ratio(ADVANTAGE_COUNT)
+        if len(active_tabs) == 1 and balance is not None and count is not None:
+            return AdvantageState(active_tabs[0], balance, *count)
+        return None
+
+    @cached_property
+    def advantage_offer(self) -> tuple[str, int, Point] | None:
+        if self.advantage_state is None:
+            return None
+        button = self.enabled_button(self.find("布局", area=ADVANTAGE_APPLY))
+        price = self.value(r"[×xX*][1-9]\d{0,3}", ADVANTAGE_PRICE)
+        names = self.texts(ADVANTAGE_NAME)
+        if button is not None and price and len(names) == 1:
+            return names[0].text, int(price[1:]), button.point
+        return None
+
+    @cached_property
+    def advantage_nodes(self) -> tuple[Point, ...]:
+        """紫色亮圈表示前置已经满足。钱与按钮状态仍须在选中后复核。"""
+        if self.advantage_state is None:
+            return ()
+        x0, y0, _, _ = ADVANTAGE_TREE
+        red, green, blue = self.crop(ADVANTAGE_TREE).astype(np.int16).transpose(2, 0, 1)
+        purple = (green >= 115) & (red >= 133) & (blue - green >= 19) & (red - green >= 4)
+        # 选中节点的内圈会发白，未选中节点只显示紫色光圈。
+        ring = (blue >= 226) & (purple | ((red >= 231) & (green >= 229)))
+        _, _, regions, _ = cv2.connectedComponentsWithStats(ring.astype(np.uint8))
+        angles = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+        direction_x, direction_y = np.cos(angles), np.sin(angles)
+        candidates = []
+        height, width = ring.shape
+        for left, top, w, h, count in regions[1:]:
+            if count < 240 or abs(w - h) > 10 or not (75 <= w <= 94 or 137 <= w <= 163):
+                continue
+            x, y = int(left + w // 2), int(top + h // 2)
+            radius = min(w, h) // 2
+            if not (radius <= x < width - radius and radius <= y < height - radius):
+                continue
+            samples = [ring[np.rint(y + r * direction_y).astype(int), np.rint(x + r * direction_x).astype(int)]
+                       for r in range(radius - 8, radius + 1)]
+            if np.any(samples, axis=0).mean() >= 0.72:
+                candidates.append((-radius, x + x0, y + y0))
+        return tuple((x, y) for _, x, y in sorted(candidates))
 
     @cached_property
     def stage(self) -> str | None:
@@ -647,6 +733,92 @@ class Frame:
         return any(0 < percent.point[0] - stage.point[0] <= 125 and abs(percent.point[1] - stage.point[1]) <= 14
                    for stage in nodes for percent in percentages)
 
+    def combat_percent(self, stage: str | None) -> int | None:
+        """用已知节点解开 OCR 合并的段号，避免把进度的一位当成段号。"""
+        if not stage:
+            return None
+        labels = self.texts(BATTLE_HUD)
+        pattern = r"(100|[0-9]{1,2})[%％]"
+        values = {int(match[1]) for label in labels
+                  if (match := re.fullmatch(re.escape(stage) + pattern, label.text))}
+        if anchor := self.find(stage, area=BATTLE_HUD):
+            values.update(int(match[1]) for label in labels
+                          if 0 < label.point[0] - anchor.point[0] <= 125
+                          and abs(label.point[1] - anchor.point[1]) <= 14
+                          and (match := re.fullmatch(pattern, label.text)))
+        return next(iter(values)) if len(values) == 1 else None
+
+    def combat_readout(self, stages: tuple[str, ...]) -> tuple[str, int] | None:
+        """接手战斗时，只报告 HUD 中能唯一还原的节点和进度。"""
+        reading = None
+        for stage in stages:
+            percent = self.combat_percent(stage)
+            if percent is None:
+                continue
+            if reading is not None:
+                return None
+            reading = stage, percent
+        return reading
+
+    @cached_property
+    def battle_speed_control(self) -> tuple[int, Point] | None:
+        """同一帧需要暂停按钮、倍速箭头，以及节点 HUD 或自动战斗按钮。"""
+        if self.page != Page.BATTLE:
+            return None
+        try:
+            compact_pause = self.match("purefiction/battle_pause.png", BATTLE_PAUSE_CONTROL, 0.90)
+            if not compact_pause and not self.match("forgottenhall/pause.png", BATTLE_PAUSE_CONTROL, 0.86):
+                return None
+            if not self.combat_progress and not self.match(
+                    "screen/currency_wars/s2_auto_button.png", BATTLE_AUTO_CONTROL, 0.87):
+                return None
+            if compact_pause and self.combat_progress:
+                # 货币战争使用带斜线的灰色双箭头表示一倍速。以暂停图标为锚点，排除画面中其他斜线。
+                speed_button = (compact_pause[0] - 200, compact_pause[1])
+                if self._slashed_battle_speed(speed_button):
+                    return 1, speed_button
+            target = template("purefiction/battle_speed.png")
+            source = self.crop(BATTLE_SPEED_CONTROL)
+            score, (x, y) = ImageUtils.scale_and_match_template(
+                source, target, threshold=0.83, scale_range=(0.58, 1.05),
+            )
+            speed = 2
+            if score < 0.83:
+                # 对双箭头的部分匹配不够明确，保留该画面等待下一帧。
+                if score >= 0.75:
+                    return None
+                speed = 1
+                target = target[:, target.shape[1] // 2:]
+                score, (x, y) = ImageUtils.scale_and_match_template(
+                    source, target, threshold=0.92, scale_range=(0.58, 1.05),
+                )
+                if score < 0.92:
+                    return None
+            return speed, (BATTLE_SPEED_CONTROL[0] + x + target.shape[1] // 2,
+                           BATTLE_SPEED_CONTROL[1] + y + target.shape[0] // 2)
+        except (OSError, cv2.error) as error:
+            log.debug(f"货币战争暂未识别战斗倍速：{error}")
+            return None
+
+    def _slashed_battle_speed(self, point: Point) -> bool:
+        x, y = point
+        pixels = cv2.cvtColor(self.crop((x - 25, y - 15, x + 26, y + 16)), cv2.COLOR_RGB2GRAY)
+        background = int(np.percentile(pixels, 20))
+        # 左侧箭头的竖边与斜线同时可见，只有斜线本身不足以确认按钮。
+        if np.count_nonzero(pixels[5:26, :12] >= background + 22, axis=0).max() < 12:
+            return False
+        _, labels, bounds, centers = cv2.connectedComponentsWithStats((pixels >= background + 46).astype(np.uint8))
+        for index, ((left, top, width, height, area), (cx, cy)) in enumerate(zip(bounds, centers)):
+            if (not index or not 8 <= width <= 17 or not 14 <= height <= 23 or not 45 <= area <= 130
+                    or abs(cx - 25) > 8 or abs(cy - 15) > 5 or left < 3):
+                continue
+            part = labels[top:top + height, left:left + width] == index
+            first = np.where(part[:4])[1].mean()
+            last = np.where(part[-4:])[1].mean()
+            if 5 <= last - first <= 13 and np.count_nonzero(part.any(axis=1)) == height:
+                return True
+        return False
+
     @cached_property
     def combat_buttons(self) -> bool:
         if self.combat_progress or self.find("敌方行动中", "我方行动中", area=(1580, 945, 1920, 1050)):
@@ -735,6 +907,8 @@ class Frame:
             return Page.UNKNOWN
         if self.find("积分奖励", area=WEEKLY_TITLE):
             return Page.WEEKLY
+        if self.has("优势布局", area=ADVANTAGE_TITLE) and self.has(*ADVANTAGE_TABS, area=ADVANTAGE_TAB_BAR):
+            return Page.ADVANTAGE
 
         node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=RESULT_TITLE)
         match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=RESULT_TITLE)
@@ -865,7 +1039,7 @@ class Frame:
                 return Page.BENCH_FULL
             if self.shop_open:
                 return Page.SHOP
-            if self.a820 and self.inventory_craft_prompt:
+            if (self.a820 or self.climb_equipment) and self.inventory_craft_prompt:
                 return Page.INVENTORY_CRAFT
             if self.find("商店", area=BOARD_SHOP) and self.board_advance and self._board_rows_visible():
                 return Page.BOARD
@@ -912,21 +1086,40 @@ class Frame:
         for index in range(5):
             x = 367 + 269 * index
             names = self.texts((x, SHOP_ROW[1], x + 242, SHOP_ROW[3]))
-            joined = "".join(label.text for label in sorted(names, key=lambda label: label.point[0]))
+            tokens = [label.text for label in sorted(names, key=lambda label: label.point[0])]
+            joined = "".join(tokens)
+            # 二星标记可能漏读。高于单张上限的报价须用独立价格栏复核。
+            # 末尾的 12 也可能是 2 金前的图标被 OCR 认成了 1。
+            quote_text = tokens[-1] if tokens else ""
+            high_quote = re.search(r"(?<!\d)(6|9|12|15)$", quote_text)
+            quoted_name = "".join(tokens[:-1]) + quote_text[:high_quote.start()] if high_quote else ""
+            quoted_name = quoted_name.rstrip("?？")
+            if not re.fullmatch(EMPLOYEE_NAME, quoted_name):
+                high_quote = None
             # 报价前的金币图标常被识别成问号，例如「飞霄?3」。
             joined = re.sub(r"[?？](?=[1-9]\d?$)", "", joined)
             # 二星商店卡的底栏仍显示原费阶颜色。只根据可见金币报价成交。
             stars = 2 if self.match("screen/currency_wars/s2_shop_two_star.png",
                                     (x + 61, 61, x + 181, 125), 0.72) else 1
             price_area = (x + 208, 282, x + 245, 333)
-            raw_price = (self.read_local(price_area, recognition_only=True) or "").lstrip("?？") if stars == 2 else None
+            raw_price = None
+            if stars == 2 or high_quote:
+                raw_price = (self.read_local(price_area, recognition_only=True) or "").lstrip("?？")
+            high_price_confirmed = high_quote is not None and raw_price == high_quote[1]
+            if high_price_confirmed:
+                stars = 2
+            elif high_quote and (stars == 2 or raw_price not in {"1", "2", "3", "4", "5"}
+                                 or raw_price != high_quote[1][-1]):
+                continue
             if stars == 2 and not re.fullmatch(r"[1-9]\d?", raw_price or ""):
                 continue
             ceiling = 15 if stars == 2 else 5
             parsed = re.fullmatch(fr"({EMPLOYEE_NAME})([1-5])", joined) if stars == 1 else (
                 re.fullmatch(fr"({EMPLOYEE_NAME}){raw_price}", joined) if raw_price else None
             )
-            if stars == 2 and (parsed or re.fullmatch(EMPLOYEE_NAME, joined)):
+            if high_price_confirmed:
+                name, cost = quoted_name, int(raw_price)
+            elif stars == 2 and (parsed or re.fullmatch(EMPLOYEE_NAME, joined)):
                 name = parsed[1] if parsed else joined
                 cost = int(raw_price)
             elif parsed:
@@ -1025,21 +1218,32 @@ class Frame:
     def slot_portrait_matches(self, point: Point, previous: np.ndarray) -> bool:
         return self.slot_portrait_score(point, previous) >= 0.70
 
-    def deployed_copy(self, source: Slot, deployed: tuple[Slot, ...]) -> Slot | None:
+    def deployed_copy(self, source: Slot, deployed: tuple[Slot, ...], *, recover_identity=False) -> Slot | None:
         """同一肖像在前后台比备战席略大，卡片上抬时也会偏移。"""
         x, y = source.point
-        face = self.crop((x - 30, y - 29, x + 30, y + 19))
+        if recover_identity:
+            # 光环中的前台卡和备战卡长宽缩放不同。补读姓名时要求更大的领先分差。
+            face = self.crop((x - 26, y - 27, x + 26, y + 17))
+            scales = tuple((sx, sy) for sx in (1.0, 1.08, 1.16) for sy in (0.92, 1.0, 1.08))
+            left, top, right, bottom = 46, 57, 46, 36
+            minimum_score, minimum_margin = 0.78, 0.14
+        else:
+            face = self.crop((x - 30, y - 29, x + 30, y + 19))
+            scales = tuple((scale, scale) for scale in (0.96, 1.04, 1.12, 1.20))
+            left, top, right, bottom = 40, 54, 41, 30
+            minimum_score, minimum_margin = 0.76, 0.09
         if face.std(axis=(0, 1)).max() < 12:
             return None
-        faces = [cv2.resize(face, None, fx=scale, fy=scale) for scale in (0.96, 1.04, 1.12, 1.20)]
+        faces = [cv2.resize(face, None, fx=sx, fy=sy) for sx, sy in scales]
         scores = []
         for target in deployed:
             x, y = target.point
-            area = self.crop((x - 40, y - 54, x + 41, y + 30))
+            area = self.crop((x - left, y - top, x + right, y + bottom))
             score = max(cv2.matchTemplate(area, crop, cv2.TM_CCOEFF_NORMED).max() for crop in faces)
             scores.append((score, target))
         scores.sort(key=lambda item: item[0], reverse=True)
-        if scores and scores[0][0] >= 0.76 and (len(scores) == 1 or scores[0][0] - scores[1][0] >= 0.09):
+        if scores and scores[0][0] >= minimum_score and (
+                len(scores) == 1 or scores[0][0] - scores[1][0] >= minimum_margin):
             return scores[0][1]
         return None
 
@@ -1333,6 +1537,23 @@ class Frame:
             return None
         return self.named_rank(RANK_TIER)
 
+    @cached_property
+    def rank_division(self) -> int | None:
+        tier = self.rank_tier
+        if tier is None:
+            return None
+        pattern = rf"(?:{RANK_NAMES[tier]}[·•\-－]?|A{tier}[-－–—])([1-9][0-9]?)"
+        candidates = [label.text for label in self.texts(RANK_TIER)]
+        if not candidates:
+            candidates = [self.read_local(RANK_TIER) or ""]
+        divisions = {int(match[1]) for text in candidates
+                     if (match := re.fullmatch(pattern, text, re.IGNORECASE))}
+        return divisions.pop() if len(divisions) == 1 else None
+
+    @cached_property
+    def wealth_creator_division(self) -> int | None:
+        return self.rank_division if self.rank_tier == 8 else None
+
     def named_rank(self, area: Area) -> int | None:
         tiers = {i for i, name in enumerate(RANK_NAMES) for label in self.texts(area)
                  if re.fullmatch(name + r"\d{0,2}", label.text)}
@@ -1484,6 +1705,26 @@ class Frame:
     def inventory_equipment(self) -> tuple[tuple[Point, str | None], ...]:
         return self._inventory_equipment
 
+    def inventory_icon_looks_like_emblem(self, point: Point) -> bool:
+        """根据图标外形缩减推荐页扫描，穿戴仍须先确认星徽名称。"""
+        x, y = point
+        icon = self.crop((x - 24, y - 24, x + 24, y + 24))
+        if icon.shape != (48, 48, 3):
+            return False
+        red, green, blue = np.moveaxis(icon.astype(np.int16), 2, 0)
+        gold = (red > 140) & (green > 105) & (red - green >= 4) & (red - green <= 105) & (green - blue > 32)
+        row, col = np.ogrid[-23.5:24:1, -23.5:24:1]
+        distance = row ** 2 + col ** 2
+        rim = (distance >= 19 ** 2) & (distance <= 26 ** 2)
+        diagonal = rim & (abs(row) <= abs(col) * 1.3) & (abs(col) <= abs(row) * 1.3)
+        center = distance <= 15 ** 2
+        # 星徽各方向均有金环，中心是白色图形与羁绊底色。
+        quadrants = (gold[rim & (row * dy > 0) & (col * dx > 0)].mean()
+                     for dy in (-1, 1) for dx in (-1, 1))
+        white = (icon.min(axis=2)[center] > 218).mean()
+        return bool(min(quadrants) >= 0.35 and gold[diagonal].mean() >= 0.38
+                    and gold[center].mean() <= 0.05 and white >= 0.10)
+
     @cached_property
     def _inventory_equipment(self) -> tuple[tuple[Point, str | None], ...]:
         right = self.inventory_items()
@@ -1498,6 +1739,12 @@ class Frame:
 
     def _equipment_icon(self, x, y) -> str | None:
         name = equipment_name(self.crop((x - 24, y - 24, x + 24, y + 24)), a820=self.a820)
+        if name is None and self.climb_equipment and not self.a820:
+            # 标准博弈背包里的和平手枪等图标会偏离格子中心。多个近邻取样必须一致。
+            offsets = ((-2, -2), (-2, 0), (-2, 2), (0, -2), (0, 2), (2, -2), (2, 0), (2, 2))
+            votes = [candidate for dx, dy in offsets if (
+                candidate := equipment_name(self.crop((x + dx - 24, y + dy - 24, x + dx + 24, y + dy + 24))))]
+            return votes[0] if len(votes) >= 2 and len(set(votes)) == 1 else None
         if name is not None or not self.a820:
             return name
         # 先核对小幅横纵偏移，再处理转场中整列装备的垂直位移。
@@ -1569,7 +1816,46 @@ class Frame:
         return cancel, confirm, Equipment(result, parts)
 
     def equipment_actions(self) -> tuple[Label, ...]:
-        return self.matching(("穿戴", "合成"), (940, 490, 1440, 974))
+        return self._equipment_actions
+
+    @cached_property
+    def _equipment_actions(self) -> tuple[Label, ...]:
+        actions = self.matching(("穿戴", "合成"), (940, 490, 1440, 974))
+        if actions or not self.climb_equipment or self.page != Page.EQUIPMENT or self.equipment_refused():
+            return actions
+        return self._read_equipment_actions_local()
+
+    def _read_equipment_actions_local(self) -> tuple[Label, ...]:
+        from module.ocr import ocr
+
+        # 整屏 OCR 漏掉小按钮时，放大推荐面板。只接受两排按钮位置上的完整按钮文字。
+        left, top, right, bottom = (980, 685, 1365, 951)
+        if all(self.crop((left, y - 24, right, y + 25)).max() < 100 for y in EQUIPMENT_ACTION_ROWS):
+            # 缺材料时推荐页仍显示配方图标，但两排按钮位置是暗底。此时不再调用 OCR。
+            return ()
+        crop = cv2.resize(self.crop((left, top, right, bottom)), None, fx=2, fy=2)
+        try:
+            rows = ocr.recognize_multi_lines(crop) or ()
+        except Exception as error:
+            log.debug(f"货币战争推荐装备按钮暂未识别：{error}")
+            return ()
+        actions = {}
+        ambiguous = set()
+        for box, (value, confidence) in rows:
+            text = normalized(value)
+            if text not in ("穿戴", "合成") or confidence < 0.75 or box is None or not len(box):
+                continue
+            x = left + round(sum(point[0] for point in box) / (2 * len(box)))
+            y = top + round(sum(point[1] for point in box) / (2 * len(box)))
+            column = min((1030, 1167, 1304), key=lambda center: abs(x - center))
+            row = min(EQUIPMENT_ACTION_ROWS, key=lambda center: abs(y - center))
+            if abs(x - column) > 36 or abs(y - row) > 20:
+                continue
+            key = column, row
+            if key in actions and actions[key].text != text:
+                ambiguous.add(key)
+            actions[key] = Label(text, (x, y), confidence)
+        return tuple(label for key, label in actions.items() if key not in ambiguous)
 
     def equipment_action(self) -> Label | None:
         return min(self.equipment_actions(),
@@ -2099,6 +2385,21 @@ class Frame:
             title = self.halo_title_label(index) or Label(f"第{index + 1}项", point)
             cards.append((disruptive, int(rank[1]) if rank else 0, index, title))
         return tuple(title for *_, title in sorted(cards))
+
+    @cached_property
+    def halo_refresh_tutorial(self) -> bool:
+        return self.page == Page.HALO and self.has(
+            "没有合适的人选", area=HALO_REFRESH_TUTORIAL_TEXT, contains=True,
+        )
+
+    def halo_tutorial_refresh_button(self) -> Label | None:
+        if not self.halo_refresh_tutorial:
+            return None
+        red, green, blue = self.crop(HALO_REFRESH).astype(np.int16).transpose(2, 0, 1)
+        outline = (green > 185) & (blue > 180) & (green - red > 30)
+        if outline.mean(axis=1).max() < 0.65:
+            return None
+        return self.find("刷新", area=HALO_REFRESH)
 
     def halo_refresh_status(self) -> tuple[int, int | None] | None:
         area = (800, 106, 1125, 151)

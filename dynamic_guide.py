@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""任务内动态攻略读取：打开游戏内攻略面板第一条，识别阵容，构造 Lineup。
+"""任务内动态攻略读取：打开游戏内攻略面板，识别阵容，构造 Lineup。
 
-供 currency_wars.py 在"进入对局后、开始打之前"调用，实现每局自动选第一条攻略。
+供 currency_wars.py 在进入对局后、开始打之前调用。
 只用传入的 Automation 对象（已提权、已初始化），不新建进程、不冲突。
 """
 import json
@@ -38,6 +38,8 @@ BACK_BOXES = [(500 + i * 118, 570, 500 + i * 118 + 112, 740) for i in range(5)]
 # SIFT 阈值
 MIN_MATCHES = 10   # 实测 front_0 瓦尔特=13分/top2=7分，旧阈值15+2倍会漏掉主C
 RATIO = 1.5
+GUIDE_CARRY_ALIASES = {"银狼LV.999": ("欢愉狼尊",)}
+GUIDE_RECRUIT_ALIASES = {"阿格莱雅": ("阿雅",)}
 
 
 def _click(auto, box, retries=3):
@@ -74,8 +76,43 @@ def _dismiss_overlays(auto, logger):
     return False
 
 
-def _read_detail(auto, logger):
-    """从当前对局打开攻略面板→第一条详情，返回 (texts, image)。失败返回 (None, None)。"""
+def _guide_title_key(title):
+    return re.sub(r"\s+", "", title).replace("｜", "|").replace("丨", "|")
+
+
+def _guide_title_matches(observed, known):
+    observed = _guide_title_key(observed)
+    known = _guide_title_key(known)
+    if observed == known:
+        return True
+    truncation = re.search(r"(?:\.{2,}|。{2,}|…+)$", observed)
+    if truncation is None or truncation.start() == 0:
+        return False
+    return known.startswith(observed[:truncation.start()])
+
+
+def _climb_guide_priority(title, inventory):
+    """只排序游戏已经推荐的攻略。同分保留游戏推荐顺序。"""
+    title = _guide_title_key(title)
+    if title.startswith("【1巡海游侠4召唤】") and ("景元" in title or "神君的大刀长达5万米" in title):
+        if _parse_operation("", title)["shop_search_checkpoint"] == (6, "景元"):
+            return 4, "优先本机已胜的六级二星、九级成型景元"
+        return 3, "优先召唤景元"
+    if title.startswith("【1巡海游侠7追击】希露瓦"):
+        # 这套攻略的 7 追击需要两枚星徽。未确认时保留为备选，允许按攻略过渡。
+        if inventory.count("追击星徽") >= 2:
+            return 5, "已识别两枚追击星徽"
+        return -1, "尚未确认两枚追击星徽，按过渡阵容评估"
+    if (title.startswith("【4少女乐队4连击】") and ("希露瓦" in title or "加大电量往里电" in title)
+            and "连击星徽" in inventory):
+        return 2, "已识别连击星徽，优先评估少女乐队希露瓦"
+    if title.startswith("【6欢愉3星核猎手】") and ("欢愉狼尊" in title or "银狼LV.999" in title):
+        return 1, "采用本机已有胜局的欢愉银狼"
+    return 0, "沿用游戏推荐顺序"
+
+
+def _read_detail(auto, logger, excluded, *, climb_inventory=None):
+    """打开一项当前可见的推荐攻略详情。失败返回 (None, None)。"""
     if not _dismiss_overlays(auto, logger):
         logger.warning("动态攻略：备战页弹窗未关掉，跳过")
         return None, None
@@ -114,18 +151,26 @@ def _read_detail(auto, logger):
         logger.debug("动态攻略：已点选下层「推荐攻略」tab")
     else:
         logger.warning("动态攻略：未识别到「推荐攻略」tab，沿用默认选中项")
-    # 优先点 OCR 定位到的第一条【】标题（列表刷新后仍是实际首条），
-    # 找不到才退回固定坐标 FIRST_TITLE。
-    first_box = next((b for t, b in texts if t.startswith("【") and "】" in t), None)
-    if first_box:
+    candidates = [(t, b) for t, b in texts if t.startswith("【") and "】" in t
+                  and not any(_guide_title_matches(t, lost) for lost in excluded)]
+    selected = candidates[0] if candidates else None
+    if selected and climb_inventory is not None:
+        selected = max(candidates, key=lambda item: _climb_guide_priority(item[0], climb_inventory)[0])
+        logger.info(f"冲阶在 {len(candidates)} 条可用推荐中选择「{selected[0]}」，"
+                    f"{_climb_guide_priority(selected[0], climb_inventory)[1]}")
+    if selected:
+        title, box = selected
         # recognize_multi_lines 的 box 是四个 [x,y] 顶点，不是 (x1,y1,x2,y2)，
         # 必须像 rec 那样逐点解包，否则 first_box[0]-5 会 TypeError。
-        opened = _click(auto, (max(first_box[0][0] - 5, 0), max(first_box[0][1] - 5, 0),
-                               first_box[2][0] + 5, first_box[2][1] + 5))
-    else:
+        opened = _click(auto, (max(box[0][0] - 5, 0), max(box[0][1] - 5, 0), box[2][0] + 5, box[2][1] + 5))
+    elif not excluded:
         opened = _click(auto, FIRST_TITLE)
+    else:
+        logger.info("当前推荐列表没有可确认的未试败攻略，沿用配置阵容")
+        _back_to_battle(auto)
+        return None, None
     if not opened:
-        logger.warning("动态攻略：无法打开第一条攻略，跳过")
+        logger.warning("动态攻略：无法打开选定攻略，跳过")
         _back_to_battle(auto)
         return None, None
     # 轮询等详情页出现（"攻略详情"或"运营思路"），确保截图是完整详情页
@@ -134,6 +179,10 @@ def _read_detail(auto, logger):
         auto.take_screenshot()
         detail_texts = _texts(auto)
         if any("攻略详情" in t or "运营思路" in t or "阵容详情" in t for t, _ in detail_texts):
+            if selected and selected is not candidates[0]:
+                # 列表长标题可能被截断，只在详情里的标题可以复核所选条目时采用。
+                if not any(_guide_title_matches(title, t) for t, _ in detail_texts):
+                    continue
             return detail_texts, auto.screenshot.copy()
     logger.warning("动态攻略：详情页未加载完成，跳过")
     auto.screenshot.save(OUT_DIR / "reread_detail_fail.png")
@@ -212,8 +261,55 @@ def _match_avatars(image):
     return front, back, details, c_cards
 
 
-def _parse_operation(text):
-    result = {"level_from": (1, 2), "three_star_level": 9, "settle_with": (), "key_supports": ()}
+def _population_after_two_star(text, roster):
+    """读出「7人口搜到2星镜流就拉人口」这类明确的停搜条件。"""
+    result = set()
+    for name in roster:
+        pattern = (
+            r"(?<![\d.])([0-9]+(?:\s*[-–—~～]\s*[0-9]+)?)\s*(?:级|人口)\s*(?:先\s*)?"
+            r"搜\s*(?:到|出)\s*(?:二|两|2)\s*星\s*"
+            rf"{re.escape(name)}\s*(?:就再?|后再?|再)\s*(?:拉|升)\s*(?:人口|等级)"
+        )
+        for match in re.finditer(pattern, text):
+            if match[1] in {"3", "4", "5", "6", "7", "8", "9", "10"}:
+                result.add((int(match[1]), name))
+    return result
+
+
+def _parse_operation(text, title="", *, roster=()):
+    result = {"level_from": (1, 2), "three_star_level": 9, "shop_search_level": None,
+              "shop_search_checkpoint": None, "settle_with": (), "key_supports": ()}
+    operation = f"{title}\n{text}"
+    search_action = r"(?:级\s*(?:开始\s*)?搜[牌卡]|(?:级|人口)\s*[dD](?=$|[牌卡成\s，,。；;|｜]))"
+    level_text = r"(?<![\d.])([0-9]+(?:\s*[-–—~～]\s*[0-9]+)?)"
+    search_mentions = re.findall(rf"{level_text}\s*{search_action}", operation)
+    search_mentions.extend(str(level) for level, _ in _population_after_two_star(operation, roster))
+    # 攻略也会写「到9级搜阿雅补全阵容」。用攻略卡面名单核对被点名的角色。
+    recruit_names = {alias for name in roster for alias in (name, *GUIDE_RECRUIT_ALIASES.get(name, ()))}
+    if recruit_names:
+        recruit = "|".join(re.escape(name) for name in sorted(recruit_names, key=lambda name: (-len(name), name)))
+        search_mentions.extend(re.findall(
+            rf"(?:到|升至|升)\s*{level_text}\s*(?:级|人口)\s*(?:再|开始)?\s*搜(?:出)?\s*"
+            rf"(?:{recruit})(?![·a-zA-Z0-9_])", operation,
+        ))
+    search_levels = {int(level) for level in search_mentions if level in {"3", "4", "5", "6", "7", "8", "9", "10"}}
+    if len(search_levels) == 1:
+        target = next(iter(search_levels))
+        result["shop_search_level"] = target
+        checkpoint_matches = re.findall(
+            rf"升\s*(?:至|到)?\s*([3-9]|10)\s*(?:级|人口)?\s*(?:二|2)星\s*"
+            rf"([\u4e00-\u9fff·「」]{{2,12}}?)\s*后\s*(?:直奔|再升(?:至|到)?)\s*([3-9]|10)\s*{search_action}",
+            operation,
+        )
+        checkpoints = {(int(level), name) for level, name, later in checkpoint_matches
+                       if int(level) < int(later) == target}
+        if len(checkpoints) == 1:
+            result["shop_search_checkpoint"] = next(iter(checkpoints))
+    elif not search_mentions:
+        rush_mentions = re.findall(r"速升\s*(?:至|到)?\s*([3-9]|10)\s*(?:级|人口)", operation)
+        rush_levels = {int(level) for level in rush_mentions}
+        if len(rush_levels) == 1:
+            result["shop_search_level"] = next(iter(rush_levels))
     if not text:
         return result
     m = re.search(r"(\d+)\s*级\s*搜", text)
@@ -225,9 +321,107 @@ def _parse_operation(text):
     return result
 
 
-def read_and_build_lineup(auto, logger, save=True):
-    """主入口：读第一条攻略→构造 Lineup。返回 (Lineup, info) 或 (None, None)。"""
-    texts, image = _read_detail(auto, logger)
+def _guide_carry(front, title, operation):
+    """优先采用攻略明确点名的输出，识别「搜出二星即可」的停搜条件。"""
+    title_body = title.partition("】")[2].lstrip()
+    aliases = {name: "|".join(re.escape(text) for text in (name, *GUIDE_CARRY_ALIASES.get(name, ())))
+               for name in front}
+    named = next((name for name, pattern in aliases.items() if re.match(
+        rf"(?:{pattern})\s*(?:主\s*)?[CcＣｃ](?=$|[\s，,。！!；;：:、|｜])", title_body,
+    )), None)
+    if named is None:
+        described = [name for name, pattern in aliases.items() if re.search(
+            r"(?:核心\s*(?:就是|是|为|[:：])\s*(?:优先\s*)?(?:养\s*)?|主\s*[CcＣｃ]\s*[:：是为]\s*)"
+            rf"(?:{pattern})(?=$|[\s，,。！!；;：:、|｜])",
+            operation,
+        )]
+        if len(described) == 1:
+            named = described[0]
+    two_star = {name for name, pattern in aliases.items() if re.search(
+        rf"(?<![\u4e00-\u9fff·])(?:{pattern})\s*(?:先\s*)?搜\s*(?:到|出)\s*"
+        r"(?:二|两|2)\s*星\s*(?:即|就)可",
+        operation,
+    )}
+    two_star.update(name for _, name in _population_after_two_star(f"{title}\n{operation}", front))
+    if len(two_star) == 1:
+        target = next(iter(two_star))
+        if named in (None, target):
+            return target, 2
+    return named, None
+
+
+def _build_lineup(title, operation, front, back, c_cards):
+    from tasks.weekly.currency_wars_strategy import Lineup, SPECIAL
+
+    op = _parse_operation(operation, title, roster=(*front, *back))
+    late_c = front[0]
+    transition = op["key_supports"][0] if op["key_supports"] else front[1]
+    fallback_core = transition if transition in front + back else late_c
+    main_core, stop_stars = _guide_carry(front, title, operation)
+    detected = [name for name in dict.fromkeys(c_cards) if name in front + back]
+    if main_core is not None:
+        cores = (main_core,)
+        stars = ((main_core, stop_stars or 3),)
+    else:
+        cores = tuple(detected) or (fallback_core,)
+        stars = tuple((name, 3) for name in dict.fromkeys((*cores, late_c)))
+    checkpoint = op["shop_search_checkpoint"]
+    search_level = op["shop_search_level"]
+    if checkpoint is not None and (checkpoint[1] not in front + back or checkpoint[1] in SPECIAL):
+        checkpoint = search_level = None
+    if checkpoint is not None and checkpoint[1] not in dict(stars):
+        stars += ((checkpoint[1], 2),)
+    key_supports = (*op["key_supports"], late_c)
+    emblems = ()
+    guide_key = _guide_title_key(title)
+    if guide_key.startswith("【1巡海游侠7追击】希露瓦") and "希露瓦" in cores:
+        emblems = ("追击星徽", "连击星徽")
+    elif guide_key.startswith("【4少女乐队4连击】") and "希露瓦" in cores:
+        emblems = ("连击星徽",)
+    elif guide_key.startswith("【7奇兽花园4连击】"):
+        emblems = ("奇兽花园星徽", "连击星徽")
+    if (guide_key.startswith("【1巡海游侠4召唤】神君的大刀长达5万米") and "景元" in cores
+            and {"花火", "知更鸟·晴歌"} <= set(front + back)):
+        # BV15Bsb6TEoB 实测的启动轴取决于这两名辅助升二星。
+        supports = ("花火", "知更鸟·晴歌")
+        stars += tuple((name, 2) for name in supports if name not in dict(stars))
+        key_supports += supports
+    return Lineup(
+        cores=cores, front=tuple(front), back=tuple(back), stars=stars,
+        compatible_front=frozenset(front), guide_front=frozenset(front),
+        combo=frozenset(front + back), combo_goal=0,
+        key_supports=tuple(dict.fromkeys(key_supports)), level_from=op["level_from"],
+        three_star_level=op["three_star_level"], settle_with=(), halos=(), emblems=emblems,
+        shop_search_level=search_level, shop_search_checkpoint=checkpoint,
+        complete_guide_formation=stop_stars == 2,
+    )
+
+
+def restore_confirmed_lineup(expected_title):
+    """用已核对的攻略标题，恢复一次本机接续的阵容。"""
+    from tasks.weekly.currency_wars_strategy import SPECIAL
+
+    try:
+        guide = json.loads((OUT_DIR / "auto_guide.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(guide, dict) or guide.get("title") != expected_title:
+        return None
+    front, back, operation, core = (guide.get(key) for key in ("front", "back", "operation", "core"))
+    if (not isinstance(front, list) or not 2 <= len(front) <= 4 or not isinstance(back, list)
+            or len(back) > 5 or len(front) + len(back) < 4
+            or not all(isinstance(name, str) and name for name in front + back)
+            or not isinstance(operation, str) or core not in front + back):
+        return None
+    lineup = _build_lineup(expected_title, operation, front, back, (core,))
+    return lineup if not any(name in SPECIAL for name in lineup.cores) else None
+
+
+def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_inventory=None):
+    """读取一份可用的推荐攻略并生成阵容。"""
+    excluded = {_guide_title_key(title) for title in excluded_titles}
+    options = {} if climb_inventory is None else {"climb_inventory": climb_inventory}
+    texts, image = _read_detail(auto, logger, excluded, **options)
     if texts is None:
         return None, None
     try:
@@ -244,6 +438,9 @@ def read_and_build_lineup(auto, logger, save=True):
             image = auto.screenshot.copy()
             front, back, details, c_cards = _match_avatars(image)
         title = next((t for t, _ in texts if t.startswith("【") and "】" in t), "")
+        if excluded and (not title or any(_guide_title_matches(title, lost) for lost in excluded)):
+            logger.warning("动态攻略详情未能核对为新攻略，沿用配置阵容")
+            return None, None
         title_targets = dict(re.findall(r"(\d+)\s*([\u4e00-\u9fa5]{2,6})", title))
         bonds = []
         for i, (t, b) in enumerate(texts):
@@ -266,31 +463,16 @@ def read_and_build_lineup(auto, logger, save=True):
             image.save(OUT_DIR / "reread_match_fail.png")
             _back_to_battle(auto)
             return None, None
-        op = _parse_operation(operation)
-        late_c = front[0]
-        transition = op["key_supports"][0] if op["key_supports"] else (front[1] if len(front) > 1 else front[0])
-        fallback_core = transition if transition in front + back else late_c
-        # 核心 = 头像左上角 C 标志的角色（输出C，可能多个）；没有 C 标志才退回文字推断。
-        # 与局外 guide_to_lineup.py 同一套识别，避免"辅助被当核心"。
-        detected = [n for n in dict.fromkeys(c_cards) if n in front + back]
-        cores = tuple(detected or [fallback_core])
-        core = cores[0]
-        key_supports = tuple(dict.fromkeys([*op["key_supports"], late_c]))
-        stars = tuple((n, 3) for n in dict.fromkeys([*cores, late_c]) if n)
-
-        from tasks.weekly.currency_wars_strategy import Lineup
-        lineup = Lineup(
-            cores=cores, front=tuple(front), back=tuple(back), stars=stars,
-            compatible_front=frozenset(front),
-            # _zone_allowed 只看 card 的 front/back 标记和 guide_front，不看 lineup.front。
-            # 攻略把只标后台的角色排前台时（如刻律德菈），若不填 guide_front 就永远上不了前台。
-            guide_front=frozenset(front),
-            combo=frozenset(front + back), combo_goal=0,
-            key_supports=key_supports, level_from=op["level_from"],
-            three_star_level=op["three_star_level"], settle_with=(), halos=(), emblems=(),
-        )
+        from tasks.weekly.currency_wars_strategy import SPECIAL
+        lineup = _build_lineup(title, operation, front, back, c_cards)
+        cores, core = lineup.cores, lineup.core
+        if unsupported := tuple(name for name in cores if name in SPECIAL):
+            logger.info(f"动态攻略核心「{'、'.join(unsupported)}」需要专用买牌和部署，沿用所选策略")
+            return None, None
+        checkpoint, search_level = lineup.shop_search_checkpoint, lineup.shop_search_level
         info = {"title": title, "bonds": bonds, "operation": operation,
-                "front": front, "back": back, "core": core, "details": details}
+                "front": front, "back": back, "core": core, "details": details,
+                "shop_search_level": search_level, "shop_search_checkpoint": checkpoint}
         # 完整诊断（含每个头像 top3 匹配分）只在 DEBUG 输出：普通用户日志里太长看不懂。
         # 事后追溯"当时用的哪份攻略"用 auto_guide.json（下面照常写），不必刷在普通日志。
         top3 = {k: [(x["cn"], x["score"]) for x in v[:3]] for k, v in details.items()}
@@ -299,6 +481,11 @@ def read_and_build_lineup(auto, logger, save=True):
         if save:
             (OUT_DIR / "auto_guide.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
         logger.info(f"动态攻略（每局自动读取）：{title} 核心={cores} 前台={tuple(front)} 后台={tuple(back)}")
+        if checkpoint is not None:
+            checkpoint_level, checkpoint_name = checkpoint
+            logger.info(f"动态攻略目标：{checkpoint_level} 级先补二星{checkpoint_name}，再升 {search_level} 级搜牌")
+        elif search_level is not None:
+            logger.info(f"动态攻略目标：升到 {search_level} 级后搜牌")
     except Exception as e:
         logger.warning(f"动态攻略读取失败：{type(e).__name__}: {e}")
         lineup = info = None

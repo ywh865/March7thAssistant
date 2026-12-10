@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw
 import pytest
 
 from module.automation.automation import Automation
-from module.automation.input_base import begin_input_dispatch
+from module.automation.input_base import begin_input_dispatch, input_deadline_reached
 from module.screen.screen import Screen
 from tasks.weekly import currency_wars as task
 from tasks.weekly import currency_wars_strategy as policy
@@ -1109,6 +1109,40 @@ def test_default_deployment_keeps_a_skip_when_input_was_sent_without_receipt(mon
     assert (team.stage, source.point, target.zone) in world.war.default_deployment_skips
     assert world.war._prepare_default_team(before, deploy_only=True) is before
     assert world.auto.drag_mouse.call_count == attempts
+
+
+def test_rank_climb_stops_at_duplicate_receipt_and_tries_another_reserve(monkeypatch, world):
+    war = world.war
+    war.rank_climb = True
+    lineup = policy.Lineup((CORE.name,), (CORE.name, FILLER.name), (), (), frozenset())
+    unread = slot("front", 0, occupied=True)
+    reserve, alternate = slot("bench", 0, CORE), slot("bench", 1, FILLER)
+    field = slot("front", 1)
+    team = board(unread, field, reserve, alternate, used=1, capacity=2, lineup=lineup, rank_climb=True)
+    before = page(Page.BOARD, stage=team.stage, capacity=(1, 2))
+    refused = page(Page.BOARD, ("无法上阵同名角色", 960, 328), stage=team.stage, capacity=(1, 2))
+    picked = page(Page.CHOICE)
+    for f in (before, refused):
+        monkeypatch.setattr(f, "slot_occupied", lambda point: point in {unread.point, reserve.point, alternate.point})
+        monkeypatch.setattr(f, "same_control", lambda point, previous, target: point == target)
+    monkeypatch.setattr(war, "_read_board", lambda f, **_: (
+        f, replace(team, rejected_recruits=frozenset(war.rejected_recruits.get(f.stage, ())))))
+    state = drive(monkeypatch, world, before)
+    dragged = []
+
+    def drag(start, end, **_):
+        dragged.append(tuple(round(value * scale) for value, scale in zip(start, (1920, 1080))))
+        state.frame = refused if len(dragged) == 1 else picked
+        return True
+
+    world.auto.drag_mouse.side_effect = drag
+    assert war._free_reward_slot(before) is refused
+    assert dragged == [reserve.point]
+    assert war.rejected_recruits == {team.stage: {CORE.name}}
+
+    state.frame = before  # 游戏提示消失，卡位没有变化。
+    assert war._free_reward_slot(before) is picked
+    assert dragged == [reserve.point, alternate.point]
 
 
 @pytest.mark.parametrize("restore_sent", (False, True))
@@ -2505,6 +2539,32 @@ def test_open_box_only_accepts_a_verified_change_on_the_same_board(monkeypatch, 
     assert state.clicks == [(Page.BOARD, (564, 953))]
 
 
+@pytest.mark.parametrize(("climb", "stock_names", "choice_point"), (
+    (True, ("轮滑鞋", "轮滑鞋"), (883, 336)),
+    (True, ("生命之花",), (592, 336)),
+    (True, ("轮滑鞋", "折叠小刀"), (592, 336)),
+    (False, ("轮滑鞋", "轮滑鞋"), (592, 336)),
+))
+def test_simple_box_uses_verified_components_to_complete_a_new_damage_recipe(
+        monkeypatch, world, climb, stock_names, choice_point):
+    world.war.rank_climb = climb
+    world.war.lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    unopened = page(Page.BOARD, ("开启", 564, 953), stage="1-6")
+    stock(unopened, *stock_names)
+    choice = page(Page.CHOICE, ("轮滑鞋", 592, 336), ("折叠小刀", 883, 336), ("量产型装甲", 1174, 336),
+                  stage="1-6", choice="简易武装箱")
+    equipped = page(Page.BOARD, stage="1-6")
+
+    def select(state, _):
+        state.frame = choice if state.frame is unopened else equipped
+
+    state = drive(monkeypatch, world, unopened, select)
+    assert world.war._open_box(unopened, unopened.find("开启")) is choice
+    assert world.war._choose(choice) is equipped
+    assert state.clicks == [(Page.BOARD, (564, 953)), (Page.CHOICE, choice_point)]
+    assert not world.war.a820_inventory
+
+
 def test_box_from_the_last_orb_is_opened_once_it_has_landed(monkeypatch, world):
     """复现 2-5：晶矿最后一颗扫出武装箱，收集回执那一帧箱子还在落位动画中。等箱面稳定后再取基准，照常点击开启。"""
     stage, button = "2-5", (1312, 952)
@@ -2755,6 +2815,32 @@ def test_shop_refresh_checks_the_displayed_price_again_before_input(monkeypatch,
         world.war._shop(first, team, 0)
     assert state.clicks == []
     assert stage not in world.war.stage_refreshes
+
+
+@pytest.mark.parametrize("forced", (False, True))
+def test_shop_reuses_manual_refresh_receipt_but_waits_out_forced_refresh(monkeypatch, world, forced):
+    stage = "1-6"
+    button = (1618, 488)
+    controls = (("刷新", *button), ("2", 1636, 532))
+    first = page(Page.SHOP, *controls, stage=stage, gold=12, offers=())
+    fixed = page(Page.SHOP, *controls, stage=stage, gold=10, offers=())
+    refreshed = page(Page.SHOP, *controls, stage=stage, gold=10, offers=(), shop_auto_refreshing=forced)
+    returned = page(Page.BOARD, stage=stage, gold=10)
+    team = board(slot("front", 0, FILLER), slot("bench", 0), stage=stage, used=1, capacity=1)
+    monkeypatch.setattr(task.strategy, "shop_purchase", lambda *a, **kw: None)
+    monkeypatch.setattr(task.strategy, "should_refresh", lambda team, price, refreshes, **kw: refreshes == 0)
+    monkeypatch.setattr(refreshed, "shop_catalog_changed", lambda before: before is first)
+    monkeypatch.setattr(world.war, "_open_shop", lambda _: first)
+    settle = Mock(side_effect=(first, fixed) if forced else (first,))
+    monkeypatch.setattr(world.war, "_settle_shop", settle)
+    close = Mock(return_value=returned)
+    monkeypatch.setattr(world.war, "_close_shop", close)
+    state = drive(monkeypatch, world, first, lambda s, _: setattr(s, "frame", refreshed))
+
+    assert world.war._shop(first, team, 0) == (returned, 1, False)
+    assert [call.args[0] for call in settle.call_args_list] == ([first, refreshed] if forced else [first])
+    close.assert_called_once_with(fixed if forced else refreshed)
+    assert state.clicks == [(Page.SHOP, button)]
 
 
 @pytest.mark.parametrize("fault", ("transient", "unavailable", "action_timeout", "stop", "reply_lost"))
@@ -3086,6 +3172,23 @@ def test_regular_deployment_verifies_the_target_portrait_if_the_bench_slot_is_re
     assert world.auto.drag_mouse.call_count == 1
 
 
+def test_front_output_move_keeps_an_unidentified_slot_occupied_and_protects_the_only_known_output():
+    output = slot("front", 0, policy.Unit("景元", True, True, 2, output=True))
+    unknown = slot("front", 1, occupied=True)
+    rear = slot("back", 0)
+    team = board(output, unknown, rear, stage="3-1", rank_climb=True)
+
+    assert team.front_count == 2
+    assert team.front_real_output_count == 1
+    assert not policy.can_move(team, output, rear)
+    assert not policy.can_move(team, unknown, rear)
+
+    other = slot("front", 2, policy.Unit("瓦尔特", True, False, 2, output=True))
+    team = replace(team, slots=(*team.slots, other), used=3)
+    assert team.front_real_output_count == 2
+    assert policy.can_move(team, output, rear)
+
+
 def test_battle_toggles_once_and_never_acts_on_transient_board(monkeypatch, world):
     off, on, false_board = battle(False), battle(True), page(Page.BOARD)
     end = page(Page.NODE_RESULT)
@@ -3108,6 +3211,103 @@ def test_auto_off_uses_the_project_c_template_with_the_battle_hud():
     frame = Frame(image, labels(("1-434%", 750, 27)))
     assert frame.auto_off and frame.page == Page.BATTLE
     assert Frame(image, ()).page == Page.UNKNOWN
+
+
+def battle_with_speed(speed, *, pause=True, hud=True, auto=False, offset=0):
+    image = CANVAS.copy()
+    target = ui.template("purefiction/battle_speed.png")
+    if speed == 1:
+        target = target[:, target.shape[1] // 2:]
+    image.paste(Image.fromarray(target), (1630 + offset, 34))
+    if pause:
+        image.paste(Image.fromarray(ui.template("forgottenhall/pause.png")), (1837, 26))
+    if auto:
+        image.paste(Image.fromarray(ui.template("screen/currency_wars/s2_auto_button.png")), (1730, 27))
+    return Frame(image, labels(("3-518%", 750, 27)) if hud else ())
+
+
+@pytest.mark.parametrize("speed", (1, 2))
+def test_currency_wars_speed_control_needs_hud_and_pause(speed):
+    frame = battle_with_speed(speed)
+    assert frame.page == Page.BATTLE
+    assert frame.battle_speed_control == (speed, (1630 + (9 if speed == 1 else 19), 46))
+    assert battle_with_speed(speed, pause=False).battle_speed_control is None
+    assert battle_with_speed(speed, hud=False).battle_speed_control is None
+    assert frame.combat_percent("3-5") == 18
+    assert frame.combat_percent("3-6") is None
+
+
+def test_currency_wars_speed_control_with_missing_hud_needs_both_button_anchors():
+    read = battle_with_speed(1, hud=False, auto=True)
+    assert not read.combat_progress
+    assert read.battle_speed_control == (1, (1639, 46))
+    assert battle_with_speed(1, pause=False, hud=False, auto=True).battle_speed_control is None
+
+
+@pytest.mark.parametrize(("hud", "expected"), (
+    ((("2-7", 719, 27), ("3%", 775, 27)), ("2-7", 3)),
+    ((("2-786%", 743, 27),), ("2-7", 86)),
+    ((("2-7100%", 743, 27),), ("2-7", 100)),
+    ((("3-10%", 743, 27),), ("3-1", 0)),
+    ((("2-786%", 723, 27), ("3-4", 745, 28), ("32%", 811, 28)), None),
+    ((("2-886%", 743, 27),), None),
+    ((("86%", 743, 27),), None),
+))
+def test_climb_battle_handoff_reads_only_a_supported_unambiguous_node(hud, expected):
+    frame = Frame(CANVAS, labels(*hud))
+    assert frame.stage is None
+    assert frame.combat_readout(task.CLIMB_COMBAT_STAGES) == expected
+
+
+@pytest.mark.parametrize(("with_arrow", "with_hud", "expected"), (
+    (True, True, (1, (1665, 48))), (False, True, None), (True, False, None),
+))
+def test_currency_wars_slashed_speed_with_compact_pause(with_arrow, with_hud, expected):
+    image = Image.new("RGB", (1920, 1080), (105, 105, 105))
+    image.paste(Image.fromarray(ui.template("purefiction/battle_pause.png")), (1856, 36))
+    draw = ImageDraw.Draw(image)
+    if with_arrow:
+        draw.line((1647, 39, 1647, 57, 1654, 52), fill=(140, 140, 140), width=2)
+    draw.line((1654, 39, 1665, 56), fill=(180, 180, 180), width=4)
+    frame = Frame(image, labels(("1-6", 725, 40), ("0%", 790, 40)) if with_hud else ())
+    assert frame.battle_speed_control == expected
+
+
+def test_currency_wars_speed_is_only_clicked_once_even_without_a_receipt(monkeypatch, world):
+    world.war.rank_climb = True
+    single = battle_with_speed(1)
+    state = drive(monkeypatch, world, single)
+    monkeypatch.setattr(task, "BATTLE_SECONDS", 6)
+    assert world.war._watch_battle(single) is single
+    assert world.war._watch_battle(single) is single
+    assert state.clicks == [(Page.BATTLE, single.battle_speed_control[1])]
+
+
+def test_currency_wars_speed_needs_two_confirmed_single_speed_observations(monkeypatch, world):
+    world.war.rank_climb = True
+    world.war.last_result_stage = "3-5"
+    single, double = battle_with_speed(1), battle_with_speed(2)
+    end = page(Page.NODE_RESULT)
+    pending = iter((single, battle_with_speed(1, offset=2), double, double, end))
+    state = drive(monkeypatch, world, single, after_capture=lambda s: setattr(s, "frame", next(pending)))
+    assert world.war._watch_battle(single) is end
+    assert state.clicks == [(Page.BATTLE, (1641, 46))]
+
+    pending = iter((battle_with_speed(1, pause=False), single, double, double, end))
+    state.clicks.clear()
+    state.frame = world.war.frame = single
+    assert world.war._watch_battle(single) is end
+    assert not state.clicks
+
+
+def test_currency_wars_speed_obeys_the_auto_detection_setting(monkeypatch, world):
+    world.war.rank_climb = True
+    world.cfg.auto_battle_detect_enable = False
+    single = battle_with_speed(1)
+    state = drive(monkeypatch, world, single)
+    monkeypatch.setattr(task, "BATTLE_SECONDS", 6)
+    assert world.war._watch_battle(single) is single
+    assert not state.clicks
 
 
 @pytest.mark.parametrize("hud", (
@@ -3447,6 +3647,89 @@ def test_unreadable_experience_uses_one_budgeted_f_probe(monkeypatch, world, exp
     assert not world.war._can_buy_exp(replace(team, gold=36), 4)
     if experience_after is not None:
         assert world.war._can_buy_exp(replace(team, gold=36, exp=experience_after), 4)
+
+
+@pytest.mark.parametrize("outcome", ("settled", "receipt_changed", "mismatched_debit"))
+def test_rank_climb_continues_a_paid_experience_batch_interrupted_before_last_key(monkeypatch, world, outcome):
+    stage = "3-5"
+    controls = (("出战", 1818, 751), ("购买经验", 296, 866))
+    units = (slot("front", 0, CORE),)
+    initial = page(Page.BOARD, *controls, stage=stage, capacity=(9, 9), gold=70, level=9,
+                   experience=(16, 84), experience_cost=4)
+    partial = page(Page.BOARD, *controls, stage=stage, capacity=(9, 9),
+                   gold=7 if outcome == "mismatched_debit" else 6, level=9,
+                   experience=(80, 84), experience_cost=4)
+    leveled = page(Page.BOARD, *controls, stage=stage, capacity=(9, 10), gold=2, level=10)
+    for frame in (initial, partial, leveled):
+        monkeypatch.setattr(frame, "slots", lambda: units)
+    entered = battle(True)
+    interrupted_at = None
+
+    def capture(state):
+        if (outcome == "receipt_changed" and interrupted_at is not None and state.frame is partial
+                and world.now[0] - interrupted_at >= 0.8):
+            state.frame = leveled
+
+    state = drive(monkeypatch, world, initial, lambda s, _: setattr(s, "frame", entered), capture)
+    world.war.rank_climb = True
+    monkeypatch.setattr(world.war, "_read_board", lambda f: (f, board(
+        *units, stage=stage, used=f.capacity[0], capacity=f.capacity[1], gold=f.gold, level=f.level,
+        exp=f.experience, rank_climb=True,
+    )))
+    monkeypatch.setattr(world.war, "_can_buy_exp", lambda b, _: b.level == 9)
+    original_dispatch = world.war._dispatch_input
+
+    def dispatch(send, *args, **kwargs):
+        nonlocal interrupted_at
+        if args == ("f",) and len(state.keys) == 16 and interrupted_at is None:
+            interrupted_at = world.now[0]
+            state.frame = partial
+            raise TimeoutError("第 17 次尚未送达")
+        return original_dispatch(send, *args, **kwargs)
+
+    def press(key):
+        state.keys.append((state.frame.page, key))
+        if len(state.keys) == 17:
+            state.frame = leveled
+        return True
+
+    monkeypatch.setattr(world.war, "_dispatch_input", dispatch)
+    world.auto.press_key.side_effect = press
+    assert world.war._prepare(initial) is entered
+    assert state.keys == [(Page.BOARD, "f")] * (17 if outcome == "settled" else 16)
+    assert (stage in world.war.experience_top_ups) is (outcome == "settled")
+
+
+def test_rank_climb_keeps_dispatch_time_for_seventeen_experience_purchases(monkeypatch, world):
+    stage = "3-2"
+    controls = (("出战", 1818, 751), ("购买经验", 296, 866))
+    initial = page(Page.BOARD, *controls, stage=stage, capacity=(8, 8), gold=89, level=8,
+                   experience=(6, 72), experience_cost=4)
+    leveled = page(Page.BOARD, *controls, stage=stage, capacity=(8, 9), gold=21, level=9,
+                   experience=(2, 84), experience_cost=4)
+    team = board(stage=stage, used=8, capacity=8, gold=89, level=8, exp=(6, 72), rank_climb=True)
+
+    def capture(_state):
+        world.now[0] += 4
+
+    state = drive(monkeypatch, world, initial, after_capture=capture)
+    world.war.rank_climb = True
+    world.auto.input_handler.reports_dispatch = True
+
+    def press(key):
+        if not begin_input_dispatch(world.now[0]):
+            return False
+        state.keys.append((state.frame.page, key))
+        world.now[0] += 0.48
+        if len(state.keys) == 17:
+            state.frame = leveled
+        return True
+
+    world.auto.press_key.side_effect = press
+    assert world.war._buy_exp(initial, team, 4) is leveled
+    assert state.keys == [(Page.BOARD, "f")] * 17
+    assert world.war.preparation_progress == 1
+    assert stage not in world.war.experience_top_ups
 
 
 def test_an_experience_batch_can_stop_between_f_inputs(monkeypatch, world):
@@ -4246,6 +4529,27 @@ def test_partner_detail_uses_carried_equipment_captions_in_the_shifted_layout():
     assert Frame(CANVAS, labels(*board_words, equipment[0])).page != Page.PARTNER_DETAIL
 
 
+def test_local_ocr_reuses_only_successful_reads_of_the_same_frame_and_mode(monkeypatch):
+    from module.ocr import ocr
+
+    one_line = Mock(side_effect=[None, ("银狼LV.999", 0.98), ("火花", 0.95), ("输出", 0.95)])
+    multiple_lines = Mock(return_value=[(None, ("前台", 0.98))])
+    monkeypatch.setattr(ocr, "recognize_single_line", one_line)
+    monkeypatch.setattr(ocr, "recognize_multi_lines", multiple_lines)
+    before, after = Frame(CANVAS, ()), Frame(CANVAS, ())
+    name, function = (1490, 230, 1810, 275), (1490, 281, 1750, 340)
+
+    assert before.read_local(name) is None
+    assert before.read_local(name) == before.read_local(name) == "银狼LV.999"
+    assert one_line.call_count == 2
+    assert before.read_local(name, recognition_only=True) == "前台"
+    assert before.read_local(name, all_lines=True) == "前台"
+    assert multiple_lines.call_count == 2
+    assert after.read_local(name) == "火花"
+    assert before.read_local(function) == "输出"
+    assert one_line.call_count == 4
+
+
 def test_equipment_recipe_screen_and_slot_postcondition():
     visible = labels(("那刻夏", 1538, 230), ("推荐光环", 1019, 402), ("推荐装备", 1019, 588),
                      ("合成", 1169, 908))
@@ -4260,6 +4564,60 @@ def test_equipment_recipe_screen_and_slot_postcondition():
     assert Frame(after_image, visible).equipment_changed(before)
 
 
+def test_climb_equipment_recovers_missing_buttons_from_the_recommendation_panel(monkeypatch):
+    from module.ocr import ocr
+
+    def entry(text, x, y, confidence=0.96):
+        x, y = (x - 980) * 2, (y - 685) * 2
+        box = ((x - 10, y - 5), (x + 10, y - 5), (x + 10, y + 5), (x - 10, y + 5))
+        return box, (text, confidence)
+
+    read = Mock(return_value=[
+        entry("穿戴", 1030, 720), entry("合成", 1167, 908),
+        entry("合成", 1150, 785), entry("可合成", 1304, 720), entry("合成", 1304, 908, 0.60),
+        entry("穿戴", 1170, 723), entry("合成", 1166, 720),
+    ])
+    monkeypatch.setattr(ocr, "recognize_multi_lines", read)
+    frame = page(Page.EQUIPMENT, climb_equipment=True)
+    frame.image = CANVAS.copy()
+    ImageDraw.Draw(frame.image).rectangle((995, 707, 1065, 732), fill=(153, 152, 150))
+
+    assert frame.equipment_actions() == (Label("穿戴", (1030, 720), .96), Label("合成", (1167, 908), .96))
+    assert frame.equipment_action().point == (1030, 720)
+    assert read.call_count == 1
+    assert read.call_args.args[0].shape == (532, 770, 3)
+
+
+@pytest.mark.parametrize("votes,expected", [
+    (("和平手枪", None, "和平手枪"), "和平手枪"),
+    (("和平手枪", "和平手枪", "以太钻头"), None),
+    (("和平手枪", None, None), None),
+])
+def test_climb_equipment_icon_requires_agreement_off_center(monkeypatch, votes, expected):
+    recognize = Mock(side_effect=(None, *votes, *(None,) * 5))
+    monkeypatch.setattr(ui, "equipment_name", recognize)
+    frame = page(Page.BOARD, climb_equipment=True)
+
+    assert frame._equipment_icon(1844, 325) == expected
+    assert recognize.call_count == 9
+
+
+def test_climb_equipment_does_not_read_local_when_existing_observation_suffices(monkeypatch):
+    from module.ocr import ocr
+
+    read = Mock(side_effect=AssertionError("No extra OCR needed"))
+    monkeypatch.setattr(ocr, "recognize_multi_lines", read)
+    assert len(page(Page.EQUIPMENT, ("合成", 1167, 908), climb_equipment=True).equipment_actions()) == 1
+    assert not page(Page.EQUIPMENT, ("当前装备不符合穿戴条件", 960, 305), climb_equipment=True).equipment_actions()
+    assert not page(Page.EQUIPMENT).equipment_actions()
+    assert not page(Page.DETAIL, climb_equipment=True).equipment_actions()
+    empty = page(Page.EQUIPMENT, climb_equipment=True)
+    empty.image = CANVAS.copy()
+    ImageDraw.Draw(empty.image).rectangle((986, 632, 1034, 680), fill=(224, 207, 111))
+    assert not empty.equipment_actions()
+    read.assert_not_called()
+
+
 def test_equipment_panel_is_recognized_when_full_frame_ocr_omits_the_name():
     detail = (("备战阶段", 467, 55), ("3-4", 467, 82), ("后台", 1550, 270),
               ("速度", 1590, 375), ("推荐", 1512, 818))
@@ -4268,6 +4626,129 @@ def test_equipment_panel_is_recognized_when_full_frame_ocr_omits_the_name():
     assert opened.employee_name() is None
     assert opened.page == Page.EQUIPMENT
     assert Frame(CANVAS, labels(*detail, panel[0])).page == Page.DETAIL
+
+
+@pytest.mark.parametrize("kind", (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT))
+@pytest.mark.parametrize("fresh", (True, False))
+def test_climb_dismissal_reuses_only_a_fresh_menu_frame_and_reads_the_receipt(monkeypatch, world, kind, fresh):
+    before = page(kind, stage="3-2", captured_at=10 if fresh else 7)
+    after = page(Page.BOARD, stage="3-2")
+    observations = []
+    world.war.rank_climb = True
+    monkeypatch.setattr(task, "perf_counter", lambda: 10.5)
+
+    def read(state):
+        observations.append(state.frame.page)
+        if not fresh:
+            # 菜单已关闭。过期的帧不能补点左上角。
+            state.frame = after
+
+    state = drive(monkeypatch, world, before, lambda state, _: setattr(state, "frame", after), read)
+    state.frame = world.war.frame = before
+    observations.clear()
+    close = world.war._close_equipment if kind == Page.EQUIPMENT else world.war._close_detail
+
+    assert close(before) is after
+    assert state.clicks == ([(kind, (12, 12))] if fresh else [])
+    assert observations == ([Page.BOARD] if fresh else [kind])
+
+
+@pytest.mark.parametrize("fresh", (True, False))
+def test_climb_detail_reads_a_fresh_board_once_and_verifies_opening(monkeypatch, world, fresh):
+    target = slot("back", 1, BAILU)
+    before = page(Page.BOARD, stage="2-4", captured_at=10 if fresh else 7)
+    detail = page(Page.DETAIL, stage="2-4")
+    war = world.war
+    war.rank_climb = True
+    monkeypatch.setattr(task, "perf_counter", lambda: 10.5)
+    monkeypatch.setattr(before, "slot_occupied", lambda point: point == target.point)
+    reads = []
+    state = drive(monkeypatch, world, before, lambda s, _: setattr(s, "frame", detail),
+                  lambda s: reads.append(s.frame.page))
+    reads.clear()
+
+    assert war._open_detail(before, target) is detail
+    assert state.clicks == [(Page.BOARD, target.point)]
+    assert reads == ([Page.DETAIL] if fresh else [Page.BOARD, Page.DETAIL])
+
+
+@pytest.mark.parametrize(("age", "reported_name", "sold"), (
+    (0.5, "瓦尔特", True), (3.5, "瓦尔特", True), (0.5, "白露", False), (0.5, None, False),
+))
+def test_rank_climb_reserve_sale_reuses_fresh_board_but_verifies_actual_name(
+        monkeypatch, world, age, reported_name, sold):
+    reserve = slot("bench", 1, FILLER)
+    stage = "2-7"
+    sell = (1768, 915)
+    before = page(Page.BOARD, stage=stage, gold=12, capacity=(7, 7), captured_at=10 - age)
+    detail = page(Page.DETAIL, ("出售", *sell), stage=stage, captured_at=10)
+    after = page(Page.BOARD, stage=stage, gold=14 if sold else 12, capacity=(7, 7))
+    monkeypatch.setattr(before, "slot_occupied", lambda point: point == reserve.point)
+    monkeypatch.setattr(detail, "employee_name", lambda *, local=False: reported_name)
+    monkeypatch.setattr(task, "perf_counter", lambda: 10)
+    world.war.rank_climb = True
+    reads = []
+    state = drive(monkeypatch, world, before,
+                  lambda s, p: setattr(s, "frame", detail if p == reserve.point else after),
+                  lambda s: reads.append(s.frame.page))
+    reads.clear()
+
+    assert world.war._sell_reserve(before, reserve, identified=True) == (after, sold)
+    assert state.clicks == [(Page.BOARD, reserve.point), (Page.DETAIL, sell if sold else (12, 12))]
+    assert reads == ([Page.BOARD] if age > task.NAVIGATION_FRAME_AGE else []) + (
+        [Page.DETAIL, Page.DETAIL, Page.BOARD] if sold else [Page.DETAIL, Page.BOARD])
+
+
+@pytest.mark.parametrize(("opening", "button"), ((True, "商店"), (False, "收起")))
+@pytest.mark.parametrize("fresh", (True, False))
+def test_climb_shop_navigation_reuses_fresh_frame_and_checks_receipt(monkeypatch, world, opening, button, fresh):
+    before_kind, after_kind = (Page.BOARD, Page.SHOP) if opening else (Page.SHOP, Page.BOARD)
+    point = (1622, 975)
+    before = page(before_kind, (button, *point), stage="2-4", captured_at=10 if fresh else 7)
+    after = page(after_kind, stage="2-4")
+    war = world.war
+    war.rank_climb = True
+    monkeypatch.setattr(task, "perf_counter", lambda: 10.5)
+    observations = []
+
+    def read(state):
+        observations.append(state.frame.page)
+        if not fresh:
+            state.frame = after
+
+    state = drive(monkeypatch, world, before, lambda state, _: setattr(state, "frame", after), read)
+    state.frame = war.frame = before
+    observations.clear()
+
+    navigate = war._open_shop if opening else war._close_shop
+    assert navigate(before) is after
+    assert state.clicks == ([(before_kind, point)] if fresh else [])
+    assert observations == ([after_kind] if fresh else [before_kind])
+
+
+@pytest.mark.parametrize("fresh", (True, False))
+def test_climb_recommendation_reuses_fresh_detail_and_checks_receipt(monkeypatch, world, fresh):
+    target = slot("back", 1, BAILU)
+    board_frame = page(Page.BOARD, stage="2-1")
+    detail = page(Page.DETAIL, ("白露", 1535, 231), ("推荐", 1512, 818),
+                  stage="2-1", captured_at=10 if fresh else 7)
+    menu = page(Page.EQUIPMENT, stage="2-1")
+    war = world.war
+    war.rank_climb = True
+    monkeypatch.setattr(task, "perf_counter", lambda: 10.5)
+    monkeypatch.setattr(war, "_open_detail", lambda *_: detail)
+    reads = []
+
+    def after_click(state, point):
+        assert point == (1512, 818)
+        state.frame = menu
+
+    state = drive(monkeypatch, world, detail, after_click, lambda s: reads.append(s.frame.page))
+    war.frame = detail
+    reads.clear()
+    assert war._open_equipment(board_frame, target) is menu
+    assert state.clicks == [(Page.DETAIL, (1512, 818))]
+    assert reads == ([Page.EQUIPMENT] if fresh else [Page.DETAIL, Page.EQUIPMENT])
 
 
 def test_unchanged_employee_detail_can_skip_unavailable_recommendation(monkeypatch, world):
@@ -4382,6 +4863,34 @@ def test_team_equipment_compares_recipe_pixels_and_only_recovers_before_input(mo
     assert state.clicks == ([(Page.EQUIPMENT, action[1:])] if same_recipe else [])
 
 
+@pytest.mark.parametrize("current", ("moves", "different_material", "ambiguous"))
+def test_cached_equipment_moves_only_to_the_unique_matching_recipe(monkeypatch, world, current):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    target = slot("back", 0, CER)
+    stage = "1-6"
+    employee = ("刻律德菈", 1546, 232)
+    old, moved = ("合成", 1032, 720), ("合成", 1170, 720)
+    before = page(Page.BOARD, stage=stage)
+    menu = page(Page.EQUIPMENT, employee, old, moved, stage=stage)
+    equipped = page(Page.EQUIPMENT, employee, stage=stage)
+    after = page(Page.BOARD, stage=stage)
+    preferred = Equipment("电磁弹射器", ("和平手枪", "轮滑鞋"))
+    same_recipe = tuple(reversed(preferred.ingredients))
+    recipes = {
+        old[1:]: replace(preferred, name=preferred.name if current == "ambiguous" else "星航履", cell=(1010, 656)),
+        moved[1:]: replace(preferred, ingredients=("和平手枪", "和平手枪") if current == "different_material"
+                           else same_recipe, cell=(1147, 656)),
+    }
+    monkeypatch.setattr(menu, "equipment_option", lambda button: recipes[button.point])
+    monkeypatch.setattr(equipped, "equipment_changed", lambda opened: opened is menu)
+    monkeypatch.setattr(world.war, "_return_from_equipment", lambda _: after)
+    state = drive(monkeypatch, world, menu, lambda s, _: setattr(s, "frame", equipped))
+
+    assert world.war._equip_on_page(menu, before, target, preferred=preferred) == (after, current == "moves")
+    assert state.clicks == ([(Page.EQUIPMENT, moved[1:])] if current == "moves" else [])
+
+
 def test_high_equipment_summary_counts_rescans_and_confirmed_updates(monkeypatch, world, high_lineup):
     stage = "2-4"
     target = slot("front", 0, CORE)
@@ -4428,7 +4937,7 @@ def test_high_equipment_summary_counts_rescans_and_confirmed_updates(monkeypatch
     messages = [call.args[0] for call in debug.call_args_list]
     assert "2-4那刻夏的推荐页正是本轮首选，就地配装" in messages
     assert [message for message in messages if "全队配装" in message] == [
-        "货币战争 标准博弈 2-4 全队配装扫描 2 轮（打开推荐页 2 次），确认装备更新或扣料 1 次，用时 2.50 秒",
+        "货币战争 标准博弈 2-4 全队配装扫描 2 轮（打开推荐页 2 次），重开核对尝试 0 次，确认装备更新或扣料 1 次，用时 2.50 秒",
     ]
 
 
@@ -5829,6 +6338,41 @@ def test_investment_scores_speed_and_does_not_treat_consumables_as_a_charge(worl
                  ("爆晶矿·金", 1460, 490), ("30%概率获得一个战利品晶矿。", 1464, 535),
                  choice="请选择投资策略")
     assert world.war._choice_option(frame).text == preferred
+
+
+@pytest.mark.parametrize("priority", ("strategy", "catalog"))
+@pytest.mark.parametrize(("team_effect", "preferred"), (
+    ("每有一个已激活的羁绊，小队就会获得6%前/后台强度和4%生命增幅。", "团队力量·金"),
+    ("获得2金币。", "星魂升华"),
+))
+def test_rank_investment_favors_sustained_buffs_over_bigger_losses(world, priority, team_effect, preferred):
+    world.cfg.currencywars_investment_priority = priority
+    world.war.rank_climb = True
+    frame = page(Page.CHOICE, ("嘴硬", 460, 490), ("战斗失败时，受到的小队生命值伤害提高5点。", 460, 535),
+                 ("获得6金币。", 460, 562), ("团队力量·金", 960, 490), (team_effect, 960, 535),
+                 ("星魂升华", 1460, 490), ("本局游戏中，我方前台角色的星魂提高1阶", 1460, 535),
+                 choice="请选择投资策略", uncollected_investment_columns={0})
+
+    assert world.war._choice_option(frame).text == preferred
+
+
+@pytest.mark.parametrize("effect, expected", (
+    ("获得1个奇兽花园星徽。", "奇兽花园星徽套组"),
+    ("获得1个随机星徽。", "连击星徽套组"),
+    ("失去5金币，获得1个奇兽花园星徽。", "连击星徽套组"),
+))
+def test_rank_investment_rewards_confirmed_emblems_for_the_active_guide(world, effect, expected):
+    from dynamic_guide import _build_lineup
+
+    world.war.rank_climb = True
+    world.war.lineup = _build_lineup("【7奇兽花园4连击】奇美拉出击！", "", ("那刻夏", "星期日"),
+                                    ("长夜月", "寒鸦"), ("那刻夏",))
+    frame = page(Page.CHOICE, ("黄金大饭店星徽套组", 460, 490), ("获得1个黄金大饭店星徽。", 460, 535),
+                 ("奇兽花园星徽套组", 960, 490), (effect, 960, 535),
+                 ("连击星徽套组", 1460, 490), ("获得1个连击星徽。", 1460, 535),
+                 choice="请选择投资策略")
+
+    assert world.war._choice_option(frame).text == expected
 
 
 @pytest.mark.parametrize("right_effect, preferred", (
@@ -7488,6 +8032,42 @@ def test_halo_requires_the_card_title_within_its_title_band():
     assert Frame(CANVAS, labels(*other)).halo_effect() is None
 
 
+@pytest.mark.parametrize("outcome", ("board", "new_card", "unchanged", "no_highlight"))
+def test_first_halo_tutorial_refreshes_only_the_highlighted_left_button(monkeypatch, world, outcome):
+    left, right = (471, 772), (1552, 775)
+    before = Frame(CANVAS.copy(), labels(
+        ("选择一个角色获得主角光环", 960, 89), ("1刷新还剩6次", 955, 132),
+        ("这一个没有合适的人选，刷新", 780, 655), ("试试。", 642, 689),
+        ("伤痕击破者", 419, 435), ("战技精英", 1502, 435),
+        ("刷新", *left), ("刷新", *right),
+    ))
+    before.__dict__.update(halo_gold=31)
+    if outcome != "no_highlight":
+        ImageDraw.Draw(before.image).rectangle((314, 731, 552, 807), outline=(89, 243, 243), width=3)
+    assert before.page == Page.HALO and before.halo_refresh_tutorial
+    world.war.last_result_stage = "1-9"
+    world.war.halo_candidate = halo_selection(slot("front", 0, CORE))
+    choose_target = Mock(side_effect=AssertionError("刷新引导还在，无法选择主角"))
+    monkeypatch.setattr(world.war, "_select_halo_target", choose_target)
+    after = {
+        "board": page(Page.BOARD, stage="1-9", gold=30),
+        "new_card": page(Page.HALO, ("前台专家", 421, 433), ("1刷新还剩5次", 955, 132), halo_gold=30),
+    }.get(outcome, before)
+    state = drive(monkeypatch, world, before, lambda s, _: setattr(s, "frame", after))
+
+    if outcome == "unchanged":
+        with pytest.raises(task.CurrencyWarsUnavailable, match="尚未核实扣费和转场"):
+            world.war._halo(before)
+    elif outcome == "no_highlight":
+        with pytest.raises(task.CurrencyWarsActionUnready, match="已尝试 0 次"):
+            world.war._halo(before)
+    else:
+        assert world.war._halo(before) is after
+    assert state.clicks == ([] if outcome == "no_highlight" else [(Page.HALO, left)])
+    assert not state.keys
+    choose_target.assert_not_called()
+
+
 def test_halo_refresh_uses_count_and_coins_despite_effect_description_ocr_variation(monkeypatch, world):
     controls = (("刷新", 468, 770), ("自我拷贝·过载", 421, 434), ("闭关", 1486, 434))
     before = page(Page.HALO, *controls, ("1刷新还剩6次", 958, 134), ("所需节占数", 1535, 747), halo_gold=38)
@@ -7618,6 +8198,42 @@ def test_halo_uses_a_safe_support_effect_when_paid_refresh_would_spend_the_reser
     state = drive(monkeypatch, world, before, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
     assert world.war._halo(before) is after
     assert state.clicks == [(Page.HALO, (1491, 434)), (Page.HALO, (969, 954))]
+
+
+@pytest.mark.parametrize(("gold", "stars", "first_cost", "expected"), (
+    (7, 1, 1, []), (8, 1, 1, [1]), (7, 1, 0, [0]), (7, 2, 1, [1, 1]), (16, 1, 1, [1, 1]),
+))
+def test_rank_climb_reserves_the_core_shop_budget_during_halo_refresh(
+        monkeypatch, world, gold, stars, first_cost, expected):
+    war = world.war
+    war.mode, war.rank_climb = "normal", True
+    war.lineup = policy.Lineup(("镜流",), ("镜流",), (), (("镜流", 2),), frozenset({"镜流"}),
+                               shop_search_checkpoint=(7, "镜流"))
+    core = slot("front", 0, policy.Unit("镜流", True, False, stars, cost=4))
+    team = board(core, stage="1-9", level=7, rank_climb=True, lineup=war.lineup)
+    war.halo_candidate = replace(halo_selection(core), stage=team.stage, board=team)
+    charged = []
+
+    def choice(balance, price):
+        frame = page(Page.HALO, halo_gold=balance)
+        frame.halo_refresh_status = lambda: (price, 6)
+        frame.halo_title = lambda _: "守阵者"
+        frame.halo_effect_texts = lambda: ("效果已读",)
+        frame.halo_effect = lambda **_: None
+        return frame
+
+    def refresh(frame, quote, index):
+        price, _ = quote
+        charged.append(price)
+        return choice(frame.halo_gold - price, 1)
+
+    returned = page(Page.BOARD, stage=team.stage)
+    drive(monkeypatch, world, returned)
+    monkeypatch.setattr(war, "_select_halo_target", lambda frame: frame)
+    monkeypatch.setattr(war, "_refresh_halo", refresh)
+    monkeypatch.setattr(war, "_choose_single", lambda *_, **__: returned)
+    assert war._halo(choice(gold, first_cost)) is returned
+    assert charged == expected
 
 
 @pytest.mark.parametrize("size", (32, 38, 52))
@@ -8382,6 +8998,620 @@ def test_high_refresh_budgets_for_incomplete_team_after_two_star_core(high_lineu
     assert not policy.should_refresh(replace(b, gold=4, hp=90, stage="2-5"), 2, 0)
 
 
+@pytest.mark.parametrize("title,operation,level", [
+    ("【6召唤3黄金大饭店】嗷鸣嗷鸣丨7级搜牌", "", 7),
+    ("召唤", "运营建议：攒钱升 7 级开始搜卡", 7),
+    ("7级搜牌", "6级搜牌", None),
+    ("升至6-7级搜牌", "", None),
+    ("6 - 7 人口D成型", "", None),
+    ("17级搜牌", "", None),
+    ("升9级", "", None),
+    ("【5云上五骁4反击】刃叔叔我又双發从彼岸归来咯|速升9级", "", 9),
+    ("速升9级", "7级搜牌", 7),
+    ("速升9级", "6-7级搜牌", None),
+    ("速升9级", "速升到7人口", None),
+])
+def test_dynamic_guide_reads_unambiguous_shop_search_level(title, operation, level):
+    from dynamic_guide import _parse_operation
+
+    assert _parse_operation(operation, title)["shop_search_level"] == level
+
+
+def test_garden_guide_reads_role_named_search_and_opens_the_next_field_slot():
+    from dynamic_guide import _build_lineup, _parse_operation
+
+    title = "【7奇兽花园4连击】奇美拉出击！"
+    operation = "之后优先5奇兽花园，然后追4连击。之后一直升人口，到9级搜阿雅补全阵容"
+    lineup = _build_lineup(title, operation, ("阿格莱雅", "那刻夏", "星期日"), ("万敌", "赛飞儿"), (CORE.name,))
+    team = board(slot("front", 0, CORE), slot("back", 0, FILLER), slot("front", 1),
+                 slot("bench", 0), slot("bench", 1), lineup=lineup, stage="2-5", level=6,
+                 used=2, capacity=2, exp=(20, 40), gold=35, hp=70, recent_damage=11, rank_climb=True)
+
+    assert lineup.shop_search_level == 9
+    assert policy.should_buy_exp(team, 4)
+    assert _parse_operation(operation, title, roster=(CORE.name,))["shop_search_level"] is None
+    assert _parse_operation("7级搜牌。" + operation, title, roster=lineup.front)["shop_search_level"] is None
+
+
+@pytest.mark.parametrize("carry_present", (True, False))
+def test_dynamic_guide_uses_title_carry_and_explicit_two_star_checkpoint(monkeypatch, carry_present):
+    import dynamic_guide
+
+    title = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
+    front = ("景元" if carry_present else "万敌", "知更鸟·晴歌")
+    monkeypatch.setattr(dynamic_guide, "_read_detail", lambda *_: ([(title, None)], CANVAS))
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", lambda _: (
+        list(front), ["缇宝", "寒鸦"], {}, ("知更鸟·晴歌",),
+    ))
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock())
+
+    lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), save=False)
+    assert lineup.core == ("景元" if carry_present else "知更鸟·晴歌")
+    assert lineup.shop_search_level == (9 if carry_present else None)
+    assert lineup.shop_search_checkpoint == ((6, "景元") if carry_present else None)
+
+
+@pytest.mark.parametrize("core,applied", [("白厄", False), ("昔涟", True)])
+def test_dynamic_guide_keeps_selected_strategy_for_unsupported_core(monkeypatch, core, applied):
+    import dynamic_guide
+
+    title = "【6召唤3黄金大饭店】7级搜牌"
+    monkeypatch.setattr(dynamic_guide, "_read_detail", lambda *_: ([(title, None)], CANVAS))
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", lambda _: (
+        (core, "万敌"), ("景元", "长夜月"), {}, (core,),
+    ))
+    close = Mock()
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", close)
+    auto, logger = Mock(), Mock()
+    lineup, info = dynamic_guide.read_and_build_lineup(auto, logger, save=False)
+    close.assert_called_once_with(auto)
+    if applied:
+        assert lineup.core == core and lineup.shop_search_level == 7
+        assert info["title"] == title
+    else:
+        assert (lineup, info) == (None, None)
+
+
+def test_dynamic_guide_honors_the_named_two_star_stop_in_the_operation(monkeypatch):
+    import dynamic_guide
+
+    title = "【4连击4召唤】奇缘星魂|景元速通套组|5级搜牌"
+    operation = "一、速通：景元搜出2星即可，后续所有遭遇关选最低难度，靠连胜金币可在3-4升到10级。"
+    monkeypatch.setattr(dynamic_guide, "_read_detail", lambda *_: ([(title, None), (operation, None)], CANVAS))
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", lambda _: (
+        ["景元", "花火"], ["长夜月", "白露"], {}, ("花火",),
+    ))
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock())
+
+    lineup, info = dynamic_guide.read_and_build_lineup(Mock(), Mock(), save=False)
+
+    assert lineup.cores == ("景元",)
+    assert lineup.stars == (("景元", 2),)
+    assert lineup.shop_search_level == 5
+    assert lineup.complete_guide_formation
+    assert info["core"] == "景元"
+    assert dynamic_guide._guide_carry(("花火",), title, operation) == (None, None)
+    assert dynamic_guide._guide_carry(("景元", "花火"), "【召唤】花火C", operation) == ("花火", None)
+
+
+def test_dynamic_guide_prioritizes_a_carry_explicitly_named_in_the_description():
+    from dynamic_guide import _build_lineup, _guide_carry
+
+    title = "【4小小巨人4反击】你打我呀我打你|速升9级"
+    operation = "核心就是养克拉拉，比较需要高费的一个阵容，拿到克拉拉之后一切都会好起来的"
+    front = ("克拉拉", "花火", "大黑塔", "缇宝")
+    lineup = _build_lineup(title, operation, front, ("符玄", "藿藿"), ("花火",))
+
+    assert lineup.cores == ("克拉拉",)
+    assert lineup.stars == (("克拉拉", 3),)
+    assert lineup.shop_search_level == 9
+    assert _guide_carry(front, title, "核心是克拉拉，核心是大黑塔") == (None, None)
+
+
+def test_dynamic_guide_follows_live_jingliu_two_star_population_plan():
+    from dynamic_guide import _build_lineup, _guide_carry, _parse_operation
+
+    title = "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"
+    operation = "中期找到镜流后就可开出镜流4连击阵容，7人口搜到2星镜流就拉人口，多拿经济类的策略，升人口"
+    front = ("镜流", "星期日", "花火", "丹恒·饮月")
+    back = ("刻律德菈", "景元", "白露", "刃", "缇宝")
+    lineup = _build_lineup(title, operation, front, back, ("星期日",))
+
+    assert lineup.cores == ("镜流",)
+    assert lineup.stars == (("镜流", 2),)
+    assert lineup.shop_search_level == 7
+    assert lineup.complete_guide_formation
+    assert _guide_carry(("星期日",), title, operation) == (None, None)
+    assert _parse_operation("6 - 7人口搜到2星镜流就拉人口", roster=front)["shop_search_level"] is None
+    assert _parse_operation("6级搜牌，" + operation, roster=front)["shop_search_level"] is None
+
+
+def test_rank_guide_late_refreshes_only_for_unowned_formation_members():
+    from dynamic_guide import _build_lineup
+
+    lineup = _build_lineup("【4连击4召唤】景元速通|5级搜牌", "景元搜出2星即可",
+                           ("景元", "星期日"), ("白露", "长夜月"), ("星期日",))
+    jing = policy.Unit("景元", True, True, 2, output=True)
+    roles = (slot("front", 0, jing), slot("front", 1, FILLER), slot("back", 0, BAILU),
+             slot("back", 1, EVERNIGHT), slot("back", 2), slot("bench", 0), slot("bench", 1))
+    late = board(*roles, lineup=lineup, rank_climb=True, stage="3-4", hp=86, recent_damage=14,
+                 used=4, capacity=4, level=9, exp=(2, 84), gold=16, final_node="3-7")
+    offer = policy.Offer("星期日", 2, (100, 100), 0, front=True)
+
+    assert policy.should_refresh(late, 2, 0, experience_price=4)
+    assert policy.shop_purchase(late, (offer,), experience_price=4) == offer
+    assert not policy.should_refresh(late, 2, 2, experience_price=4)
+    assert not policy.should_refresh(replace(late, gold=11), 2, 0, experience_price=4)
+    assert not policy.should_refresh(replace(late, stage="2-7"), 2, 0, experience_price=4)
+    assert not policy.should_refresh(replace(late, rank_climb=False), 2, 0, experience_price=4)
+    assert not policy.should_refresh(replace(late, level=8, exp=(68, 72)), 2, 0, experience_price=4)
+    waiting_to_deploy = (*roles[:-2], slot("bench", 0, policy.Unit("星期日", True, True, 1)), roles[-1])
+    assert not policy.should_refresh(replace(late, slots=waiting_to_deploy), 2, 0, experience_price=4)
+
+
+def test_rank_guide_final_shop_converts_unspent_gold_into_a_field_upgrade():
+    wolf = policy.Unit("银狼LV.999", True, False, 3, output=True)
+    sparxie = policy.Unit("火花", True, False, 1, output=True, equipment=2)
+    lineup = policy.Lineup((wolf.name,), (wolf.name, sparxie.name), (), ((wolf.name, 3),),
+                          frozenset((wolf.name, sparxie.name)))
+    field = (slot("front", 0, wolf), slot("front", 1, sparxie))
+    reserve = (slot("bench", 0), slot("bench", 1))
+    final = board(*field, *reserve, lineup=lineup, stage="3-7", final_node="3-7", hp=3,
+                  used=2, capacity=2, level=8, exp=(10, 72), gold=51, rank_climb=True)
+    cost = policy.COSTS[sparxie.name]
+    offer = policy.Offer(sparxie.name, cost, (100, 100), 0, front=True)
+
+    assert policy.should_refresh(final, 2, 0, experience_price=4)
+    assert policy.should_refresh(final, 2, 8, experience_price=4)
+    assert policy.should_refresh(replace(final, gold=19), 2, 8, experience_price=4)
+    assert policy.shop_purchase(final, (offer,)) == offer
+    assert not policy.should_refresh(replace(final, gold=2 * cost + 1), 2, 0)
+    assert policy.shop_purchase(replace(final, gold=2 * cost - 1), (offer,)) is None
+
+    pair = replace(final, gold=cost + 2, slots=(*field, slot("bench", 0, sparxie),
+                                                slot("bench", 1, FILLER)))
+    assert policy.has_merge_pair(pair)
+    assert policy.should_refresh(pair, 2, 1)
+    assert policy.shop_purchase(pair, (offer,)) == offer
+    assert policy.merge_purchase(pair, offer)
+    upgraded_field = (field[0], replace(field[1], unit=replace(sparxie, stars=2)))
+    assert not policy.should_refresh(replace(final, slots=(*upgraded_field, *reserve)), 2, 2)
+
+    earlier = replace(final, stage="3-6")
+    assert not policy.should_refresh(earlier, 2, 0)
+    assert policy.shop_purchase(earlier, (offer,)) == offer
+    for unchanged in (replace(final, rank_climb=False),
+                      replace(final, slots=(*field, reserve[0])),
+                      replace(final, slots=(*field, *reserve, replace(slot("bench", 2, sparxie), blocked=True)))):
+        assert not policy.should_refresh(unchanged, 2, 0)
+        assert policy.shop_purchase(unchanged, (offer,)) is None
+
+
+def test_rank_last_chance_search_reserves_purchase_gold_for_a_field_pair():
+    core = replace(CORE, stars=2)
+    aglaea = policy.Unit("阿格莱雅", True, False, 1, cost=5)
+    lineup = policy.Lineup((core.name,), (core.name, aglaea.name), (), ((core.name, 3),),
+                          frozenset((core.name, aglaea.name)))
+    field = (slot("front", 0, core), slot("front", 1, aglaea))
+    endangered = board(*field, slot("bench", 0, aglaea), lineup=lineup,
+                      stage="3-4", final_node="3-7", hp=1, used=2, capacity=2,
+                      level=8, exp=(7, 72), gold=23, rank_climb=True, recent_damage=12)
+    offer = policy.Offer(aglaea.name, 5, (200, 260), 0, front=True, back=False)
+
+    assert policy.should_refresh(endangered, 2, 8, experience_price=4)
+    assert policy.shop_purchase(replace(endangered, gold=21), (offer,), experience_price=4) == offer
+    assert policy.merge_purchase(endangered, offer)
+    for unchanged in (replace(endangered, gold=6), replace(endangered, hp=13),
+                      replace(endangered, slots=(*field, slot("bench", 0))),
+                      replace(endangered, stage="2-6"), replace(endangered, rank_climb=False)):
+        assert not policy.should_refresh(unchanged, 2, 8, experience_price=4)
+    assert not policy.should_refresh(endangered, 2, policy.CLIMB_LAST_CHANCE_REFRESH_LIMIT)
+
+
+def test_rank_final_upgrades_use_board_costs_and_recheck_shop_prices():
+    wolf = policy.Unit("银狼LV.999", True, False, 3, output=True)
+    pearl = policy.Unit("真珠", False, True, 1, cost=2)
+    lineup = policy.Lineup((wolf.name,), (wolf.name,), (pearl.name,), ((wolf.name, 3),),
+                          frozenset((wolf.name,)))
+    roster = (slot("front", 0, wolf), slot("back", 0, pearl), slot("bench", 0), slot("bench", 1))
+    final = board(*roster, lineup=lineup, stage="3-7", final_node="3-7", hp=77,
+                  used=2, capacity=2, level=9, exp=(22, 84), gold=6, rank_climb=True)
+    offer = policy.Offer(pearl.name, 3, (100, 100), 0, back=True)
+    unknown_card = replace(roster[1], unit=replace(pearl, cost=None))
+    unknown_fee = replace(final, slots=(roster[0], unknown_card, *roster[2:]))
+
+    assert policy.should_refresh(final, 2, 0, experience_price=4)
+    assert not policy.should_refresh(replace(final, gold=5), 2, 0)
+    assert not policy.should_refresh(unknown_fee, 2, 0)
+    assert policy.shop_purchase(final, (offer,)) == offer
+    assert policy.shop_purchase(unknown_fee, (offer,)) == offer
+    assert policy.shop_purchase(replace(final, gold=5), (offer,)) is None
+    conflicting = replace(offer, cost=2, column=1)
+    assert policy.shop_purchase(final, (offer, conflicting)) is None
+
+
+def test_rank_final_refreshes_at_61_gold_with_unreadable_on_board_cost():
+    wolf = policy.Unit("银狼LV.999", True, False, 3, output=True, equipment=3)
+    support = policy.Unit("砂金·戏浪", False, True, 1)
+    lineup = policy.Lineup((wolf.name,), (wolf.name,), (support.name,), ((wolf.name, 3),),
+                          frozenset((wolf.name,)), shop_search_level=7)
+    front = (slot("front", 0, wolf), *(slot("front", i, FILLER) for i in range(1, 4)))
+    back = (slot("back", 0, support), *(slot("back", i, FILLER) for i in range(1, 5)))
+    reserve = (slot("bench", 0), slot("bench", 1), slot("bench", 2))
+    final = board(*front, *back, *reserve, lineup=lineup, stage="3-7", final_node="3-7",
+                  hp=77, used=9, capacity=9, level=9, exp=(22, 84), gold=61, rank_climb=True)
+    offer = policy.Offer(support.name, 4, (520, 200), 1, back=True)
+
+    assert policy.should_refresh(final, 2, 0, experience_price=4)
+    assert policy.shop_purchase(replace(final, gold=59), (offer,), experience_price=4) == offer
+    pair = replace(final, slots=(*front, *back, slot("bench", 0, support), *reserve[1:]), gold=55)
+    assert policy.shop_purchase(pair, (offer,), experience_price=4) == offer
+    assert policy.merge_purchase(pair, offer)
+    assert policy.should_refresh(replace(final, gold=31), 2, 15, experience_price=4)
+    assert policy.should_refresh(replace(final, gold=29), 2, 16, experience_price=4)
+    assert policy.should_refresh(replace(final, gold=13), 2, 24, experience_price=4)
+    assert not policy.should_refresh(replace(final, gold=11), 2, 25, experience_price=4)
+    assert not policy.should_refresh(final, 0, policy.CLIMB_FINAL_REFRESH_LIMIT, experience_price=4)
+
+    # 即使 61 金能买满经验，满棋盘也没有可用的新位置，不能因此跳过终战搜牌。
+    formed = replace(lineup, combo=frozenset((wolf.name, support.name)), combo_goal=2)
+    full = replace(final, lineup=formed, exp=(24, 84))
+    assert policy.search_settled(full)
+    assert not policy.should_buy_exp(full, 4)
+    assert policy.should_refresh(full, 2, 0, experience_price=4)
+
+
+@pytest.mark.parametrize("quoted_again", (True, False))
+def test_rank_final_reopens_a_quote_less_catalog_and_refreshes_only_at_a_live_quote(monkeypatch, world, quoted_again):
+    stage = "3-7"
+    carry = replace(CORE, stars=3)
+    support = policy.Unit("砂金·戏浪", False, True, 1)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (support.name,), ((carry.name, 3),), frozenset((carry.name,)))
+    team = board(slot("front", 0, carry), slot("back", 0, support), slot("bench", 0), slot("bench", 1),
+                 stage=stage, final_node=stage, lineup=lineup, rank_climb=True, gold=61)
+    ready = page(Page.BOARD, stage=stage)
+    unreadable = page(Page.SHOP, stage=stage, gold=61, offers=(), shop_refresh_price=None)
+    readable = page(Page.SHOP, stage=stage, gold=61, offers=(), shop_refresh_price=3)
+    monkeypatch.setattr(world.war, "_open_shop", lambda _: unreadable)
+    monkeypatch.setattr(world.war, "_settle_shop", lambda frame: frame)
+    monkeypatch.setattr(world.war, "_close_shop", lambda _: ready)
+    refresh = Mock(return_value=(ready, True))
+    monkeypatch.setattr(world.war, "_refresh_shop", refresh)
+    drive(monkeypatch, world, readable if quoted_again else unreadable)
+    world.war.shop_catalog = task.ShopCatalog(stage, (), None, 0)
+
+    assert world.war._shop_needs_visit(team, 0, 4)
+    assert not world.war._shop_needs_visit(replace(team, final_node="3-8"), 0, 4)
+    assert world.war._shop(ready, team, 0) == (ready, int(quoted_again), False)
+    if quoted_again:
+        refresh.assert_called_once_with(readable, 3, 0, stage)
+    else:
+        refresh.assert_not_called()
+
+
+def test_rank_final_clears_an_ungeared_reserve_to_search_for_two_support_copies():
+    wolf = policy.Unit("银狼LV.999", True, False, 3, output=True, equipment=3)
+    support = policy.Unit("砂金·戏浪", False, True, 1)
+    spare = policy.Unit("寒鸦", False, True, 1, equipment=0)
+    lineup = policy.Lineup((wolf.name,), (wolf.name,), (support.name,), ((wolf.name, 3),),
+                          frozenset((wolf.name,)))
+    front = slot("front", 0, wolf)
+    rear = slot("back", 0, support)
+    reserve = slot("bench", 0, spare)
+    empty = slot("bench", 1)
+    final = board(front, rear, reserve, empty, lineup=lineup, stage="3-7", final_node="3-7",
+                  hp=77, used=2, capacity=2, level=9, exp=(22, 84), gold=61, rank_climb=True)
+
+    assert policy.should_make_shop_space(final)
+    assert not policy.should_refresh(final, 2, 0)
+    cleared = replace(final, slots=(front, rear, slot("bench", 0), empty))
+    assert policy.should_refresh(cleared, 2, 0)
+    assert not policy.should_make_shop_space(replace(final, gold=11))
+    geared = replace(reserve, unit=replace(spare, equipment=1))
+    assert not policy.should_make_shop_space(replace(final, slots=(front, rear, geared, empty)))
+    pair = replace(reserve, unit=support)
+    assert not policy.should_make_shop_space(replace(final, slots=(front, rear, pair, empty)))
+
+
+def test_rank_fast_nine_stabilizes_one_cheap_output_after_observed_damage():
+    anaxa = policy.Unit("那刻夏", True, False, 1, equipment=1)
+    welt = policy.Unit("瓦尔特", True, True, 1, output=True, equipment=0)
+    serval = policy.Unit("希露瓦", True, False, 1, output=True)
+    lineup = policy.Lineup((serval.name,), (serval.name,), ("火花",), ((serval.name, 2),),
+                          frozenset((serval.name,)), shop_search_level=9)
+    front = (slot("front", 0, anaxa), slot("front", 1, welt), slot("front", 2, FILLER))
+    back = (slot("back", 0, FILLER), slot("back", 1, FILLER), slot("back", 2, FILLER))
+    reserve = (slot("bench", 0), slot("bench", 1), slot("bench", 2))
+    weak = board(*front, *back, *reserve, lineup=lineup, stage="1-7", final_node="3-7",
+                 hp=69, recent_damage=9, used=6, capacity=6, level=6, exp=(8, 40), gold=20, rank_climb=True)
+    card = policy.Offer(anaxa.name, 1, (500, 200), 0, front=True)
+    other = policy.Offer(welt.name, 1, (550, 200), 1, front=True)
+
+    assert policy.should_refresh(weak, 2, 0, experience_price=4)
+    assert policy.should_refresh(weak, 2, 1, experience_price=4)
+    assert not policy.should_refresh(weak, 2, 2, experience_price=4)
+    assert policy.shop_purchase(replace(weak, gold=18), (other, card), experience_price=4) == card
+    assert policy.shop_purchase(replace(weak, gold=11), (card,), experience_price=4) is None
+
+    held = slot("bench", 0, replace(anaxa, equipment=0))
+    pair = replace(weak, slots=(*front, *back, held, *reserve[1:]), gold=17)
+    assert held not in policy.off_roster_bench(pair)
+    assert held not in policy.disposable_bench(pair)
+    assert held not in policy.overflow_reserves(pair)
+    assert policy.has_merge_pair(pair)
+    assert policy.shop_purchase(pair, (card,), experience_price=4) == card
+    assert policy.merge_purchase(pair, card)
+
+    upgraded = replace(front[0], unit=replace(anaxa, stars=2))
+    for normal in (replace(weak, hp=86, recent_damage=0), replace(weak, rank_climb=False),
+                   replace(weak, hp=69, recent_damage=0),
+                   replace(weak, slots=(upgraded, *front[1:], *back, *reserve))):
+        assert not policy.should_refresh(normal, 2, 0, experience_price=4)
+        assert policy.shop_purchase(normal, (card,), experience_price=4) is None
+
+    # 实机 2-2 打完前已有一次明确的 13 点伤害，继续攒 9 级会少一次补强机会。
+    critical = replace(weak, stage="2-2", hp=36, recent_damage=13, level=7, exp=(12, 52), gold=32)
+    assert policy.should_refresh(critical, 2, 5, experience_price=4)
+    assert not policy.should_refresh(critical, 2, 6, experience_price=4)
+    assert policy.shop_purchase(replace(critical, gold=4), (card,), experience_price=4) == card
+    assert policy.shop_purchase(replace(critical, gold=3), (card,), experience_price=4) is None
+    ready_to_level = replace(critical, exp=(48, 52), slots=(*critical.slots, slot("back", 3)))
+    assert policy.should_buy_exp(ready_to_level, 4)
+    assert not policy.should_refresh(ready_to_level, 2, 2, experience_price=4)
+    assert not policy.should_refresh(replace(critical, hp=36, recent_damage=0), 2, 2, experience_price=4)
+
+
+def test_wolf_carry_alias_recovers_the_saved_lineup(monkeypatch, tmp_path):
+    import json
+
+    import dynamic_guide
+
+    title = "【6欢愉3星核猎手】欢愉狼尊主C，记得提前看星核猎手的装备|7级搜牌"
+    wolf, aha = "银狼LV.999", "星神★阿哈·群星乐透"
+    front = [wolf, aha, "花火", "砂金·戏浪"]
+    back = ["真珠", "爻光", "千冶·刃", "穹（欢愉）", "火花"]
+    monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
+    (tmp_path / "auto_guide.json").write_text(json.dumps({
+        "title": title, "front": front, "back": back, "operation": "", "core": aha,
+    }), encoding="utf-8")
+
+    lineup = dynamic_guide.restore_confirmed_lineup(title)
+
+    assert lineup.cores == (wolf,)
+    assert lineup.shop_search_level == 7
+    assert dynamic_guide._guide_carry(front[1:], title, "") == (None, None)
+
+
+@pytest.mark.parametrize(("observed", "defeated"), (
+    ("【连击】景元｜五级搜牌", "【连击】景元|五级搜牌"),
+    ("【2双龙吟5云上五骁】连击镜流，最终再云上五骁集..", "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"),
+))
+def test_dynamic_guide_skips_defeated_title_in_the_recommendation_list(monkeypatch, observed, defeated):
+    import dynamic_guide
+
+    def box(x, y):
+        return ((x, y), (x + 80, y), (x + 80, y + 20), (x, y + 20))
+
+    tab = ("推荐攻略", box(210, 150))
+    rejected = (observed, box(75, 250))
+    alternate = ("【反击】云璃", box(75, 370))
+    detail = [("攻略详情", box(40, 55)), alternate]
+    monkeypatch.setattr(dynamic_guide, "_dismiss_overlays", Mock(return_value=True))
+    monkeypatch.setattr(dynamic_guide, "_texts", Mock(side_effect=[[tab], [rejected, alternate], detail]))
+    monkeypatch.setattr(dynamic_guide.time, "sleep", Mock())
+    click = Mock(return_value=True)
+    monkeypatch.setattr(dynamic_guide, "_click", click)
+
+    texts, _ = dynamic_guide._read_detail(Mock(), Mock(), {defeated})
+
+    assert texts == detail
+    assert click.call_args_list[1].args[1] == (70, 365, 160, 395)
+
+
+@pytest.mark.parametrize(("inventory", "expected"), (
+    ((), "景元"),
+    (("追击星徽",), "景元"),
+    (("追击星徽", "追击星徽"), "希露瓦"),
+))
+def test_climb_guide_requires_two_observed_emblems_to_prefer_seven_followup(inventory, expected):
+    from dynamic_guide import _climb_guide_priority
+
+    choices = ("【1巡海游侠7追击】希露瓦|速升9级", "【6欢愉3星核猎手】欢愉狼尊主C",
+               "【1巡海游侠4召唤】景元|速升9级")
+
+    assert expected in max(choices, key=lambda title: _climb_guide_priority(title, inventory)[0])
+
+
+@pytest.mark.parametrize("confirmed", (True, False))
+def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch, confirmed):
+    import dynamic_guide
+
+    def box(y):
+        return (75, y), (175, y), (175, y + 20), (75, y + 20)
+
+    tab = [("推荐攻略", box(150))]
+    first = ("【1巡海游侠7追击】希露瓦|速升9级", box(250))
+    faster = ("【1巡海游侠4召唤】景元C，升6二星景元…", box(370))
+    title = ("【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级", box(270))
+    detail = [("攻略详情", box(55)), title if confirmed else first]
+    monkeypatch.setattr(dynamic_guide, "_dismiss_overlays", Mock(return_value=True))
+    monkeypatch.setattr(dynamic_guide, "_texts", Mock(side_effect=[tab, [first, faster], *([detail] * 5)]))
+    monkeypatch.setattr(dynamic_guide.time, "sleep", Mock())
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock(return_value=True))
+    click = Mock(return_value=True)
+    monkeypatch.setattr(dynamic_guide, "_click", click)
+
+    texts, _ = dynamic_guide._read_detail(Mock(), Mock(), set(), climb_inventory=())
+
+    assert texts == (detail if confirmed else None)
+    assert click.call_args_list[1].args[1] == (70, 365, 180, 395)
+
+
+def test_canvas_compositions_keep_requirements_from_the_observed_guide():
+    from dynamic_guide import _build_lineup
+
+    summon = _build_lineup("【1巡海游侠4召唤】神君的大刀长达5万米", "", ("景元", "花火"),
+                           ("星期日", "知更鸟·晴歌"), ("景元",))
+    pursuit = _build_lineup("【1巡海游侠7追击】希露瓦|速升9级", "", ("希露瓦", "砂金"),
+                            ("星期日", "托帕&账账"), ("希露瓦",))
+
+    assert {"花火": 2, "知更鸟·晴歌": 2}.items() <= dict(summon.stars).items()
+    assert {"花火", "知更鸟·晴歌"} <= set(summon.key_supports)
+    assert pursuit.emblems == ("追击星徽", "连击星徽")
+
+
+def test_dynamic_guide_defers_paid_refresh_until_search_level_or_immediate_need():
+    cyrene = policy.Unit("昔涟", True, False, 1)
+    lineup = policy.Lineup(("昔涟",), ("昔涟",), ("长夜月",), (("昔涟", 2),),
+                          frozenset(("昔涟",)), shop_search_level=7)
+    b = board(slot("front", 0, FILLER), slot("back", 0, EVERNIGHT), slot("back", 1),
+              slot("bench", 0), slot("bench", 1), slot("bench", 2),
+              lineup=lineup, stage="1-6", used=2, capacity=2, level=5, exp=(16, 20), gold=24)
+    assert not policy.should_refresh(b, 2, 0, experience_price=4)
+    assert policy.should_buy_exp(b, 4)
+    assert policy.should_refresh(b, 0, 0)
+    assert policy.should_refresh(replace(b, level=7), 2, 0)
+    assert policy.should_refresh(replace(b, hp=40), 2, 0)
+    assert not policy.should_refresh(replace(b, hp=40), 2, 0, experience_price=4)
+    assert policy.should_refresh(replace(b, hp=40, exp=(0, 20), gold=10), 2, 0, experience_price=4)
+    assert policy.should_refresh(replace(b, capacity=3), 2, 0)
+    assert policy.shop_purchase(b, (policy.Offer("昔涟", 4, (450, 200), 0, front=True),)) is not None
+    ready_to_merge = replace(b, slots=(slot("front", 0, cyrene), *b.slots[1:3],
+                                       slot("bench", 0, cyrene), *b.slots[4:]))
+    assert policy.should_refresh(ready_to_merge, 2, 0)
+    assert policy.should_refresh(replace(ready_to_merge, hp=40), 2, 0, experience_price=4)
+    unsupported = replace(b, lineup=replace(lineup, cores=("白厄",), stars=(("白厄", 2),)), level=7)
+    assert not policy.should_refresh(unsupported, 2, 0)
+
+
+def test_dynamic_guide_searches_for_two_star_carry_before_resuming_leveling():
+    jing_yuan = policy.Unit("景元", True, False, 1)
+    lineup = policy.Lineup(("景元",), ("景元",), ("长夜月",), (("景元", 3), ("长夜月", 2)),
+                          frozenset(("景元",)), shop_search_level=9, shop_search_checkpoint=(6, "景元"))
+    slots = (slot("front", 0, jing_yuan), slot("back", 0, BAILU), slot("back", 1),
+             slot("bench", 0), slot("bench", 1))
+    earlier = board(*slots, lineup=lineup, stage="2-3", used=2, capacity=2, level=5,
+                    exp=(16, 20), gold=40)
+    assert policy.should_buy_exp(earlier, 4)
+    assert not policy.should_refresh(earlier, 2, 0, experience_price=4)
+
+    checkpoint = replace(earlier, level=6, exp=(32, 40))
+    assert policy.should_refresh(checkpoint, 2, 0, experience_price=4)
+    assert not policy.should_buy_exp(checkpoint, 4)
+    assert policy.should_buy_exp(replace(checkpoint, hp=45), 4)
+
+    upgraded_slots = (slot("front", 0, replace(jing_yuan, stars=2)), *slots[1:])
+    upgraded = replace(checkpoint, slots=upgraded_slots)
+    assert policy.should_buy_exp(upgraded, 4)
+    assert not policy.should_refresh(upgraded, 2, 0, experience_price=4)
+    assert policy.should_refresh(replace(upgraded, level=9), 2, 0)
+
+
+def test_late_full_team_can_level_and_recruit_even_without_a_ready_substitute():
+    lineup = policy.Lineup(("景元",), ("景元",), ("长夜月",), (("景元", 2),), frozenset(("景元",)))
+    carry = policy.Unit("景元", True, False, 1)
+    slots = (slot("front", 0, carry), slot("back", 0, BAILU), slot("back", 1),
+             slot("bench", 0), slot("bench", 1))
+    late = board(*slots, lineup=lineup, stage="3-5", final_node="3-7", used=2, capacity=2,
+                 level=7, exp=(14, 52), gold=89, hp=41)
+
+    assert policy.should_buy_exp(late, 4)
+    assert not policy.should_refresh(late, 2, 0, experience_price=4)
+    assert policy.should_refresh(late, 0, 0, experience_price=4)
+    for state in (replace(late, gold=47), replace(late, stage="2-5"), replace(late, stage="3-7"),
+                  replace(late, slots=(slots[0], slots[1], *slots[3:]))):
+        assert not policy.should_buy_exp(state, 4)
+    close_to_merging = replace(late, slots=(*slots[:3], slot("bench", 0, carry), slots[4]))
+    assert policy.should_refresh(close_to_merging, 2, 0, experience_price=4)
+
+
+def test_low_health_rush_does_not_spend_population_budget_on_a_bench_only_merge():
+    carry = policy.Unit("景元", True, False, 1)
+    upgraded = replace(carry, stars=2)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,), ((carry.name, 3),),
+                          frozenset((carry.name,)), shop_search_level=9)
+    slots = (slot("front", 0, upgraded), slot("back", 0, BAILU), slot("back", 1),
+             slot("bench", 0, carry), slot("bench", 1, carry), slot("bench", 2), slot("bench", 3))
+    late = board(*slots, lineup=lineup, stage="3-1", final_node="3-7", used=2, capacity=2,
+                 level=6, exp=(18, 40), gold=26, hp=25)
+
+    assert policy.should_buy_exp(late, 4)
+    assert not policy.should_refresh(late, 2, 0, experience_price=4)
+    assert policy.should_refresh(late, 0, 0, experience_price=4)
+
+    cascade = replace(late, slots=(*slots[:5], slot("bench", 2, upgraded), slots[6]))
+    assert policy.should_refresh(cascade, 2, 0, experience_price=4)
+
+
+def test_low_health_rush_limits_speculative_paid_refreshes_before_population():
+    carry = policy.Unit("景元", True, False, 1)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,), ((carry.name, 2),),
+                          frozenset((carry.name,)), shop_search_level=9)
+    team = board(slot("front", 0, carry), slot("back", 0, BAILU), slot("back", 1),
+                 slot("bench", 0), slot("bench", 1), lineup=lineup, stage="3-1",
+                 final_node="3-7", used=2, capacity=2, level=6, exp=(18, 40), gold=24, hp=41)
+    assert not policy.should_buy_exp(team, 4)
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_refresh(team, 0, 0, experience_price=4)
+    critical = replace(team, hp=25)
+    assert policy.should_refresh(critical, 2, 1, experience_price=4)
+    assert not policy.should_refresh(critical, 2, 2, experience_price=4)
+
+
+def test_healthy_rank_climb_caps_paid_refreshes_before_the_guide_search_level():
+    carry = policy.Unit("银狼LV.999", True, False, 1, output=True)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,), ((carry.name, 2),),
+                          frozenset((carry.name,)), shop_search_level=7)
+    team = board(slot("front", 0, carry), slot("back", 0, BAILU), slot("back", 1),
+                 slot("bench", 0, carry), slot("bench", 1), slot("bench", 2), lineup=lineup,
+                 stage="1-9", used=2, capacity=2, level=6, exp=(6, 40), gold=21, hp=90, rank_climb=True)
+
+    assert policy.should_refresh(team, 2, 1, experience_price=4)
+    assert not policy.should_refresh(team, 2, 2, experience_price=4)
+    assert policy.should_refresh(team, 0, 2, experience_price=4)
+    assert policy.should_refresh(replace(team, level=7), 2, 2, experience_price=4)
+    assert policy.should_refresh(replace(team, recent_damage=8), 2, 2, experience_price=4)
+    assert policy.should_refresh(replace(team, capacity=3), 2, 2, experience_price=4)
+
+
+def test_rank_climb_at_one_health_spends_on_recruitment_before_the_guide_level():
+    carry = policy.Unit("希露瓦", True, False, 1, output=True)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,), ((carry.name, 2),),
+                          frozenset((carry.name,)), shop_search_level=9)
+    team = board(slot("front", 0, replace(FILLER, output=True)), slot("back", 0, BAILU),
+                 slot("bench", 0), slot("bench", 1), stage="3-2", final_node="3-7",
+                 level=8, exp=(4, 72), gold=13, hp=1, used=2, capacity=2,
+                 recent_damage=9, rank_climb=True, lineup=lineup)
+    assert policy.should_refresh(team, 2, 2, experience_price=4)
+    assert not policy.should_refresh(replace(team, gold=5), 2, 2, experience_price=4)
+    assert not policy.should_refresh(replace(team, hp=50), 2, 2, experience_price=4)
+    assert not policy.should_refresh(team, 2, 6, experience_price=4)
+
+
+@pytest.mark.parametrize("stage,level,floor", [("2-4", 5, 6), ("3-1", 6, 8)])
+def test_rank_climb_saves_for_population_without_a_guide_search_level(stage, level, floor):
+    carry = policy.Unit("景元", True, False, 2)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name,),
+                          ((carry.name, 2), (BAILU.name, 2)), frozenset((carry.name,)))
+    team = board(slot("front", 0, carry), slot("back", 0, BAILU), slot("back", 1),
+                 slot("bench", 0), slot("bench", 1), lineup=lineup, stage=stage, final_node="3-7",
+                 used=2, capacity=2, level=level, exp=(18, 40), gold=26, hp=90, rank_climb=True)
+
+    assert not policy.should_buy_exp(team, 4)
+    funded = replace(team, gold=36)
+    assert policy.should_buy_exp(funded, 4)
+    assert not policy.should_refresh(funded, 2, 0, experience_price=4)
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_refresh(team, 0, 0, experience_price=4)
+    for state in (replace(team, rank_climb=False, gold=16), replace(team, level=floor, gold=16)):
+        assert policy.should_refresh(state, 2, 0, experience_price=4)
+    pressured = replace(team, gold=14, hp=25)
+    assert policy.should_refresh(pressured, 2, 1, experience_price=4)
+    assert not policy.should_refresh(pressured, 2, 2, experience_price=4)
+    merge_ready = replace(team, slots=(*team.slots[:3], slot("bench", 0, BAILU), team.slots[4]))
+    assert policy.should_refresh(merge_ready, 2, 0, experience_price=4)
+
+
 def test_critical_late_team_can_search_for_an_immediate_upgrade_before_population(high_lineup):
     core = slot("front", 0, CORE)
     reserve_core = slot("bench", 0, CORE)
@@ -8395,6 +9625,28 @@ def test_critical_late_team_can_search_for_an_immediate_upgrade_before_populatio
     assert policy.should_refresh(b, 2, 7, experience_price=4)
     assert not policy.should_refresh(b, 2, 8, experience_price=4)
     assert not policy.should_refresh(replace(b, stage="2-4"), 2, 0, experience_price=4)
+
+
+@pytest.mark.parametrize("stage,level,experience", [("2-4", 5, (2, 20)), ("3-1", 6, (14, 40))])
+def test_rank_climb_saves_for_population_with_a_transition_carry(stage, level, experience):
+    missing = "风堇·云边拾暖"
+    lineup = policy.Lineup((missing,), (missing, CORE.name), (BAILU.name,),
+                          ((missing, 3), (CORE.name, 3)), frozenset((missing, CORE.name)))
+    slots = (slot("front", 0, CORE), slot("back", 0, BAILU), slot("back", 1),
+             slot("bench", 0), slot("bench", 1))
+    team = board(*slots, lineup=lineup, stage=stage, final_node="3-7", used=2, capacity=2,
+                 level=level, exp=experience, gold=15, hp=90, rank_climb=True)
+
+    assert not team.core_ready
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_refresh(team, 0, 0, experience_price=4)
+    assert policy.should_buy_exp(replace(team, gold=40), 4)
+    assert policy.should_refresh(replace(team, hp=25), 2, 1, experience_price=4)
+    assert not policy.should_refresh(replace(team, hp=25), 2, 2, experience_price=4)
+    one_star = replace(team, slots=(slot("front", 0, replace(CORE, stars=1)), *slots[1:]))
+    assert policy.should_refresh(one_star, 2, 0, experience_price=4)
+    low_level_guide = replace(team, lineup=replace(lineup, shop_search_level=level))
+    assert policy.should_refresh(low_level_guide, 2, 0, experience_price=4)
 
 
 def test_high_full_bench_makes_room_for_a_pending_support_and_future_merges(high_lineup):
@@ -8636,6 +9888,36 @@ def test_a_confirmed_merge_wait_is_bounded_and_does_not_buy_again(monkeypatch, w
     assert not state.clicks and world.now[0] < 7
 
 
+@pytest.mark.parametrize("observation", ("changed_slot", "overlay", "higher_stars"))
+def test_climb_merge_receipt_requires_named_higher_stars_on_the_same_node(monkeypatch, world, high_lineup, observation):
+    rear = slot("back", 0, BAILU)
+    dupe = slot("bench", 0, BAILU)
+    before = board(rear, dupe, lineup=high_lineup, stage="3-7")
+    upgraded = slot("bench", 1, replace(BAILU, stars=2))
+    logs = Mock()
+    world.war.rank_climb = True
+    monkeypatch.setattr(task.log, "info", logs)
+    receipt = page(Page.CHOICE if observation == "overlay" else Page.BOARD, stage=before.stage)
+    monkeypatch.setattr(receipt, "slot_occupied", lambda p: observation != "changed_slot" or p != dupe.point)
+    monkeypatch.setattr(world.war, "_card_stars", lambda f, s: 2 if observation == "higher_stars" else 1)
+    drive(monkeypatch, world, receipt)
+
+    assert world.war._verify_merge(before, BAILU.name) is receipt
+    assert world.war.climb_pending_merges == {(before.stage, BAILU.name): 1}
+    world.war._record_climb_merges(replace(before, slots=(rear, slot("bench", 1, replace(CORE, stars=2)))))
+    assert all("升星回执已确认" not in call.args[0] for call in logs.call_args_list)
+    world.war._record_climb_merges(replace(before, slots=(rear, upgraded)))
+    logs.assert_called_with("3-7 白露升星回执已确认，1 星 → 2 星")
+    assert not world.war.climb_pending_merges
+
+    world.war.climb_pending_merges[before.stage, BAILU.name] = 1
+    world.war._record_climb_merges(replace(before, stage="3-8", slots=(rear, upgraded)))
+    logs.assert_called_with("3-7 已确认购买白露，升星结果未在原节点读到")
+    world.war.climb_pending_merges[before.stage, BAILU.name] = 1
+    world.war._reset_match_state()
+    assert not world.war.climb_pending_merges
+
+
 def test_high_investment_prefers_verified_reduction_over_restricting_the_bench(world, high_lineup):
     world.war.lineup = high_lineup
     frame = page(Page.CHOICE, ("节省工位", 465, 408), ("只有3个备战席位置，获得3件简易装备", 460, 510),
@@ -8727,6 +10009,205 @@ def test_node_result_still_uses_continue_challenge(monkeypatch, world):
     assert world.war.start(resume=True)
     assert world.war.result is True
     assert state.clicks == [(f.page, point) for f, point in routes]
+
+
+@pytest.mark.parametrize("start_page", (Page.REVEAL, Page.NODE_RESULT, Page.BATTLE, Page.CHOICE,
+                                         Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT))
+def test_climb_handoff_resumes_across_board_overlays(monkeypatch, world, start_page):
+    import dynamic_guide
+
+    guide_title = "景元速通套组"
+    lineup = policy.LINEUPS[policy.A820_ANAXA]
+    monkeypatch.setattr(dynamic_guide, "restore_confirmed_lineup", Mock(return_value=lineup))
+    node = Frame(CANVAS, labels(("挑战结束", 960, 233), ("小队生命值", 682, 531),
+                               ("继续挑战", 960, 899)))
+    preview = Frame(CANVAS, labels(("位面", 960, 344), ("点击空白处继续", 960, 961)))
+    preview.__dict__["stage"] = "1-9"
+    assert preview.page == Page.REVEAL and preview.reveal_kind == "位面预览"
+    board = page(Page.BOARD, stage="2-1", capacity=(6, 6))
+    investment = Frame(CANVAS, labels(("请选择投资策略", 960, 100), ("返回备战界面", 1760, 59)))
+    assert investment.page == Page.CHOICE and investment.stage is None
+    prompt = active_match_exit_dialog()
+    menu = mode(("继续对局", 1692, 961))
+    menu.__dict__.update(menu_mode="normal", unfinished_match=True)
+    fighting = battle(True)
+    detail = page(start_page, stage="2-1", capacity=(6, 6))
+    routes = {(node, (960, 899)): preview, (preview, (960, 961)): board,
+              (investment, (1760, 59)): board,
+              (detail, (12, 12)): board,
+              (prompt, (1188, 744)): menu, (menu, (1692, 961)): board}
+    if start_page == Page.EQUIPMENT:
+        employee = page(Page.DETAIL, stage=board.stage, capacity=board.capacity)
+        routes[detail, (12, 12)] = employee
+        routes[employee, (12, 12)] = board
+
+    def capture(state):
+        if state.frame is fighting and world.now[0] >= 0.7:
+            state.frame = node
+
+    initial = {Page.REVEAL: preview, Page.NODE_RESULT: node, Page.BATTLE: fighting,
+               Page.CHOICE: investment}.get(start_page, detail)
+    state = drive(monkeypatch, world, initial, lambda s, p: setattr(s, "frame", routes[s.frame, p]), capture)
+
+    def escape(key):
+        assert state.frame is board and key == "esc"
+        state.keys.append((state.frame.page, key))
+        state.frame = prompt
+
+    def play(frame):
+        assert frame is board and world.war.mode_confirmed and world.war.mode == "normal"
+        assert world.war.lineup is lineup and world.war.climb_plan_title == guide_title
+        raise task._CurrencyWarsRankReached
+
+    world.auto.press_key.side_effect = escape
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+
+    assert world.war.start(climb=True, handoff_guide=guide_title)
+    entry_clicks = {preview: [(Page.REVEAL, (960, 961))], detail: [(start_page, (12, 12))],
+                    investment: [(Page.CHOICE, (1760, 59))]}
+    if start_page == Page.EQUIPMENT:
+        entry_clicks[detail].append((Page.DETAIL, (12, 12)))
+    expected = entry_clicks.get(initial, [(Page.NODE_RESULT, (960, 899)), (Page.REVEAL, (960, 961))])
+    assert state.clicks == [*expected, (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+    assert state.keys == [(Page.BOARD, "esc")]
+
+
+def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
+    import dynamic_guide
+
+    guide_title = "已核对的续局攻略"
+    lineup = policy.LINEUPS[policy.A820_ANAXA]
+    monkeypatch.setattr(dynamic_guide, "restore_confirmed_lineup", Mock(return_value=lineup))
+    words = (("投资环境", 960, 100), ("反击邀请", 440, 393), ("获得一个反击星徽。", 440, 433),
+             ("尾彩", 960, 393), ("第三个投资策略是棱彩品质。", 960, 433),
+             ("头彩", 1480, 393), ("第一个投资策略是棱彩品质。", 1480, 433), ("确认", 1082, 984))
+    opening = Frame(CANVAS, labels(*words))
+    selected = enable_investment_confirm(Frame(CANVAS, labels(*words)))
+    assert opening.page == Page.CHOICE
+
+    revealed_board = page(Page.BOARD, stage="1-1", capacity=(0, 3))
+    board = page(Page.BOARD, stage="1-1", capacity=(0, 3))
+    notice = page(Page.REVEAL, ("本局奇遇", 790, 480), ("点击空白处继续", 960, 705), stage="1-1")
+    assert notice.reveal_kind == "奇遇说明"
+    prompt = active_match_exit_dialog()
+    menu = mode(("继续对局", 1692, 961))
+    menu.__dict__.update(menu_mode="normal", unfinished_match=True)
+    flash_seen = False
+
+    def capture(state):
+        nonlocal flash_seen
+        if state.frame is revealed_board:
+            if flash_seen:
+                state.frame = notice
+            flash_seen = True
+
+    def click(state, point):
+        if state.frame is opening:
+            assert point in tuple((x, 393) for x in (440, 960, 1480))
+            state.frame = selected
+        else:
+            state.frame = {
+                (selected, (1082, 984)): revealed_board,
+                (notice, (960, 705)): board,
+                (prompt, (1188, 744)): menu,
+                (menu, (1692, 961)): board,
+            }[state.frame, point]
+
+    state = drive(monkeypatch, world, opening, click, capture)
+
+    def escape(key):
+        assert state.frame is board and key == "esc"
+        state.keys.append((state.frame.page, key))
+        state.frame = prompt
+
+    def play(frame):
+        assert frame is board and world.war.mode_confirmed and world.war.mode == "normal"
+        assert world.war.lineup is lineup and world.war.climb_plan_title == guide_title
+        raise task._CurrencyWarsRankReached
+
+    world.auto.press_key.side_effect = escape
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+
+    assert world.war.start(climb=True, handoff_guide=guide_title)
+    assert state.clicks[1:] == [(Page.CHOICE, (1082, 984)), (Page.REVEAL, (960, 705)),
+                               (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+    assert state.keys == [(Page.BOARD, "esc")]
+
+
+@pytest.mark.parametrize("start_page", (Page.CHOICE, Page.NODE_RESULT, Page.BATTLE))
+def test_climb_handoff_saves_with_pending_encounter_overlay(monkeypatch, world, start_page):
+    import dynamic_guide
+
+    guide_title = "欢愉狼尊"
+    lineup = policy.LINEUPS[policy.A820_ANAXA]
+    monkeypatch.setattr(dynamic_guide, "restore_confirmed_lineup", Mock(return_value=lineup))
+    off = battle(False)
+    node = Frame(CANVAS, labels(("挑战结束", 960, 233), ("小队生命值", 682, 531), ("继续挑战", 960, 899)))
+    transient_board = page(Page.BOARD, stage="2-5", capacity=(6, 6))
+    choice = Frame(CANVAS, labels(("遭遇节点", 960, 98), ("返回备战界面", 1790, 82)))
+    collapsed = page(Page.BOARD, ("遭遇节点", 398, 84), ("展开", 540, 80), ("出战", 1780, 749),
+                     stage="2-5", capacity=(6, 6))
+    assert choice.page == Page.CHOICE and choice.stage is None
+    assert not collapsed.a820 and collapsed.collapsed_preparation is not None
+    prompt = active_match_exit_dialog()
+    menu = mode(("继续对局", 1692, 961))
+    menu.__dict__.update(menu_mode="normal", unfinished_match=True)
+    routes = {(off, ui.AUTO_TOGGLE): node, (node, (960, 899)): transient_board, (choice, (1790, 82)): collapsed,
+              (collapsed, (55, 65)): prompt, (prompt, (1188, 744)): menu, (menu, (1692, 961)): choice}
+    initial = {Page.CHOICE: choice, Page.NODE_RESULT: node, Page.BATTLE: off}[start_page]
+    state = drive(monkeypatch, world, initial,
+                  lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+
+    def escape(key):
+        assert state.frame is transient_board and key == "esc"
+        state.keys.append((state.frame.page, key))
+        state.frame = choice
+
+    def play(frame):
+        assert frame is choice and world.war.mode_confirmed and world.war.mode == "normal"
+        assert world.war.lineup is lineup and world.war.climb_plan_title == guide_title
+        raise task._CurrencyWarsRankReached
+
+    world.auto.press_key.side_effect = escape
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+
+    assert world.war.start(climb=True, handoff_guide=guide_title)
+    expected = [(Page.BATTLE, ui.AUTO_TOGGLE)] if start_page == Page.BATTLE else []
+    if start_page != Page.CHOICE:
+        expected.append((Page.NODE_RESULT, (960, 899)))
+    assert state.clicks == expected + [(Page.CHOICE, (1790, 82)), (Page.BOARD, (55, 65)),
+                                      (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+    assert state.keys == ([(Page.BOARD, "esc")] if start_page != Page.CHOICE else [])
+
+
+@pytest.mark.parametrize("already_clicked", (False, True))
+def test_climb_handoff_reopens_home_when_continue_was_not_sent(monkeypatch, world, already_clicked):
+    prompt = active_match_exit_dialog()
+    lobby = page(Page.HOME, ("开始货币战争", 1620, 972))
+    menu = mode(("继续对局", 1692, 961))
+    saved_board = page(Page.BOARD, stage="1-2", capacity=(3, 4))
+    menu.__dict__.update(menu_mode="normal", unfinished_match=True)
+    world.war.rank_climb = True
+    transitions = {(prompt, (1188, 744)): menu, (lobby, (1620, 972)): menu,
+                   (menu, (1692, 961)): lobby if already_clicked else saved_board}
+
+    def capture(state):
+        if not already_clicked and state.frame is menu and len(state.clicks) == 1:
+            if state.menu_seen:
+                state.frame = lobby
+            state.menu_seen = True
+
+    state = drive(monkeypatch, world, prompt, lambda s, p: setattr(s, "frame", transitions[s.frame, p]), capture)
+    state.menu_seen = False
+
+    if already_clicked:
+        with pytest.raises(task.CurrencyWarsReceiptTimeout):
+            world.war._a820_resume_from_live_board(prompt, expected_mode="normal")
+        assert state.clicks == [(prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+    else:
+        assert world.war._a820_resume_from_live_board(prompt, expected_mode="normal") is saved_board
+        assert state.clicks == [(prompt.page, (1188, 744)), (Page.HOME, (1620, 972)), (Page.MODES, (1692, 961))]
+        assert world.war.mode_confirmed and world.war.mode == "normal"
 
 
 def test_promotion_result_keeps_victory_when_rating_automatically_advances(monkeypatch, world):
@@ -8949,6 +10430,76 @@ def zone_names(current, zone):
     return [s.unit.name for s in sorted(current.slots, key=lambda s: s.index) if s.zone == zone and s.unit]
 
 
+def test_dynamic_jingyuan_guide_does_not_cycle_front_robin_and_back_evernight():
+    """实机 1-9：到六人口后，长夜月的后台分曾反复推翻知更鸟·晴歌的前台位。"""
+    from dynamic_guide import _build_lineup
+
+    front = ("景元", "花火", "星期日", "知更鸟·晴歌")
+    rear = ("刻律德菈", "长夜月", "白露", "寒鸦", "风堇·云边拾暖")
+    lineup = _build_lineup("【4连击4召唤】景元速通套组|5级搜牌", "景元搜出2星即可", front, rear, ("花火",))
+    jingyuan = policy.Unit("景元", True, False, 2, output=True, equipment=1)
+    robin = policy.Unit("知更鸟·晴歌", True, False, 1)
+    current = board(slot("front", 0, jingyuan), slot("front", 1, replace(SUNDAY, stars=2)),
+                    slot("front", 2, replace(SPARKLE, stars=2)), slot("front", 3), slot("back", 0, CER),
+                    slot("back", 1, replace(BAILU, stars=2)), slot("back", 2, EVERNIGHT), slot("back", 3),
+                    slot("bench", 0, robin), slot("bench", 1), slot("bench", 2),
+                    lineup=lineup, stage="1-9", used=6, capacity=6, level=6, hp=94)
+
+    settled = settle_deployment(current)
+
+    assert set(zone_names(settled, "front")) == set(front)
+    assert settled.used == 6
+    assert policy.deployment(settled) == ()
+
+
+def test_jingyuan_guide_accounts_for_the_rear_unit_that_would_fill_a_front_vacancy():
+    """2-4：寒鸦上后台，原来会让长夜月绕到前台，再用知更鸟换回来。"""
+    from dynamic_guide import _build_lineup
+
+    front = ("景元", "花火", "星期日", "知更鸟·晴歌")
+    rear = ("刻律德菈", "长夜月", "白露", "寒鸦", "风堇·云边拾暖")
+    lineup = _build_lineup("【4连击4召唤】景元速通套组|5级搜牌", "景元搜出2星即可", front, rear, ("花火",))
+    jingyuan = policy.Unit("景元", True, True, 2, output=True, equipment=1)
+    robin = policy.Unit("知更鸟·晴歌", True, True, 1, equipment=0)
+    hanya = policy.Unit("寒鸦", False, True, 1, equipment=0)
+    current = board(slot("front", 0, jingyuan), slot("front", 1, replace(SUNDAY, stars=2, equipment=0)),
+                    slot("front", 2, replace(SPARKLE, stars=2, equipment=0)), slot("front", 3, robin),
+                    slot("back", 0, CER), slot("back", 1, replace(BAILU, stars=2, equipment=2)),
+                    slot("back", 2, EVERNIGHT), slot("back", 3), slot("bench", 0, hanya), slot("bench", 1),
+                    lineup=lineup, stage="2-4", used=7, capacity=7, level=7, hp=100)
+
+    assert all(source.unit.name != robin.name for source, _ in policy.deployment(current))
+    settled = settle_deployment(current)
+    assert set(zone_names(settled, "front")) == set(front)
+    assert settled.used == 7
+
+
+def test_rank_climb_keeps_the_only_rear_sustain_when_switching_to_follow_up_team():
+    """2-4 的希露瓦过渡队：送走后台砂金会触发砂金返回后台，换人前后打架。"""
+    front = ("希露瓦", "知更鸟", "砂金", "缇宝")
+    rear = ("火花", "乱破", "三月七（虚数）", "托帕&账账", "星期日")
+    lineup = policy.Lineup(("希露瓦",), front, rear, (("希露瓦", 3),), frozenset(front),
+                          guide_front=frozenset(front), shop_search_level=9)
+    tank = policy.Unit("砂金", True, True, 1, equipment=0)
+    topaz = policy.Unit("托帕&账账", False, True, 1, output=True, equipment=0)
+    current = board(slot("front", 0, replace(ROBIN, stars=2, equipment=0)),
+                    slot("front", 1, tank), slot("front", 2, CORE),
+                    slot("front", 3, policy.Unit("缇宝", True, True, 2, equipment=1)),
+                    slot("back", 0, policy.Unit("乱破", True, True, 1, output=True)),
+                    slot("back", 1, policy.Unit("火花", True, True, 2, equipment=2)),
+                    slot("back", 2, replace(SUNDAY, stars=2, equipment=1)),
+                    slot("back", 3), slot("back", 4), slot("bench", 0), slot("bench", 1, topaz),
+                    lineup=lineup, stage="2-4", used=7, capacity=7, level=7, hp=36, rank_climb=True)
+
+    plan = policy.deployment(current)
+    assert [(source.unit.name, dest.zone) for source, dest in plan] == [(tank.name, "back")]
+    after = apply_deployment(current, plan[0])
+    assert policy.deployment(replace(after, rank_climb=False))[0][0].unit.name == tank.name
+    settled = settle_deployment(after)
+    assert tank.name in zone_names(settled, "back")
+    assert settled.used == settled.capacity
+
+
 def test_anaxa_front_follows_the_guide_from_four_to_six_members():
     """复现 2026-11-21 难度 89 第七轮 1-3～1-7：二星星期日顶掉知更鸟后进了后台，1-3 前台只剩那刻夏；之后前台一直缺一两人。
     攻略让刻律德菈前期和星期日一起站前台、开局给那刻夏挂军功，白露留后台；花火到场按五人口过渡换下知更鸟；
@@ -9141,6 +10692,46 @@ def test_off_roster_bench_keeps_one_filler_only_in_the_first_plane():
     assert policy.off_roster_bench(replace(team, lineup=None)) == ()
 
 
+def test_climb_does_not_churn_transition_cards_after_deployment_is_deferred():
+    lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    healer = slot("front", 0, replace(BAILU, output=False))
+    reserve = slot("bench", 0, policy.Unit("雪衣", True, False, 1, equipment=0))
+    free = (slot("bench", 1), slot("bench", 2))
+    team = board(healer, reserve, *free, lineup=lineup, stage="3-4", used=1, capacity=1,
+                 level=9, hp=100, gold=86, rank_climb=True)
+    filler = policy.Offer("瓦尔特", 1, (473, 194), 0, front=True, back=True)
+    core = policy.Offer(CORE.name, policy.COSTS[CORE.name], (742, 194), 1, front=True)
+
+    assert policy.shop_purchase(team, (filler,)) == filler
+    assert policy.off_roster_bench(team) == (reserve,)
+    deferred = replace(team, deployment_deferred=True)
+    skipped = {}
+    assert policy.shop_purchase(deferred, (filler,), skipped=skipped) is None
+    assert skipped[filler] == "本节点部署暂缓，跳过无法立即上阵的过渡角色"
+    assert policy.shop_purchase(deferred, (filler, core)) == core
+    assert policy.off_roster_bench(deferred) == ()
+    assert policy.off_roster_bench(replace(deferred, slots=(healer, reserve))) == (reserve,)
+    assert policy.shop_purchase(replace(deferred, rank_climb=False), (filler,)) == filler
+
+
+def test_climb_fast_level_preserves_a_reserve_for_the_next_open_seat():
+    jing_yuan = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=2))
+    front_only = slot("bench", 1, policy.Unit("罗刹", True, False, 2, equipment=0))
+    rear_filler = slot("bench", 2, policy.Unit("赛飞儿", False, True, 1, equipment=0))
+    open_rear = slot("back", 3)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(jing_yuan.unit.name,),
+                     front=(jing_yuan.unit.name,), shop_search_level=9)
+    team = board(jing_yuan, open_rear, front_only, rear_filler, slot("bench", 3),
+                 stage="2-2", used=7, capacity=7, level=7, lineup=lineup, rank_climb=True)
+
+    assert policy.off_roster_bench(team) == (front_only,)
+    assert policy.deployment(replace(team, level=8, capacity=8, slots=tuple(s for s in team.slots if s != front_only))) == (
+        (rear_filler, open_rear),
+    )
+    assert policy.off_roster_bench(replace(team, level=9)) == (front_only, rear_filler)
+    assert policy.off_roster_bench(replace(team, rank_climb=False)) == (front_only, rear_filler)
+
+
 def test_shop_no_longer_buys_off_roster_healers_just_for_healing():
     """复现 2026-11-21 难度 89 第 10 局 1-7：5/5 满编、生命值不到 55 时，商店按「补一名生存角色」买下阵容外的治疗，
     部署不让它上场，随即卖掉，卖了再买（这个节点 7 次）。小队掉血来自限定行动内没打完怪物，治疗多一个影响不大：
@@ -9205,6 +10796,27 @@ def test_preparation_sells_an_off_roster_bench_card_right_away(monkeypatch, worl
     assert world.war._prepare(frame) is frame
     assert sold == [("海瑟音", True)]
 
+
+
+def test_off_roster_purchase_respects_confirmed_sales_for_the_same_stage(monkeypatch, world, high_lineup):
+    reserve = slot("bench", 0, policy.Unit("忘归人", False, True, 1, equipment=0))
+    listing = policy.Offer(reserve.unit.name, 1, (473, 194), 0, back=True)
+    team = board(slot("front", 0, CORE), slot("back", 0), slot("bench", 0), slot("bench", 1),
+                 lineup=high_lineup, stage="2-1", used=1, capacity=2)
+    frame = page(Page.BOARD, stage=team.stage)
+    world.war.lineup = high_lineup
+    sell = Mock(side_effect=[(frame, False), (frame, True)])
+    monkeypatch.setattr(world.war, "_sell_reserve", sell)
+
+    world.war._sell_for_space(frame, reserve, identified=True)
+    assert not world.war.sold_reserves
+    world.war._sell_for_space(frame, reserve, identified=True)
+    verified = replace(team, sold_reserves=frozenset(world.war.sold_reserves[team.stage]))
+    assert policy.shop_purchase(team, (listing,)) == listing
+    assert policy.shop_purchase(verified, (listing,)) is None
+    assert not world.war.sold_reserves.get("2-2")
+    world.war._reset_match_state()
+    assert not world.war.sold_reserves
 
 
 def test_halo_reselection_tutorial_is_recognized_by_text_and_highlight(monkeypatch, world):
@@ -9377,6 +10989,17 @@ def test_two_star_shop_offer_uses_displayed_quote_and_considers_existing_core(mo
 def test_encounter_picks_the_lowest_visible_difficulty(world, names, expected):
     frame = page(Page.CHOICE, (names[0], 666, 390), (names[1], 1252, 390), choice="遭遇节点")
     assert (world.war._choice_option(frame) or Label("", (0, 0))).text == (expected or "")
+
+
+def test_rank_encounter_rechecks_a_single_nonminimum_option(world):
+    world.war.rank_climb = True
+    partially_read = page(Page.CHOICE, ("遭遇其二", 1252, 390), choice="遭遇节点")
+    complete = page(Page.CHOICE, ("遭遇其三", 666, 390), ("遭遇其二", 1252, 390), choice="遭遇节点")
+    minimum = page(Page.CHOICE, ("遭遇其一", 666, 390), choice="遭遇节点")
+
+    assert world.war._choice_option(partially_read) is None
+    assert world.war._choice_option(complete).text == "遭遇其二"
+    assert world.war._choice_option(minimum).text == "遭遇其一"
 
 
 def test_wide_population_crop_only_overrides_when_board_matches(monkeypatch):
@@ -9984,6 +11607,832 @@ def test_successive_standard_runs_follow_updated_rank_with_full_weekly_score(mon
     assert weekly.call_count == len(outcomes) and not state.keys
 
 
+def test_rank_climb_rechecks_rank_after_each_match_and_stops_before_opening_at_cap(monkeypatch, world):
+    world.cfg.currencywars_type = "overclock"
+    world.cfg.currencywars_rank_difficulty = "lowest"
+    lobby = home()
+    modes = mode(("进入标准博弈", 1638, 960))
+    start = ("开始对局", 1680, 965)
+    ranks = tuple(page(Page.RANK, ("标准博弈", 154, 884), start, (name, 185, 320))
+                  for name in ("资本帝王", "财富造物主19", "财富造物主20"))
+    match = page(Page.BOARD, stage="1-1")
+    opened = []
+
+    def click(state, point):
+        if state.frame is lobby:
+            state.frame = modes
+        elif state.frame is modes:
+            state.frame = ranks[len(opened)]
+        else:
+            assert state.frame is ranks[len(opened)] and point == start[1:]
+            opened.append(state.frame)
+            state.frame = match
+
+    state = drive(monkeypatch, world, lobby, click)
+
+    def play(frame):
+        assert frame is match
+        world.war.result = len(opened) > 1
+        state.frame = lobby
+        return lobby
+
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+    weekly = Mock(side_effect=AssertionError("冲阶不应打开周积分"))
+    monkeypatch.setattr(world.war, "_check_weekly_reward", weekly)
+
+    assert world.war.start(climb=True) is True
+    assert tuple(opened) == ranks[:2]
+    assert state.frame is ranks[-1]
+    assert not state.keys and not world.war.rank_climb
+    weekly.assert_not_called()
+
+
+def test_rank_climb_selects_highest_and_checks_exact_badge_twice(monkeypatch, world):
+    common = (("标准博弈", 154, 884), ("开始对局", 1680, 965))
+    return_highest = ("返回最高职级", 1370, 959)
+    lower = page(Page.RANK, *common, return_highest, ("财富造物主19", 185, 320))
+    capped = page(Page.RANK, *common, ("A8-20", 185, 320))
+
+    def click(state, point):
+        assert state.frame is lower and point == return_highest[1:]
+        state.frame = capped
+
+    state = drive(monkeypatch, world, lower, click)
+    assert world.war.start(climb=True) is True
+    assert state.clicks == [(Page.RANK, return_highest[1:])]
+
+
+def test_rank_climb_records_same_tier_difficulty_progress(monkeypatch, world):
+    war = world.war
+    war.climb_rank = (6, None, False)
+    war.climb_difficulty = 49
+    rank = page(Page.RANK, ("标准博弈", 154, 884), ("投资大师", 185, 320), enemy_rank=51)
+    drive(monkeypatch, world, rank)
+    logger = Mock()
+    monkeypatch.setattr(task.log, "info", logger)
+
+    assert war._confirm_climb_rank(rank) == (rank, (6, None, False))
+    logger.assert_any_call("货币战争冲阶已核对职级变化：投资大师 → 投资大师，敌人难度 49 → 51")
+
+
+def test_rank_climb_excludes_confirmed_loss_only_until_rank_changes(monkeypatch, world):
+    lobby = home()
+    modes = mode(("进入标准博弈", 1638, 960))
+    start = ("开始对局", 1680, 965)
+    ranks = tuple(page(Page.RANK, ("标准博弈", 154, 884), start, (name, 185, 320), enemy_rank=34)
+                  for name in ("紫金3", "紫金3", "紫金4", "财富造物主20"))
+    match = page(Page.BOARD, stage="1-1")
+    opened = []
+
+    def click(state, point):
+        if state.frame is lobby:
+            state.frame = modes
+        elif state.frame is modes:
+            state.frame = ranks[len(opened)]
+        else:
+            assert state.frame is ranks[len(opened)] and point == start[1:]
+            opened.append(state.frame)
+            state.frame = match
+
+    state = drive(monkeypatch, world, lobby, click)
+
+    def play(frame):
+        assert frame is match
+        attempt = len(opened)
+        assert world.war.climb_defeated_guides == ({"攻略甲"} if attempt == 2 else set())
+        world.war.climb_plan_title = "攻略甲" if attempt == 1 else "攻略乙"
+        if attempt == 1:
+            world.war._record_match_result(page(Page.MATCH_RESULT, ("挑战失败", 900, 250)))
+        state.frame = lobby
+        return lobby
+
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+
+    assert world.war.start(climb=True) is True
+    assert tuple(opened) == ranks[:3]
+
+
+def test_rank_climb_reloads_losses_only_for_confirmed_rank_and_difficulty(monkeypatch, world, tmp_path):
+    war = world.war
+    history = tmp_path / "losses.json"
+    war.rank_climb = True
+    war.climb_history_path = history
+    rank = (5, 3, False, 34)
+    war.climb_rank, war.climb_difficulty = rank[:3], rank[3]
+    war.climb_match_rank, war.climb_plan_title = rank, "攻略甲"
+    war._record_match_result(page(Page.MATCH_RESULT, ("挑战失败", 900, 250)))
+    assert history.is_file()
+
+    resumed = task.CurrencyWars()
+    resumed.climb_history_path = history
+
+    def confirm(difficulty, badge="紫金3"):
+        frame = page(Page.RANK, ("标准博弈", 154, 884), (badge, 185, 320), enemy_rank=difficulty)
+
+        def expect(predicate, *_):
+            assert predicate(frame)
+            return frame
+
+        monkeypatch.setattr(resumed, "_expect", expect)
+        resumed._confirm_climb_rank(frame)
+
+    confirm(34)
+    assert resumed.climb_defeated_guides == {"攻略甲"}
+    confirm(None)
+    assert resumed._climb_history_rank() is None
+    assert not resumed.climb_defeated_guides
+    confirm(35)
+    assert not resumed.climb_defeated_guides
+    confirm(34, "紫金4")
+    assert not resumed.climb_defeated_guides
+
+
+def test_rank_climb_handoff_loss_is_excluded_once_without_being_written_to_next_rank(monkeypatch, world, tmp_path):
+    import dynamic_guide
+
+    war = world.war
+    war.rank_climb = True
+    history = tmp_path / "losses.json"
+    war.climb_history_path = history
+    war.climb_plan_title = "攻略甲"
+    war._record_match_result(page(Page.MATCH_RESULT, ("挑战失败", 900, 250)))
+    assert war.climb_pending_loss == "攻略甲"
+    assert not history.exists()
+
+    rank = page(Page.RANK, ("标准博弈", 154, 884), ("紫金4", 185, 320), enemy_rank=35)
+    state = drive(monkeypatch, world, rank)
+    war._confirm_climb_rank(rank)
+    assert not war.climb_defeated_guides and not history.exists()
+
+    state.frame = page(Page.BOARD, stage="1-1")
+    read = Mock(return_value=(None, None))
+    monkeypatch.setattr(dynamic_guide, "read_and_build_lineup", read)
+    war._apply_inmatch_guide(state.frame)
+    war._apply_inmatch_guide(state.frame)
+    assert [call.kwargs["excluded_titles"] for call in read.call_args_list] == [{"攻略甲"}, set()]
+    assert not history.exists()
+
+
+def test_rank_climb_rotates_builtin_lineup_when_no_new_guide_is_available(monkeypatch, world):
+    import dynamic_guide
+
+    war = world.war
+    war.rank_climb = True
+    war.configured_strategy = policy.DEFAULT_STRATEGY
+    rank = (5, 3, False, 34)
+    war.climb_rank, war.climb_difficulty, war.climb_match_rank = rank[:3], rank[3], rank
+    frame = page(Page.BOARD, stage="1-1")
+    drive(monkeypatch, world, frame)
+    monkeypatch.setattr(dynamic_guide, "read_and_build_lineup", lambda *args, **kwargs: (None, None))
+
+    war._apply_inmatch_guide(frame)
+    assert war.default_strategy
+    war._record_match_result(page(Page.MATCH_RESULT, ("挑战失败", 900, 250)))
+    assert war.climb_defeated_guides == {"内置阵容·默认"}
+
+    war._apply_inmatch_guide(frame)
+    assert war.lineup is policy.LINEUPS[policy.HIGH_ANAXA]
+    assert war.configured_strategy == policy.DEFAULT_STRATEGY
+
+    war.climb_defeated_guides = {f"内置阵容·{title}" for title in policy.STRATEGY_NAMES.values()}
+    war.climb_latest_loss = "内置阵容·那刻夏（A820）"
+    war._apply_inmatch_guide(frame)
+    assert war.lineup is policy.LINEUPS[policy.HIGH_SERVAL]
+
+
+def test_rank_climb_logs_the_board_before_first_health_drop_and_last_fight(monkeypatch, world):
+    war = world.war
+    war.rank_climb = True
+    war.mode = "normal"
+    logger = Mock()
+    monkeypatch.setattr(task, "log", logger)
+    front = slot("front", 0, CORE)
+    support = slot("back", 2, BAILU)
+    monkeypatch.setattr(war, "_cached_identity", lambda frame, s:
+                        task.SlotIdentity(None, CORE.name, True) if s == front else None)
+    monkeypatch.setattr(war, "_card_stars", lambda frame, s: s.unit.stars if s == front else None)
+
+    for stage, hp, gold, paid, gear in (("2-6", 96, 18, 2, 2), ("2-7", 78, 22, 4, 3), ("3-7", 15, 4, 8, 3)):
+        war.frame = page(Page.BOARD, stage=stage, capacity=(2, 6), level=6, experience=(18, 40),
+                         gold=gold, squad_health=hp, field_slots=lambda: (front, support),
+                         card_equipment=lambda s: gear if s == front else 0)
+        war.climb_paid_refresh_gold = paid
+        war.stage_refreshes[stage] = paid // 2
+        war._mark_battle_entry()
+        war._mark_battle_entry()
+
+    result = page(Page.MATCH_RESULT, ("挑战失败", 900, 250))
+    war._record_match_result(result)
+    war._record_match_result(result)
+    messages = [call.args[0] for call in logger.info.call_args_list]
+    first_drop, = [msg for msg in messages if msg.startswith("冲阶首次观察到掉血")]
+    last, = [msg for msg in messages if msg.startswith("冲阶败局")]
+    terminal_lineup, = [msg for msg in messages if msg.startswith("3-7 终战阵容")]
+    assert "2-6 → 2-7，96 → 78" in first_drop
+    assert "等级 6，经验 18/40，金币 18" in first_drop
+    assert "刷新报价 2 金" in first_drop
+    assert "前台 那刻夏(2星、2件)，后台 第 3 格(星级未识别、0件)" in first_drop
+    assert "最后出战 3-7，血量 15" in last and "那刻夏(2星、3件)" in last and "刷新报价 8 金" in last
+    assert "前台 那刻夏(2星、3件)，后台 第 3 格(星级未识别、0件)" in terminal_lineup
+    assert "空 4 个上阵位" in last and "尚未升 8 级" in last
+    assert war.result is False
+
+
+@pytest.mark.parametrize("stage,hp,used,overflow,previous_hp,check_all", (
+    ("3-1", 88, 5, False, 86, False),
+    ("3-4", 81, 5, False, 86, True),
+    ("3-4", 85, 4, False, 86, True),
+    ("3-4", 88, 5, True, 86, True),
+    ("3-7", 88, 5, False, 86, True),
+    ("2-4", 100, 5, False, None, False),
+    ("2-4", 99, 5, False, None, True),
+    ("2-4", 100, 4, False, None, True),
+    ("2-7", 100, 5, False, None, True),
+))
+def test_rank_climb_limits_equipment_scans_only_for_healthy_full_boards(
+        world, stage, hp, used, overflow, previous_hp, check_all):
+    war = world.war
+    if previous_hp is not None:
+        war.climb_last_fight = task.ClimbFight("2-7", previous_hp, (5, 5), 5, None, None, 0, 0, None, None)
+    damage = slot("front", 0, policy.Unit("大黑塔", True, False, 2, output=True))
+    healer = slot("back", 0, BAILU)
+    other = (slot("front", 1, FILLER), slot("back", 1, CER), slot("back", 2, EVERNIGHT))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("克拉拉",))
+    team = board(damage, healer, *other, stage=stage, hp=hp, used=used, capacity=5, lineup=lineup,
+                 rank_climb=True, final_node="3-7")
+    frame = page(Page.BOARD, spare_inventory_items=lambda: [(1700, 345)] if overflow else ())
+    candidates = set(war._ranked_equipment_candidates(frame, team))
+    assert candidates == (set(team.field) if check_all else {damage, healer})
+
+
+def test_rank_climb_records_an_empty_team_scan_before_the_core_is_deployed(monkeypatch, world):
+    war = world.war
+    front, back = slot("front", 0, FILLER), slot("back", 0, BAILU)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("银狼LV.999",))
+    team = board(front, back, stage="1-8", rank_climb=True, lineup=lineup)
+    ready = page(Page.BOARD, stage=team.stage, slot_occupied=lambda _: True,
+                 inventory_equipment=lambda: (((1844, 248), "光能电池"), ((1844, 325), None)))
+    menus = {member: page(Page.EQUIPMENT, stage=team.stage, climb_equipment=True, equipment_actions=lambda: ())
+             for member in team.field}
+    save = Mock()
+    monkeypatch.setattr(war, "_open_equipment", lambda _, member: menus[member])
+    monkeypatch.setattr(war, "_return_from_equipment", lambda _: ready)
+    monkeypatch.setattr(war, "_save_climb_equipment_sample", save)
+
+    assert war._equip_team(ready, team) is ready
+    save.assert_called_once()
+    menu, board_frame, member = save.call_args.args
+    assert member in team.field and menu is menus[member] and board_frame is ready
+
+
+def test_inventory_emblem_shape_requires_an_internal_gold_ring_and_light_center():
+    point = (1844, 248)
+    image = CANVAS.copy()
+    drawing = ImageDraw.Draw(image)
+    left, top = point[0] - 24, point[1] - 24
+    drawing.rectangle((left, top, left + 47, top + 47), outline=(205, 160, 59), width=4)
+    drawing.rectangle((left + 16, top + 16, left + 31, top + 31), fill=(253, 253, 253))
+    assert not Frame(image, ()).inventory_icon_looks_like_emblem(point)
+    drawing.ellipse((left, top, left + 47, top + 47), outline=(205, 160, 59), width=5)
+    assert Frame(image, ()).inventory_icon_looks_like_emblem(point)
+
+
+@pytest.mark.parametrize('stage,stock_kind,expected_menus', (
+    ('3-1', 'emblems', 3),
+    ('3-1', 'component_and_emblem', 3),
+    ('3-1', 'component_and_unknown', 5),
+    ('3-1', 'unknown', 5),
+    ('3-1', 'components', 5),
+    ('3-1', 'changed', 5),
+    ('3-1', 'overflow', 5),
+    ('3-7', 'emblems', 5),
+    ('3-7', 'component_and_emblem', 5),
+))
+def test_rank_climb_limits_empty_equipment_checks_to_three_for_unchanged_probable_emblems(
+        monkeypatch, world, stage, stock_kind, expected_menus):
+    war = world.war
+    members = (slot('front', 0, CORE), slot('front', 1, FILLER), slot('back', 0, BAILU),
+               slot('back', 1, CER), slot('back', 2, EVERNIGHT))
+    team = board(*members, stage=stage, final_node='3-7', hp=10, capacity=5, used=5, rank_climb=True,
+                 lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    points = ((1844, 248), (1844, 325))
+    components = {'components': 2, 'component_and_emblem': 1, 'component_and_unknown': 1}
+    stock = tuple((point, '生命之花' if index < components.get(stock_kind, 0) else None)
+                  for index, point in enumerate(points))
+    ready = page(Page.BOARD, stage=stage, slot_occupied=lambda _: True, inventory_equipment=lambda: stock,
+                 inventory_icon_looks_like_emblem=lambda _: stock_kind not in ('unknown', 'component_and_unknown'),
+                 spare_inventory_items=lambda: ((1767, 248),) if stock_kind == 'overflow' else ())
+    changed = page(Page.BOARD, stage=stage, slot_occupied=lambda _: True, inventory_equipment=lambda: stock,
+                   spare_inventory_items=lambda: ())
+    changed.image = changed.image.copy()
+    ImageDraw.Draw(changed.image).rectangle((1818, 222, 1870, 274), fill=(200, 80, 20))
+    menu = page(Page.EQUIPMENT, stage=stage, equipment_actions=lambda: ())
+    open_menu = Mock(return_value=menu)
+    monkeypatch.setattr(war, '_ranked_equipment_candidates', lambda *_: members)
+    monkeypatch.setattr(war, '_open_equipment', open_menu)
+    monkeypatch.setattr(war, '_return_from_equipment', lambda _: changed if stock_kind == 'changed' else ready)
+    assert war._equip_team(ready, team) is (changed if stock_kind == 'changed' else ready)
+    assert open_menu.call_count == expected_menus
+
+
+@pytest.mark.parametrize("item,parts,worn", (
+    ("火力风暴潮", ("折叠小刀", "轮滑鞋"), ()),
+    ("星航履", ("光能电池", "轮滑鞋"), ()),
+    ("火力风暴潮", ("折叠小刀", "轮滑鞋"), ("反重力皮靴",)),
+))
+def test_rank_climb_equips_first_core_item_from_the_current_menu(monkeypatch, world, item, parts, worn):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    silver_wolf = policy.Unit("银狼LV.999", True, False, 1, output=True, equipment=len(worn))
+    core, healer = slot("front", 0, silver_wolf), slot("back", 0, BAILU)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(silver_wolf.name,))
+    team = board(core, healer, stage="2-2", rank_climb=True, lineup=lineup)
+    recipe = Equipment(item, parts, (1010, 656))
+    before = page(Page.BOARD, stage=team.stage, slot_occupied=lambda _: True, card_equipment=lambda _: len(worn),
+                  inventory_equipment=lambda: tuple(((1844, 248 + 102 * i), name) for i, name in enumerate(parts)))
+    after = page(Page.BOARD, stage=team.stage, card_equipment=lambda _: len(worn) + 1, inventory_equipment=lambda: ())
+    menu = page(Page.EQUIPMENT, ("合成", 1030, 720), stage=team.stage, equipment_option=lambda _: recipe,
+                equipped_names=lambda: worn)
+    open_menu = Mock(return_value=menu)
+    equip = Mock(return_value=(after, True))
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+    monkeypatch.setattr(world.war, "_equip_on_page", equip)
+
+    assert world.war._equip_team(before, team) is after
+    open_menu.assert_called_once_with(before, core)
+    equip.assert_called_once_with(menu, before, core, preferred=recipe)
+
+
+@pytest.mark.parametrize('identity_matches,worn_count,received', (
+    (True, 0, True),
+    (True, 0, False),
+    (True, 1, False),
+    (False, 0, False),
+))
+def test_rank_climb_directly_equips_only_a_confirmed_empty_core_slot(
+        monkeypatch, world, identity_matches, worn_count, received):
+    core = slot('front', 0, replace(CORE, equipment=worn_count))
+    team = board(core, stage='2-2', rank_climb=True, lineup=policy.LINEUPS[policy.HIGH_ANAXA])
+    before = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                  card_equipment=lambda _: worn_count, slot_occupied=lambda _: True,
+                  inventory_equipment=lambda: (((1844, 248), '火力风暴潮'),))
+    after = page(Page.BOARD, stage=team.stage, inventory_equipment=lambda: ())
+    equip = Mock(return_value=(after, True) if received else (before, False))
+    scan = Mock(return_value=before)
+    identity = SimpleNamespace(name=core.unit.name if identity_matches else '其他角色')
+    monkeypatch.setattr(world.war, '_cached_identity', lambda *_: identity)
+    monkeypatch.setattr(world.war, '_equip_climb_inventory', equip)
+    monkeypatch.setattr(world.war, '_open_equipment', scan)
+
+    assert world.war._equip_team(before, team) is (after if received else before)
+    assert equip.call_count == int(identity_matches and worn_count == 0)
+    if equip.called:
+        option = equip.call_args.args[2]
+        assert option.slot == core and option.action.name == '火力风暴潮' and not option.action.ingredients
+    assert scan.call_count == int(not received)
+
+
+def test_inventory_craft_prompt_is_recognized_in_standard_rank_climb():
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    frame = Frame(CANVAS, labels(("备战阶段", 335, 70)))
+    frame.climb_equipment = True
+    frame.__dict__.update(stage="2-2", inventory_craft_prompt=((1635, 560), (1750, 560), Equipment("火力风暴潮")))
+    assert frame.page == Page.INVENTORY_CRAFT
+
+
+@pytest.mark.parametrize("valid_preview,unread_item", ((True, False), (True, True), (False, True)))
+def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, valid_preview, unread_item):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=1))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
+    team = board(core, stage="2-2", used=1, rank_climb=True, lineup=lineup)
+    worn = ("反重力皮靴",)
+    components = ("轮滑鞋", "折叠小刀")
+    result = "火力风暴潮"
+    first, second = (1844, 248), (1844, 350)
+    unknown = (((1844, 427), None),) if unread_item else ()
+    cancel, confirm = (1635, 560), (1750, 560)
+
+    def ready(stock, gear):
+        return page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                    slot_occupied=lambda point: point == core.point, card_equipment=lambda _: gear,
+                    inventory_equipment=lambda: stock, slot_portrait_matches=lambda *_: True)
+
+    before = ready(((first, components[0]), (second, components[1])) + unknown, 1)
+    crafted = ready(((first, result),) + unknown, 1)
+    equipped = ready(unknown, 2)
+    menu = page(Page.EQUIPMENT, stage=team.stage, equipped_names=lambda: worn)
+    equipped_menu = page(Page.EQUIPMENT, stage=team.stage, equipped_names=lambda: (*worn, result))
+    detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: core.unit.name,
+                  equipped_names=lambda: (*worn, result))
+    preview = page(Page.INVENTORY_CRAFT, stage=team.stage,
+                   inventory_craft_prompt=(cancel, confirm, Equipment(result if valid_preview else "星航履", components)))
+    state = drive(monkeypatch, world, before, lambda s, point: setattr(s, "frame", crafted if point == confirm else before))
+    drags = []
+
+    def drag(frame, start, end, *, page, mark_sent):
+        drags.append((start, end))
+        mark_sent()
+        state.frame = preview if frame is before else equipped
+        return True
+
+    monkeypatch.setattr(world.war, "_drag", drag)
+    monkeypatch.setattr(world.war, "_open_equipment", lambda f, _: menu if f is before else equipped_menu)
+    monkeypatch.setattr(world.war, "_return_from_equipment", lambda f: before if f is menu else equipped)
+    open_detail = Mock(return_value=detail)
+    monkeypatch.setattr(world.war, "_open_detail", open_detail)
+    monkeypatch.setattr(world.war, "_close_detail", Mock(return_value=equipped))
+
+    assert world.war._equip_team(before, team) is (equipped if valid_preview else before)
+    assert drags == [(first, second)] + ([(first, core.point)] if valid_preview else [])
+    assert state.clicks == [(Page.INVENTORY_CRAFT, confirm if valid_preview else cancel)]
+    assert open_detail.call_count == int(valid_preview)
+
+
+def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
+    core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=0))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
+    team = board(core, rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                 slot_occupied=lambda _: True, card_equipment=lambda _: 0)
+    stock = (((1844, 248), "折叠小刀"), ((1844, 325), None))
+    assert world.war._climb_inventory_option(team, frame, core, (), stock) is None
+
+
+@pytest.mark.parametrize("stock,ingredients,card_gear,worn,output,multi,expected", (
+    (("火力风暴潮",), (), 0, (), True, False, True),
+    (("折叠小刀", "轮滑鞋"), ("折叠小刀", "轮滑鞋"), 0, (), True, False, True),
+    (("折叠小刀", None), ("折叠小刀", None), 0, (), True, False, False),
+    (("折叠小刀", None), ("折叠小刀", "轮滑鞋"), 0, (), True, False, False),
+    (("火力风暴潮",), (), None, (), True, False, False),
+    (("火力风暴潮",), (), 0, (None,), True, False, False),
+    (("火力风暴潮",), (), 1, (None,), True, False, False),
+    (("火力风暴潮",), (), 1, ("高周波电锯",), True, False, False),
+    (("火力风暴潮",), (), 2, ("反重力皮靴",), True, False, False),
+    (("火力风暴潮",), (), 3, ("反重力皮靴", "蓄能帆", "星航履"), True, False, False),
+    (("火力风暴潮",), (), 0, (), False, False, False),
+    (("火力风暴潮",), (), 0, (), True, True, False),
+))
+def test_rank_climb_first_core_damage_requires_confirmed_recipient_and_materials(
+        world, stock, ingredients, card_gear, worn, output, multi, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    silver_wolf = policy.Unit("银狼LV.999", True, False, 1, output=output, equipment=card_gear)
+    core = slot("front", 0, silver_wolf)
+    cores = (silver_wolf.name, "那刻夏") if multi else (silver_wolf.name,)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=cores)
+    team = board(core, rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD, card_equipment=lambda _: card_gear)
+    option = EquipmentOption(core, Equipment("火力风暴潮", ingredients), worn)
+    inventory = tuple(((1844, 245 + index * 103), name) for index, name in enumerate(stock))
+
+    assert world.war._first_core_equipment_option(team, frame, (option,), inventory) == (option if expected else None)
+
+
+@pytest.mark.parametrize("extra,overflow", (
+    (("折叠小刀",), False),  # 轮滑鞋还可用来做火力风暴潮。
+    (("火力风暴潮",), False),
+    ((None,), False),
+    ((), True),
+))
+def test_rank_climb_defers_first_support_gear_when_damage_could_be_available(world, extra, overflow):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    core = slot("front", 0, CORE)
+    lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    team = board(core, rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD, card_equipment=lambda _: 0,
+                 spare_inventory_items=lambda: ((1767, 248),) if overflow else ())
+    parts = ("光能电池", "轮滑鞋")
+    stock = tuple(((1844, 248 + 102 * i), name) for i, name in enumerate(parts + extra))
+    option = EquipmentOption(core, Equipment("星航履", parts), ())
+
+    assert world.war._first_core_equipment_option(team, frame, (option,), stock) is None
+
+
+def test_rank_climb_checks_equipment_only_for_roles_allowed_in_their_row(world):
+    core = slot("front", 0, CORE)
+    front_support = slot("front", 1, CER)
+    back_support = slot("back", 0, BAILU)
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], guide_front=frozenset())
+    team = board(core, front_support, back_support, used=3, rank_climb=True, lineup=lineup)
+    frame = page(Page.BOARD)
+
+    def candidates(current):
+        return set(world.war._ranked_equipment_candidates(frame, current))
+
+    assert candidates(team) == {core, back_support}
+    guide = replace(lineup, guide_front=frozenset({CER.name}))
+    assert candidates(replace(team, lineup=guide)) == {core, front_support, back_support}
+
+
+@pytest.mark.parametrize("change", (None, "inventory", "unreadable", "overflow", "new_stage", "no_receipt", "portrait",
+                                      "same_unknown_icon", "shifted_unknown_icon", "changed_unknown_icon",
+                                      "unknown_craft_name", "unknown_craft_material", "unknown_worn_name",
+                                      "known_recipe", "conflicting_recipe", "unconfirmed_spend"))
+def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, change):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    main = slot("front", 0, CORE)
+    healer = slot("back", 0, BAILU)
+    support = slot("back", 1, CER)
+    team = board(main, healer, support, used=3, rank_climb=True)
+    crafted = EquipmentOption(main, Equipment("永动机", ("光能电池", "光能电池")), ())
+    if change == "unknown_craft_name":
+        crafted = replace(crafted, action=replace(crafted.action, name=None))
+    if change == "unknown_craft_material":
+        crafted = replace(crafted, action=replace(crafted.action, ingredients=("光能电池", None)))
+    if change in ("known_recipe", "conflicting_recipe", "unconfirmed_spend"):
+        visible = "折叠小刀" if change == "conflicting_recipe" else "光能电池"
+        crafted = replace(crafted, action=Equipment("星航履", (visible, None)))
+    healer_worn = (None,) if change == "unknown_worn_name" else ()
+    weapon = EquipmentOption(healer, Equipment("和平手枪"), healer_worn)
+    used_battery = EquipmentOption(healer, Equipment("光能电池"), healer_worn)
+    unknown = EquipmentOption(support, Equipment(None, ("和平手枪", None)), ())
+    scanned = {main: (crafted,), healer: (used_battery, weapon), support: (unknown,)}
+
+    def frame(inventory, equipped, *, stage=team.stage, icon_color=90):
+        return page(Page.BOARD, stage=stage, capacity=(3, 3),
+                    inventory_equipment=lambda: tuple(((1850, 248 + 77 * i), item) for i, item in enumerate(inventory)),
+                    spare_inventory_items=lambda: (),
+                    card_equipment=lambda s: len(healer_worn) if s == healer else int(equipped and s == main),
+                    crop=lambda box: np.full((48, 48, 3), icon_color, dtype=np.uint8),
+                    slot_mark=lambda point: point, slot_portrait_matches=lambda point, mark: point == mark)
+
+    unknown_stock = change in ("same_unknown_icon", "shifted_unknown_icon", "changed_unknown_icon")
+    second_material = "轮滑鞋" if change in ("known_recipe", "conflicting_recipe") else "光能电池"
+    initial = ("光能电池", "和平手枪", second_material)
+    before = frame((*initial, None) if unknown_stock else initial, False)
+    remaining = {"inventory": ("和平手枪", "折叠小刀"), "unreadable": (None,)}.get(change, ("和平手枪",))
+    after = frame((*remaining, None) if unknown_stock else remaining, change != "no_receipt",
+                  stage="1-4" if change == "new_stage" else team.stage,
+                  icon_color=175 if change == "changed_unknown_icon" else 90)
+    if change == "overflow":
+        after.spare_inventory_items = lambda: ((1767, 248),)
+    if change == "portrait":
+        after.slot_portrait_matches = lambda point, mark: point != healer.point and point == mark
+    if change == "shifted_unknown_icon":
+        icon = np.random.default_rng(7).integers(20, 230, (48, 48, 3), dtype=np.uint8)
+        before.crop = lambda box: icon
+        after.crop = lambda box: np.roll(icon + 3, shift=(2, -3), axis=(0, 1))
+
+    kept = (None, "same_unknown_icon", "shifted_unknown_icon", "unknown_craft_name", "unknown_worn_name", "known_recipe")
+    expected = {healer: (weapon,)} if change in kept else {}
+    assert world.war._equipment_reusable_options(team, before, after, crafted, scanned) == expected
+
+
+@pytest.mark.parametrize("recommendation", ("same", "moves", "consumed"))
+def test_climb_reopens_only_when_a_remaining_recommendation_needs_confirmation(monkeypatch, world, recommendation):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    war = world.war
+    main = slot("front", 0, CORE)
+    healer = slot("back", 0, BAILU)
+    team = board(main, healer, used=2, capacity=2, rank_climb=True)
+    crafted = Equipment("永动机", ("光能电池", "光能电池"), (1010, 656))
+    remaining_item = "反重力皮靴"
+    old = Equipment("光能电池" if recommendation == "consumed" else remaining_item, cell=(1147, 656))
+    new = replace(old, cell=(1010, 656)) if recommendation == "moves" else old
+    items = (("光能电池", "光能电池", remaining_item), (remaining_item,), ())
+
+    def board_frame(step):
+        frame = page(Page.BOARD, stage=team.stage, capacity=(2, 2),
+                     inventory_equipment=lambda: tuple(((1850, 248 + 77 * i), item) for i, item in enumerate(items[step])),
+                     spare_inventory_items=lambda: (), slot_occupied=lambda _: True, slot_mark=lambda point: point,
+                     slot_portrait_matches=lambda point, mark: point == mark,
+                     card_equipment=lambda s: int(step >= (1 if s == main else 2)))
+        frame.step = step
+        return frame
+
+    frames = tuple(board_frame(step) for step in range(3))
+    opens, attempts = [], []
+
+    def open_recommendation(frame, target):
+        opens.append((frame.step, target))
+        option = crafted if target == main else old if frame.step == 0 else new
+        actions = () if frame.step and recommendation == "consumed" else (object(),)
+        menu = page(Page.EQUIPMENT, stage=team.stage, equipped_names=lambda: (), equipment_refused=lambda: False,
+                    equipment_option=lambda _: option, equipment_actions=lambda: actions)
+        menu.board = frame
+        return menu
+
+    def apply(frame, target, *, preferred):
+        attempts.append((target, preferred))
+        if target == main:
+            assert preferred == crafted
+            return frames[1], True
+        return (frames[2], True) if preferred == replace(new, cell=None) else (frames[1], False)
+
+    monkeypatch.setattr(war, "_ranked_equipment_candidates", lambda f, b: (main, healer))
+    monkeypatch.setattr(war, "_equipment_skip_reason", lambda f, s, **_: "主力已配装" if f.step and s == main else None)
+    monkeypatch.setattr(war, "_open_equipment", open_recommendation)
+    monkeypatch.setattr(war, "_return_from_equipment", lambda f: f.board)
+    monkeypatch.setattr(war, "_equip_on_page", lambda menu, f, s, **kw: apply(f, s, **kw))
+    monkeypatch.setattr(war, "_equip_once", apply)
+    monkeypatch.setattr(task, "equipment_order", lambda b, options: options)
+
+    assert war._equip_team(frames[0], team) is frames[1 if recommendation == "consumed" else 2]
+    assert opens == [(0, main), (0, healer)]
+    expected = [(main, crafted)]
+    if recommendation != "consumed":
+        expected.append((healer, replace(old, cell=None)))
+    assert attempts == expected
+
+
+@pytest.mark.parametrize("cache_is_eligible", (True, False))
+def test_climb_equips_on_open_page_after_considering_later_cached_choices(monkeypatch, world, cache_is_eligible):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    war = world.war
+    first, fresh, cached = slot("front", 0, FILLER), slot("back", 0, BAILU), slot("back", 1, CER)
+    candidates = (first, fresh, cached)
+    team = board(*candidates, used=3, capacity=3, rank_climb=True)
+    actions = {s: Equipment(name, cell=(1030, 720)) for s, name in
+               zip(candidates, ("永动机", "和平手枪", "反重力皮靴"))}
+
+    def board_frame(step):
+        items = tuple(((1850, 248 + 77 * i), actions[s].name) for i, s in enumerate(candidates[step:]))
+        return page(Page.BOARD, stage=team.stage, capacity=(3, 3), step=step, inventory_equipment=lambda: items,
+                    spare_inventory_items=lambda: (), slot_occupied=lambda _: True, slot_mark=lambda point: point,
+                    slot_portrait_matches=lambda point, mark: point == mark,
+                    card_equipment=lambda s: int(s in candidates[:step]))
+
+    before, first_done, fresh_done, done = (board_frame(step) for step in range(4))
+    opened, ranked = [], []
+
+    def menu_from(frame, target):
+        opened.append((frame.step, target))
+        return page(Page.EQUIPMENT, stage=team.stage, board_frame=frame, equipped_names=lambda: (),
+                    equipment_refused=lambda: False, equipment_actions=lambda: (object(),),
+                    equipment_option=lambda _: actions[target])
+
+    def skip_reason(frame, target, **_):
+        if frame.card_equipment(target) or (frame.step and target == cached and not cache_is_eligible):
+            return "跳过"
+        return None
+
+    def rank_options(_, options):
+        ranked.append(tuple(option.slot for option in options))
+        return options
+
+    equip_now = Mock(return_value=(fresh_done, True))
+    reopen = Mock(side_effect=lambda frame, *_, **__: (first_done if frame is before else done, True))
+    confirmed_options = war._equipment_reusable_options
+
+    def reuse_later_choice(*args):
+        proven = confirmed_options(*args)
+        proven.pop(fresh, None)
+        return proven
+
+    monkeypatch.setattr(war, "_ranked_equipment_candidates", lambda *_: candidates)
+    monkeypatch.setattr(war, "_equipment_skip_reason", skip_reason)
+    monkeypatch.setattr(war, "_open_equipment", menu_from)
+    monkeypatch.setattr(war, "_return_from_equipment", lambda menu: menu.board_frame)
+    monkeypatch.setattr(war, "_equip_on_page", equip_now)
+    monkeypatch.setattr(war, "_equip_once", reopen)
+    monkeypatch.setattr(war, "_equipment_reusable_options", reuse_later_choice)
+    monkeypatch.setattr(task, "equipment_order", rank_options)
+
+    assert war._equip_team(before, team) is (done if cache_is_eligible else fresh_done)
+    assert opened == [(0, s) for s in candidates] + [(1, fresh)]
+    assert ((fresh, cached) if cache_is_eligible else (fresh,)) in ranked
+    assert [(args[0].step, args[1]) for args, _ in reopen.call_args_list] == (
+        [(0, first), (2, cached)] if cache_is_eligible else [(0, first)]
+    )
+    equip_now.assert_called_once()
+    assert equip_now.call_args.args[1:] == (first_done, fresh)
+
+
+@pytest.mark.parametrize("badge", ("财富造物主", "财富造物主0", "A8", "A8-0"))
+def test_rank_climb_keeps_the_page_when_max_tier_division_cannot_be_read(monkeypatch, world, badge):
+    frame = page(Page.RANK, ("标准博弈", 154, 884), ("开始对局", 1680, 965), (badge, 185, 320))
+    state = drive(monkeypatch, world, frame)
+    assert world.war.start(climb=True) is False
+    assert not state.clicks and not state.keys
+
+
+def test_rank_climb_preserves_other_mode_saved_match_even_when_restart_configured(monkeypatch, world):
+    world.cfg.currencywars_unfinished_match = "restart"
+    frame = mode(("超频博弈", 646, 156), ("继续进度", 1692, 961), ("结束并结算", 1397, 961))
+    state = drive(monkeypatch, world, frame)
+    assert world.war.start(climb=True) is False
+    assert not state.clicks and not state.keys
+
+
+def test_climb_advantage_leaves_points_when_no_offer_is_affordable(monkeypatch, world):
+    before = ui.AdvantageState(ui.ADVANTAGE_TABS[1], 20, 7, 40)
+    frame = page(Page.ADVANTAGE, advantage_state=before, advantage_nodes=(),
+                 advantage_offer=("风险对冲", 60, (1730, 930)))
+    state = drive(monkeypatch, world, frame)
+
+    assert world.war._upgrade_advantage_tab(frame) is frame
+    assert not state.clicks
+
+
+@pytest.mark.parametrize("stable_receipt", (False, True))
+def test_climb_advantage_pays_once_and_requires_two_consecutive_receipts(monkeypatch, world, stable_receipt):
+    before = ui.AdvantageState(ui.ADVANTAGE_TABS[1], 100, 5, 40)
+    target = (1730, 930)
+    offer = ("生命强化", 20, target)
+    initial = page(Page.ADVANTAGE, advantage_state=before, advantage_offer=offer)
+    after = replace(before, balance=80, unlocked=6)
+    partial = replace(before, balance=80)
+    receipts = [after, partial] + ([after, after] if stable_receipt else [])
+    captures = []
+
+    def observe_after_click(state):
+        if state.clicks:
+            seen = receipts[min(len(captures), len(receipts) - 1)]
+            captures.append(seen)
+            state.frame = page(Page.ADVANTAGE, advantage_state=seen, advantage_offer=offer)
+
+    state = drive(monkeypatch, world, initial, after_capture=observe_after_click)
+    if stable_receipt:
+        confirmed = world.war._buy_advantage(initial, before, offer[0], offer[1])
+        assert confirmed.advantage_state == after
+        assert captures == receipts
+    else:
+        with pytest.raises(task.CurrencyWarsReceiptTimeout, match="扣点和进度"):
+            world.war._buy_advantage(initial, before, offer[0], offer[1])
+
+    assert state.clicks == [(Page.ADVANTAGE, target)]
+
+
+def test_climb_advantage_rechecks_nodes_that_light_up_after_the_purchase_receipt(monkeypatch, world):
+    before = ui.AdvantageState(ui.ADVANTAGE_TABS[1], 40, 16, 40)
+    after_first = replace(before, balance=20, unlocked=17)
+    node, buy = (780, 754), (1730, 930)
+    first = page(Page.ADVANTAGE, advantage_state=before, advantage_offer=("效果抵抗强化", 20, buy))
+    pending = page(Page.ADVANTAGE, advantage_state=after_first)
+    lit = page(Page.ADVANTAGE, advantage_state=after_first, advantage_nodes=(node,))
+    selected = page(Page.ADVANTAGE, advantage_state=after_first, advantage_offer=("伤害减免", 20, buy))
+    done = page(Page.ADVANTAGE, advantage_state=replace(after_first, balance=0, unlocked=18))
+    empty_reads = []
+
+    def click(state, point):
+        state.frame = {(first, buy): pending, (lit, node): selected, (selected, buy): done}[(state.frame, point)]
+
+    def capture(state):
+        if state.frame is pending:
+            empty_reads.append(state.frame)
+            if len(empty_reads) == 3:
+                state.frame = lit
+
+    state = drive(monkeypatch, world, first, click, capture)
+
+    assert world.war._upgrade_advantage_tab(first) is done
+    assert state.clicks == [(Page.ADVANTAGE, buy), (Page.ADVANTAGE, node), (Page.ADVANTAGE, buy)]
+
+
+def test_climb_advantages_can_select_a_node_after_a_slow_capture(monkeypatch, world):
+    before = ui.AdvantageState(ui.ADVANTAGE_TABS[1], 20, 10, 40)
+    node, buy = (780, 754), (1730, 930)
+    initial = page(Page.ADVANTAGE, advantage_state=before, advantage_nodes=(node,))
+    selected = page(Page.ADVANTAGE, advantage_state=before, advantage_offer=("生命强化", 20, buy))
+    purchased = page(Page.ADVANTAGE, advantage_state=replace(before, balance=0, unlocked=11))
+    next_frame = {node: selected, buy: purchased}
+
+    def capture(state):
+        if state.frame is initial:
+            world.now[0] += 3.2
+
+    state = drive(monkeypatch, world, initial, lambda s, point: setattr(s, "frame", next_frame[point]), capture)
+
+    assert world.war._upgrade_advantage_tab(initial) is purchased
+    assert state.clicks == [(Page.ADVANTAGE, node), (Page.ADVANTAGE, buy)]
+
+
+@pytest.mark.parametrize("failure,node_disappears,retry", [
+    (task.CurrencyWarsActionUnready, False, True),
+    (task.CurrencyWarsReceiptTimeout, False, False),
+    (task.CurrencyWarsActionUnready, True, False),
+])
+def test_climb_advantages_retries_only_an_unchanged_node_with_no_input(monkeypatch, world, failure, node_disappears, retry):
+    before = ui.AdvantageState(ui.ADVANTAGE_TABS[1], 20, 10, 40)
+    node, buy = (780, 754), (1730, 930)
+    initial = page(Page.ADVANTAGE, advantage_state=before, advantage_nodes=(node,))
+    selected = page(Page.ADVANTAGE, advantage_state=before, advantage_offer=("生命强化", 20, buy))
+    purchased = page(Page.ADVANTAGE, advantage_state=replace(before, balance=0, unlocked=11))
+    next_frame = {node: selected, buy: purchased}
+    state = drive(monkeypatch, world, initial, lambda s, point: setattr(s, "frame", next_frame[point]))
+    original = world.war._click_to
+
+    def fail_once(frame, button, after, message, **kwargs):
+        assert button(frame) == node
+        monkeypatch.setattr(world.war, "_click_to", original)
+        if node_disappears:
+            state.frame = page(Page.ADVANTAGE, advantage_state=before, advantage_nodes=())
+        raise failure(message)
+
+    monkeypatch.setattr(world.war, "_click_to", fail_once)
+    result = world.war._upgrade_advantage_tab(initial)
+
+    assert result.advantage_state == (purchased.advantage_state if retry else before)
+    assert state.clicks == ([(Page.ADVANTAGE, node), (Page.ADVANTAGE, buy)] if retry else [])
+
+
 def test_repeated_weekly_reward_check_after_unclaimed_cap_never_deadlocks(monkeypatch, world):
     lobby = page(Page.HOME, ("开始货币战争", 1600, 972), ("积分", 381, 961), ("18000/18000", 353, 1000))
     weekly = page(Page.WEEKLY, ("18000/18000", 273, 740))
@@ -10054,6 +12503,43 @@ def test_drag_uses_the_verified_frame_geometry_without_an_unchecked_recapture(wo
     assert world.war._drag(frame, (750, 405), (900, 405))
     automation.take_screenshot.assert_not_called()
     automation.mouse_drag.assert_called_once_with(790, 455, 940, 455, 0.5, 0.10)
+
+
+@pytest.mark.parametrize("task_limit", (None, 8.0, 8.3))
+def test_verified_drag_gets_time_to_finish_after_slow_capture(monkeypatch, world, task_limit):
+    start = page(Page.BOARD, stage="3-4")
+    updated = page(Page.BOARD, stage="3-4")
+    state = drive(monkeypatch, world, start, after_capture=lambda s: world.now.__setitem__(0, 7.8)
+                  if s.frame is start and world.now[0] == 0 else None)
+    world.now[0] = 0
+    world.war.deadline = task_limit
+    world.auto.input_handler.reports_dispatch = True
+    dispatched = []
+
+    def drag(*_, duration, end_pause, **__):
+        world.now[0] += 0.25  # 先等鼠标空闲，然后尝试按下。
+        if not begin_input_dispatch(world.now[0]):
+            return False
+        dispatched.append(world.now[0])
+        world.now[0] += duration + end_pause
+        if input_deadline_reached(world.now[0]):
+            return False
+        state.frame = updated
+        return True
+
+    world.auto.drag_mouse.side_effect = drag
+    send_drag = lambda: world.war._drag_to(start, lambda f: ((750, 405), (900, 405)),
+                                          lambda f: f is updated, "未确认拖动", attempts=1,
+                                          track_control=False)
+    if task_limit is None:
+        assert send_drag() is updated
+        assert dispatched == [pytest.approx(8.05)]
+    else:
+        with pytest.raises(task.CurrencyWarsBudgetExceeded):
+            send_drag()
+        assert len(dispatched) == (1 if task_limit > 8.05 else 0)
+        assert state.frame is start
+    world.auto.drag_mouse.assert_called_once()
 
 
 def test_match_recognition_window_restarts_after_a_confirmed_page(monkeypatch, world):
@@ -10642,6 +13128,51 @@ def test_board_scan_keeps_an_unreadable_name_until_the_card_changes(monkeypatch,
     assert state.clicks[2:] == [(Page.BOARD, trailblazer.point), (Page.DETAIL, (12, 12))]
 
 
+@pytest.mark.parametrize("other", ("different", "ambiguous", "known"))
+def test_rank_climb_recovers_only_a_unique_unreadable_core_portrait(monkeypatch, world, other):
+    core = CORE.name
+    front = slot("front", 0, occupied=True)
+    neighbor = slot("front", 1, occupied=True)
+    bench = slot("bench", 0, occupied=True)
+    slots = (front, neighbor, bench)
+    image = portraits((bench.point, 41), (neighbor.point, 42))
+    x, y = bench.point
+    face = image.crop((x - 26, y - 27, x + 26, y + 17)).resize((56, 40))
+    x, y = front.point
+    image.paste(face, (x - 24, y - 29))
+    if other == "ambiguous":
+        x, y = neighbor.point
+        image.paste(face, (x - 24, y - 29))
+
+    frame = board_screen(image, slots)
+    frame.capacity = (2, 3)
+    frame.card_stars = lambda card, **_: 2 if card == front else 1
+    frame.card_equipment = lambda card: 2 if card == front else 0
+    details = {
+        front.point: employee(FILLER.name if other == "known" else "星"),
+        neighbor.point: employee("星" if other == "ambiguous" else FILLER.name),
+        bench.point: employee(core),
+    }
+    state = drive(monkeypatch, world, frame, lambda s, p: setattr(s, "frame", details.get(p, frame)))
+    world.war.lineup = policy.Lineup((core,), (core, FILLER.name), (), (), frozenset())
+    world.war.rank_climb = True
+
+    _, team = world.war._read_board(frame)
+
+    if other == "different":
+        recovered = team.slots[0].unit
+        assert (recovered.name, recovered.stars, recovered.equipment) == (core, 2, 2)
+        assert world.war._cached_identity(frame, front).name == core
+        assert all(source.unit.name != core or source.zone != "bench" for source, _ in policy.deployment(team))
+        clicks = list(state.clicks)
+        assert world.war._read_board(frame)[1].slots[0].unit == recovered
+        assert state.clicks == clicks
+    elif other == "known":
+        assert team.slots[0].unit.name == FILLER.name
+    else:
+        assert all(s.unit is None for s in team.field)
+
+
 def test_board_scan_reuses_a_known_card_after_a_brightness_shift_without_waiting(monkeypatch, world):
     flower = slot("front", 0, occupied=True)
     clean = board_screen(portraits((flower.point, 11)), (flower,))
@@ -10726,6 +13257,31 @@ def test_interrupted_stash_move_only_forgets_its_two_slots(monkeypatch, world):
     error = task.CurrencyWarsActionUnready("暂存角色的布阵计划需要重读")
     assert world.war._recover_deployment(board(source, spare, stage=stage), error) is frame
     assert sorted(world.war.slot_cache) == [("back", 0), ("bench", 2), ("front", 1)]
+
+
+def test_unconfirmed_deploy_only_forgets_the_drag_endpoints(monkeypatch, world):
+    stage = "3-7"
+    source, target = slot("bench", 0, CORE), slot("front", 1)
+    live_front = slot("front", 0, FILLER)
+    frame = page(Page.BOARD, stage=stage, capacity=(9, 10), slots=lambda: (live_front, source, target))
+    stable_key = "back", 2
+    source_key, target_key = (source.zone, source.index), (target.zone, target.index)
+    portrait = np.zeros((12, 12, 3), np.int16)
+    for key in (source_key, target_key, stable_key):
+        entry = task.SlotIdentity(portrait, "角色", False)
+        world.war.slot_cache[key] = entry
+        world.war.moved_identities[key] = stage, entry
+    stable_identity = world.war.slot_cache[stable_key]
+    monkeypatch.setattr(world.war, "_stable_preparation", lambda *_: frame)
+    error = task.CurrencyWarsReceiptTimeout("角色移动未确认")
+
+    recovered = world.war._recover_deployment(board(source, target, stage=stage), error,
+                                              attempted_move=(source, target))
+
+    assert recovered is frame
+    assert world.war.slot_cache == {stable_key: stable_identity}
+    assert world.war.moved_identities == {stable_key: (stage, stable_identity)}
+    assert (stage, "部署") in world.war.deferred_operations
 
 
 @pytest.mark.parametrize(("operation", "kept"), (("武装箱", True), ("晶矿", True), ("商店", True), ("经验", True),
@@ -11577,12 +14133,32 @@ def test_shop_reads_a_price_whose_coin_icon_is_read_as_a_question_mark():
     ((("刃1", 90), ("3", 225)), ("刃", 3)),
     ((("银狼LV.999", 90), ("3", 225)), ("银狼LV.999", 3)),
 ))
-def test_shop_drops_a_coin_icon_read_as_a_letter_or_digit_after_the_name(labels, expected):
+def test_shop_drops_a_coin_icon_read_as_a_letter_or_digit_after_the_name(monkeypatch, labels, expected):
     """复现 2026-11-21 难度 89 第七轮 3-5：报价前的金币图标读成 h 粘在名字后，「昔涟h」对不上阵容，
     这个节点没买关键辅助昔涟，还把她刷掉了。之前几局也有「寒鸦1」「刻律德菈2」「昔涟1」。"""
     x = 367 + 269 * 2
     frame = page(Page.SHOP, *((text, x + dx, 306) for text, dx in labels), stage="3-5")
+    if any(text == "12" for text, _ in labels):
+        monkeypatch.setattr(frame, "read_local", lambda *_args, **_kwargs: "2")
     assert [(offer.name, offer.cost) for offer in frame.offers] == [expected]
+
+
+@pytest.mark.parametrize(("label", "price", "expected"), (
+    ("?9", "9", ("镜流", 9, 2)),
+    ("9", "3", None),
+    ("?9", None, None),
+    ("12", "12", ("镜流", 12, 2)),
+    ("12", "2", ("镜流", 2, 1)),
+    ("12", None, None),
+))
+def test_shop_rechecks_high_quote_when_two_star_marker_is_missed(monkeypatch, label, price, expected):
+    x = 367
+    image = CANVAS.copy()
+    ImageDraw.Draw(image).rectangle((x + 152, 293, x + 169, 316), fill=(90, 107, 220))
+    frame = Frame(image, labels(("镜流", x + 78, 307), (label, x + 225, 307)))
+    monkeypatch.setattr(frame, "match", lambda *_args: None)
+    monkeypatch.setattr(frame, "read_local", lambda *_args, **_kwargs: price)
+    assert [(offer.name, offer.cost, offer.stars) for offer in frame.offers] == ([expected] if expected else [])
 
 
 def test_shop_reads_the_zone_squares_at_the_top_right_of_each_card():

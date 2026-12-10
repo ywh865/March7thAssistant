@@ -1,7 +1,10 @@
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
+from hashlib import blake2s
+import json
 from logging import DEBUG
+from pathlib import Path
 import re
 import time
 from time import perf_counter
@@ -9,13 +12,14 @@ from typing import NamedTuple
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from module.automation import auto
 from module.automation.automation import screenshot_retry_timeout
 from module.automation.background_input import GameWindowLost, input_wait_limit
 from module.automation.input_base import observe_input_dispatch
 from module.config import cfg
-from module.config.platform import get_ui_profile
+from module.config.platform import get_control_backend, get_ui_profile
 from module.logger import log
 from module.notification.notification import NotificationLevel
 from module.screen import screen
@@ -24,15 +28,19 @@ from tasks.base.list_drag import drag_list
 from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
-    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, DREAM_EMBLEM, EquipmentOption, a820_inventory_options, a820_reforge_target,
+    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, DAMAGE, DREAM_EMBLEM, OPENING, RECIPES, SPEED,
+    Equipment, EquipmentOption,
+    a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
 from tasks.weekly import currency_wars_ui as ui
 from tasks.weekly.currency_wars_ui import Page
 from tasks.weekly.weekly_reward import claim_weekly_reward
+from utils.data_files import atomic_json
 from utils.date import Date
 from utils.game_options import game_option_enabled
 from utils.pause import pause_ctl
+from utils.paths import layout
 from utils.screenshot_util import save_error_screenshot
 
 
@@ -41,6 +49,9 @@ HOME_REWARD_CROP = (28.0 / 1920, 880.0 / 1080, 435.0 / 1920, 175.0 / 1080)
 HOME_SCORE_CROP = (180.0 / 1920, 975.0 / 1080, 250.0 / 1920, 46.0 / 1080)
 TASK_SECONDS = 4 * 60 * 60
 MAX_WEEKLY_MATCHES = 3
+# 「入画奇航」标准博弈的财富造物主小段位上限。
+CANVAS_WEALTH_CREATOR_CAP = 20
+CLIMB_HALO_PAID_REFRESH_LIMIT = 2
 MAX_ENTRY_ESCAPES = 3
 MAX_ENTRY_ATTEMPTS = 4
 MAX_CAPTURE_ATTEMPTS = 5
@@ -48,6 +59,7 @@ CAPTURE_SECONDS = 3
 MATCH_UNIDENTIFIED_SECONDS = 60
 STALLED_LAYOUT_SECONDS = 18
 BATTLE_SECONDS = 10 * 60
+BATTLE_PROGRESS_SECONDS = 60
 MAX_AUTO_ATTEMPTS = 2
 AUTO_RETRY_SECONDS = 12
 MAX_PREPARATION_FALLBACKS = 3
@@ -62,9 +74,12 @@ HALO_FOLLOWUP_SECONDS = 3
 IDENTITY_PORTRAIT_SCORE = 0.80
 IDENTITY_SETTLE_SECONDS = 1.2
 IDENTITY_STABLE_DIFF = 3
+# 只用于详情/推荐页的无消耗导航。复用这张画面发出首次输入，下一帧仍核对回执。
+NAVIGATION_FRAME_AGE = 2.0
 # 每次购买经验加 4 点。少到账的按键没有扣费时，再等这么久确认不是迟到的回执。
 EXPERIENCE_PER_PURCHASE = 4
 EXPERIENCE_LATE_SECONDS = 1.5
+EXPERIENCE_INPUT_SECONDS_PER_KEY = 0.6
 # 配装记录按物品栏图像逐件比对：同一件物品的图标对位后高度相似。
 INVENTORY_ICON_SCORE = 0.90
 # 拖动后、每个节点开始备战前把指针移到角落，避免停在卡片上使卡面抬起。
@@ -74,6 +89,8 @@ POINTER_SETTLE_SECONDS = 0.3
 ACTION_POLL = 0.22
 CLICK_HOLD = 0.075
 BOX_HOLD = 0.20
+# 卡位确认后为完整拖动预留输入窗口，避免鼠标按下后尚未到达目标便超时。
+DRAG_INPUT_SECONDS = 2.0
 # 慢 OCR 下也要为卡位稳定、输入和回执各留出观察时间。整次共舞共用一个上限。
 DANCE_CARD_SECONDS = 10
 DANCE_CARD_ATTEMPTS = 3
@@ -105,6 +122,11 @@ HALO_EXIT_PAGES = (ACTIVE_PAGES | {Page.HOME, Page.WEEKLY}) - {Page.HALO}
 REWARD_PAGES = {Page.HOME, Page.WEEKLY, Page.REWARD_RECEIPT, Page.REWARD_LIMIT}
 BOARD_PAGES = {Page.BOARD, Page.BENCH_FULL}
 BOSS_STAGES = {"normal": ("1-9", "2-7", "3-7"), "overclock": ("1-6", "2-5", "3-5")}
+CLIMB_COMBAT_STAGES = tuple(
+    f"{plane}-{node}"
+    for plane, boss in enumerate(BOSS_STAGES["normal"], start=1)
+    for node in range(1, int(boss.split("-")[1]) + 1)
+)
 RESULT_ACTIONS = ("下一页", "下一步", "前往结算", "返回货币战争")
 NEUTRAL_ENVIRONMENTS = ("连击概念股", "增发货币", "能量概念股", "人身意外险", "蓝钻贵族")
 SUPPLY_ITEMS = ("火力风暴潮", "反螺旋舞步", "永动机", "电磁弹射器", "轮滑鞋", "折叠小刀",
@@ -156,6 +178,10 @@ def task_limit_seconds(minutes) -> int | None:
 
 class CurrencyWarsError(RuntimeError):
     """当前货币战争操作没有完成。"""
+
+
+class _CurrencyWarsRankReached(Exception):
+    """已复核本赛季最高职级，退出开局或内部重开路径。"""
 
 
 class CurrencyWarsTerminalError(CurrencyWarsError, GameRecoveryError):
@@ -280,6 +306,28 @@ class PurchasedCard:
 
 
 @dataclass(frozen=True)
+class ClimbFight:
+    stage: str
+    hp: int | None
+    population: tuple[int, int] | None
+    level: int | None
+    experience: tuple[int, int] | None
+    gold: int | None
+    refreshes: int
+    paid_refresh_gold: int
+    front: tuple[str, ...] | None
+    back: tuple[str, ...] | None
+    gaps: tuple[str, ...] = ()
+
+    def lineup_log(self):
+        def describe(row):
+            return "未确认" if row is None else "、".join(row) or "空"
+
+        gaps = "；" + "、".join(self.gaps) if self.gaps else ""
+        return f"前台 {describe(self.front)}，后台 {describe(self.back)}{gaps}"
+
+
+@dataclass(frozen=True)
 class HaloSelection:
     stage: str
     cards: tuple[tuple[strategy.Slot, np.ndarray], ...]
@@ -299,6 +347,20 @@ class CurrencyWars:
         self.unidentified_since = None
         self.mode = None
         self.mode_confirmed = False
+        self.rank_climb = False
+        self.climb_handoff_title: str | None = None
+        self.climb_recommend_guide = False
+        self.climb_rank = None
+        self.climb_difficulty: int | None = None
+        self.climb_match_rank: tuple | None = None
+        self.climb_history_path: Path | None = None
+        self.climb_pending_loss: str | None = None
+        self.climb_defeated_guides: set[str] = set()
+        self.climb_latest_loss: str | None = None
+        self.climb_plan_title: str | None = None
+        self.climb_paid_refresh_gold = 0
+        self.climb_first_hp_drop: tuple[ClimbFight, ClimbFight] | None = None
+        self.climb_last_fight: ClimbFight | None = None
         self._abandon_pending = False
         self._last_match_page = None
         self._battle_entry_stage = None
@@ -317,6 +379,9 @@ class CurrencyWars:
         # 因备战席已满没能收下的晶矿位置，按节点记录。满席时先收其余晶矿并腾位，不再反复扫它。
         self.blocked_orbs = {}
         self.equipment_checks = {}
+        self.climb_equipment_sampled = False
+        self.climb_battle_sampled = False
+        self.climb_deployment_sampled = False
         # 开新局后在对局内读推荐攻略（按当前阵容动态推荐），首次备战页触发
         self._inmatch_guide_pending = False
         # 核心穿满三件前只给这些角色配装。None 表示不限。
@@ -332,6 +397,7 @@ class CurrencyWars:
         self.tea_menu_fallback = None
         self.halo_excluded = set()
         self.stage_refreshes = {}
+        self.climb_pending_merges: dict[tuple[str, str], int] = {}
         self.a820_paid_refreshes = {}
         self.a820_garden_recruits = Counter()
         self.a820_interest_banks = {}
@@ -345,7 +411,7 @@ class CurrencyWars:
         self.a820_dream_equipped = False
         self.a820_interest_halo = None
         self.a820_roles = {}
-        self.a820_rejected_recruits = {}
+        self.rejected_recruits = {}
         self.a820_replaced_transitions = set()
         self.a820_last_fight = None
         self.deployment_stage = None
@@ -364,8 +430,10 @@ class CurrencyWars:
         self.default_sale_skips = set()
         self.overflow_moves = set()
         self.reserve_sales = {}
+        self.sold_reserves: dict[str, set[str]] = {}
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
+        self.battle_speed_requested = False
         self.deferred_operations = set()
         self.weekly_score = None
         self._start_match_sent = False
@@ -394,7 +462,9 @@ class CurrencyWars:
             raise CurrencyWarsReadTimeout(f"OCR 识别失败：{error}") from error
         recognized = perf_counter()
         frame = ui.Frame.from_ocr(auto.screenshot, auto.ocr_result)
+        frame.captured_at = captured
         frame.a820 = bool(self.lineup and self.lineup.a820)
+        frame.climb_equipment = self.rank_climb and not frame.a820
         if frame.dance_overlay:
             frame.dance_observation = f"截图 {captured - started:.2f} 秒，OCR {recognized - captured:.2f} 秒"
             log.debug(f"梦境交织共舞{frame.dance_observation}")
@@ -526,13 +596,17 @@ class CurrencyWars:
             before_input()
         return send(*args, **kwargs)
 
-    def _tap(self, frame, point, *, enable_auto=False, hold=CLICK_HOLD, before_click=None, mark_sent=None):
+    def _tap(self, frame, point, *, enable_auto=False, enable_speed=False, hold=CLICK_HOLD, before_click=None,
+             mark_sent=None):
         self._check_budget()
         if point is None or frame is not self.frame:
             raise CurrencyWarsActionUnready("当前画面未确认目标，取消输入")
         if enable_auto:
             if frame.page != Page.BATTLE or not frame.auto_off or point != ui.AUTO_TOGGLE:
                 raise CurrencyWarsActionUnready("当前画面无法确认只开启游戏自动战斗")
+        elif enable_speed:
+            if frame.page != Page.BATTLE or frame.battle_speed_control != (1, point):
+                raise CurrencyWarsActionUnready("当前画面无法确认只开启游戏二倍速")
         elif frame.page in (Page.BATTLE, Page.CONFLICT, Page.UNKNOWN):
             raise CurrencyWarsActionUnready("当前画面不允许发送战前输入")
         x, y = point
@@ -582,13 +656,13 @@ class CurrencyWars:
         time.sleep(POINTER_SETTLE_SECONDS)
 
     def _action(self, frame, locate, send, after, message, *, seconds, attempts, retry_after=2.2,
-                track_control=True, same_view=None, until=None):
+                track_control=True, same_view=None, until=None, reuse_navigation_frame=False, input_seconds=0):
         """用新画面确认控件稳定，按实际回执推进；只有原操作仍可确认时才重发。"""
         context = frame.action_context
         started = time.monotonic()
         # 整次操作为稳定控件、各次输入后的复核和迟到回执预留一个有上限的预算。
         receipt_grace = 4
-        retry_end = started + seconds * (attempts + 1)
+        retry_end = started + seconds * (attempts + 1) + input_seconds * attempts
         action_end = retry_end + receipt_grace
         if until is not None:
             action_end = min(action_end, until)
@@ -602,8 +676,16 @@ class CurrencyWars:
         except Exception as error:
             log.debug(f"货币战争暂未读到操作目标：{error}")
             previous_target = None
+        if reuse_navigation_frame:
+            self._check_budget()
+            reuse_navigation_frame = (frame is self.frame
+                                      and frame.page in (Page.BOARD, Page.SHOP, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT)
+                                      and perf_counter() - getattr(frame, "captured_at", float("-inf"))
+                                      <= NAVIGATION_FRAME_AGE)
         while time.monotonic() < deadline:
-            if until is None:
+            if reuse_navigation_frame:
+                reuse_navigation_frame = False
+            elif until is None:
                 frame = self._observe()
             else:
                 try:
@@ -632,12 +714,19 @@ class CurrencyWars:
                 stable_since = now
             if (stable and sent < attempts and (until is None or now < deadline)
                     and (not sent or now - stable_since >= retry_after)):
+                ready_at = time.monotonic()
+                input_end = max(deadline, ready_at + input_seconds)
+                input_end = min(input_end, deadline + input_seconds, retry_end, action_end)
+                if self.deadline is not None:
+                    input_end = min(input_end, self.deadline)
+                if ready_at >= input_end:
+                    break
                 dispatched = False
 
                 def mark_sent(dispatched_at=None):
                     nonlocal sent, dispatched
                     now = time.monotonic() if dispatched_at is None else dispatched_at
-                    if now >= deadline:
+                    if now >= input_end:
                         raise CurrencyWarsActionUnready("已到达当前操作时限")
                     if not dispatched:
                         sent += 1
@@ -645,7 +734,6 @@ class CurrencyWars:
                         log.debug(f"货币战争输入 {sent}/{attempts}，{context[0].value} {context[1] or ''}，{target}")
 
                 try:
-                    input_end = min(deadline, self.deadline) if self.deadline is not None else deadline
                     with input_wait_limit(input_end - time.monotonic(), deadline=input_end):
                         delivered = send(frame, *target, mark_sent=mark_sent)
                     if delivered is False and dispatched:
@@ -672,7 +760,8 @@ class CurrencyWars:
         raise error(f"{message}（最后识别为{last.page.value}，已尝试 {sent} 次）")
 
     def _click_to(self, frame, button, after, message, seconds=12, attempts=3, *,
-                  retry_after=2.2, hold=CLICK_HOLD, track_control=True, before_click=None, same_view=None, until=None):
+                  retry_after=2.2, hold=CLICK_HOLD, track_control=True, before_click=None, same_view=None, until=None,
+                  reuse_navigation_frame=False):
         def locate(f):
             return (target,) if (target := button(f)) is not None else None
 
@@ -680,8 +769,8 @@ class CurrencyWars:
             return self._tap(f, point, hold=hold, mark_sent=mark_sent, before_click=before_click)
 
         return self._action(frame, locate, send, after, message,
-                            seconds=seconds, attempts=attempts, retry_after=retry_after,
-                            track_control=track_control, same_view=same_view, until=until)
+                            seconds=seconds, attempts=attempts, retry_after=retry_after, track_control=track_control,
+                            same_view=same_view, until=until, reuse_navigation_frame=reuse_navigation_frame)
 
     def _drag_to(self, frame, positions, after, message, *, seconds=8, attempts=3, track_control=True):
         page = frame.page
@@ -690,7 +779,8 @@ class CurrencyWars:
             return self._drag(f, start, end, page=page, mark_sent=mark_sent)
 
         return self._action(frame, positions, send,
-                            after, message, seconds=seconds, attempts=attempts, track_control=track_control)
+                            after, message, seconds=seconds, attempts=attempts, track_control=track_control,
+                            input_seconds=DRAG_INPUT_SECONDS)
 
     def _stable_preparation(self, stage, operation):
         previous = None
@@ -743,7 +833,7 @@ class CurrencyWars:
 
     def _go_back(self, frame, expected):
         # 只有已确认的赛季菜单、积分窗口及旧局结算提示可用返回键。
-        if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.END_MATCH_CONFIRM):
+        if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.ADVANTAGE, Page.END_MATCH_CONFIRM):
             raise CurrencyWarsError("未识别可返回的货币战争菜单")
         def escape(_, *, mark_sent):
             return self._dispatch_input(auto.press_key, "esc", mark_sent=mark_sent)
@@ -813,7 +903,7 @@ class CurrencyWars:
             frame = self._go_back(frame, Page.MODES)
         if keep_weekly and frame.page == Page.WEEKLY:
             return frame
-        if frame.page in (Page.MODES, Page.WEEKLY):
+        if frame.page in (Page.MODES, Page.WEEKLY, Page.ADVANTAGE):
             frame = self._go_back(frame, Page.HOME)
         if frame.page == Page.HOME:
             return frame
@@ -970,6 +1060,125 @@ class CurrencyWars:
             f"未进入{name}职级页",
         )
 
+    @staticmethod
+    def _climb_rank_key(frame):
+        if (frame.page != Page.RANK or frame.rank_mode != "normal" or frame.rank_tier is None
+                or frame.find("返回最高职级", area=ui.RANK_RETURN)):
+            return None
+        division = frame.wealth_creator_division if frame.rank_tier == 8 else frame.rank_division
+        if frame.rank_tier == 8 and division is None:
+            return None
+        return frame.rank_tier, division, frame.rank_promotion
+
+    @staticmethod
+    def _climb_rank_label(rank):
+        tier, division, promotion = rank
+        number = str(division) if division is not None else ""
+        suffix = "（晋升赛）" if promotion else ""
+        return ui.RANK_NAMES[tier] + number + suffix
+
+    def _confirm_climb_rank(self, frame):
+        previous = self._climb_rank_key(frame)
+        previous_difficulty = frame.enemy_rank if previous is not None else None
+        difficulty = None
+
+        def stable(f):
+            nonlocal previous, previous_difficulty, difficulty
+            current = self._climb_rank_key(f)
+            matched = current is not None and current == previous
+            current_difficulty = f.enemy_rank if current is not None else None
+            difficulty = current_difficulty if matched and current_difficulty == previous_difficulty else None
+            previous = current
+            previous_difficulty = current_difficulty
+            return matched
+
+        frame = self._expect(stable, 10, "未能复核标准博弈的当前最高已解锁职级")
+        rank_changed = self.climb_rank is not None and (
+            previous != self.climb_rank or (difficulty is not None and self.climb_difficulty is not None
+                                            and difficulty != self.climb_difficulty)
+        )
+        refresh_history = previous != self.climb_rank or difficulty != self.climb_difficulty
+        if refresh_history:
+            self.climb_defeated_guides.clear()
+            self.climb_latest_loss = None
+        if rank_changed:
+            self.climb_pending_loss = None
+            change = f"{self._climb_rank_label(self.climb_rank)} → {self._climb_rank_label(previous)}"
+            if difficulty is not None and self.climb_difficulty is not None:
+                change += f"，敌人难度 {self.climb_difficulty} → {difficulty}"
+            log.info(f"货币战争冲阶已核对职级变化：{change}")
+        self.climb_rank = previous
+        self.climb_difficulty = difficulty
+        if refresh_history and difficulty is not None:
+            self._load_climb_losses()
+        self.climb_handoff_title = None
+        tier, division, promotion = previous
+        rank = self._climb_rank_label(previous)
+        log.info(f"货币战争冲阶：当前最高已解锁职级 {rank}")
+        if tier == 8 and division == CANVAS_WEALTH_CREATOR_CAP and not promotion:
+            log.info(f"货币战争冲阶已达目标：{rank}（A8-{division}），停止开新局")
+            raise _CurrencyWarsRankReached
+        return frame, previous
+
+    @staticmethod
+    def _climb_loss_path():
+        """只在能核对账号的本地客户端保存跨进程败局记录。"""
+        game_path = getattr(cfg, "game_path", None)
+        if not game_path or get_control_backend(cfg) != "local":
+            return None
+        from module.accounts.errors import AccountError
+        from module.accounts.runtime import current_login
+
+        try:
+            uid = current_login(game_path, strict=True)
+        except (AccountError, OSError):
+            return None
+        if uid is None:
+            return None
+        key = blake2s(str(uid).encode("ascii"), digest_size=12).hexdigest()
+        return layout().storage / "state" / f"currency-wars-canvas-losses-{key}.json"
+
+    def _climb_history_rank(self):
+        if self.climb_rank is not None and self.climb_difficulty is not None:
+            return (*self.climb_rank, self.climb_difficulty)
+        return None
+
+    def _load_climb_losses(self):
+        path, rank = self.climb_history_path, self._climb_history_rank()
+        if path is None or rank is None:
+            return
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as error:
+            log.warning(f"冲阶历史读取失败：{error}")
+            return
+        if not isinstance(saved, dict) or saved.get("rank") != list(rank):
+            return
+        guides = saved.get("guides")
+        if isinstance(guides, list):
+            self.climb_defeated_guides.update(title for title in guides if isinstance(title, str) and title.strip())
+        latest = saved.get("latest")
+        if isinstance(latest, str) and latest in self.climb_defeated_guides:
+            self.climb_latest_loss = latest
+
+    def _remember_climb_loss(self, title):
+        rank = self.climb_match_rank
+        if rank is None or rank != self._climb_history_rank():
+            # 接管存档或开局前未读清难度：仅在本进程的下一份攻略中试一次替代方案。
+            self.climb_pending_loss = title
+            return
+        self.climb_defeated_guides.add(title)
+        self.climb_latest_loss = title
+        path = self.climb_history_path
+        if path is None:
+            return
+        try:
+            atomic_json(path, {"rank": rank, "guides": sorted(self.climb_defeated_guides), "latest": title})
+        except OSError as error:
+            log.warning(f"冲阶历史保存失败，本次运行仍会避开败局攻略：{error}")
+
     def _resume_saved_match(self, frame, *, expected_mode=None):
         def resume_button(f, mode):
             if f.page == Page.MODES and f.menu_mode is not None and (mode is None or f.menu_mode == mode):
@@ -987,11 +1196,24 @@ class CurrencyWars:
             self.mode = mode
             self.mode_confirmed = True
             log.info(f"继续{ui.MODE_NAMES[mode]}存档，使用当前配置的阵容策略")
-        return self._click_to(
+        resumed = self._click_to(
             frame, lambda f: ui.point(resume_button(f, mode)),
             lambda f: self.mode_confirmed and self._accept_recovered_match(f),
             "未确认恢复入画奇航对局", seconds=25, attempts=3, before_click=continue_match,
         )
+        if self.rank_climb and mode == "normal" and self.climb_handoff_title:
+            from dynamic_guide import restore_confirmed_lineup
+
+            title, self.climb_handoff_title = self.climb_handoff_title, None
+            if lineup := restore_confirmed_lineup(title):
+                self.lineup = lineup
+                self.default_strategy = False
+                self.equipment_focus = None
+                self.climb_plan_title = title
+                log.info(f"冲阶已恢复续局攻略「{title}」，核心 {lineup.core}")
+            else:
+                log.warning("冲阶续局攻略记录无法核对，沿用配置阵容")
+        return resumed
 
     def _recovery_input_wait(self):
         self._check_budget()
@@ -1178,19 +1400,39 @@ class CurrencyWars:
         except CurrencyWarsRecoverable as error:
             raise CurrencyWarsUnavailable("多次尝试后仍无法取消局内退局弹窗，已保留当前现场") from error
 
-    def _a820_resume_from_live_board(self, frame):
+    def _a820_resume_from_live_board(self, frame, *, expected_mode=None):
         # 关闭已确认的预览，再从游戏的存档入口重新核对模式。
         if self._a820_node_result_ready(frame):
-            log.info("A820 已确认节点结算，继续核对原货币战争存档")
+            log.info("已确认节点结算，继续核对原货币战争存档")
             frame = self._result_page(frame)
+        if frame.page == Page.REVEAL and frame.reveal_kind == "位面预览":
+            log.info("已确认位面预览，等待下一位面的备战界面")
+            frame = self._play_step(frame)
         saved_stage = frame.stage
+
+        def collapsed_exit(f):
+            # 接管时攻略尚未恢复，收起弹层的棋盘也可能被识别成普通备战。
+            if f.stage and f.stage == saved_stage and (
+                    f.page == Page.PREP_COLLAPSED or f.page == Page.BOARD and f.collapsed_preparation is not None):
+                return 55, 65
+            return None
+
         for _ in range(4):
-            if saved_stage and frame.stage != saved_stage:
+            choice_return = self._a820_choice_board_return(frame)
+            if saved_stage and frame.stage != saved_stage and not (frame.stage is None and choice_return is not None):
                 break
-            if frame.page == Page.INVENTORY_CRAFT:
+            if saved_stage is None:
+                saved_stage = frame.stage
+            if self.rank_climb and expected_mode == "normal" and self._climb_opening_ready(frame):
+                # 开局投资环境没有返回棋盘按钮，选牌后再核对原对局的标准博弈存档。
+                log.info("冲阶接管已确认开局投资环境，选择后核对原对局存档")
+                frame = self._choose_investment(frame)
+            elif frame.page == Page.INVENTORY_CRAFT:
                 frame = self._close_inventory_craft(frame)
             elif frame.page == Page.HALO:
                 frame = self._return_halo_board(frame)
+            elif frame.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT) and frame.stage and frame.capacity:
+                frame = self._return_from_equipment(frame)
             elif self._a820_final_fortune_reward(frame):
                 frame = self._choose_a820_fortune_reward(frame)
             elif self._a820_saved_reveal_ready(frame):
@@ -1198,7 +1440,7 @@ class CurrencyWars:
             elif frame.page == Page.SHOP and frame.stage:
                 log.info(f"{frame.stage} A820 续局前收起商店")
                 frame = self._close_shop(frame)
-            elif self._a820_choice_board_return(frame) is not None:
+            elif choice_return is not None:
                 frame = self._click_to(
                     frame, self._a820_choice_board_return,
                     lambda f: f.page in (Page.BOARD, Page.PREP_COLLAPSED) and f.stage
@@ -1211,9 +1453,9 @@ class CurrencyWars:
                     lambda f: f.page in (Page.BOARD, Page.PREP_COLLAPSED) and f.stage == saved_stage and f.capacity,
                     "未确认收起奇兽花园，保留当前招募选项", seconds=8, attempts=1,
                 )
-            elif frame.page == Page.PREP_COLLAPSED:
+            elif collapsed_exit(frame) is not None:
                 frame = self._click_to(
-                    frame, lambda f: (55, 65) if f.page == Page.PREP_COLLAPSED and f.stage == saved_stage else None,
+                    frame, collapsed_exit,
                     self._native_exit_prompt, "未确认收起弹层后的保存进度提示，保留当前对局",
                     seconds=8, attempts=1,
                 )
@@ -1222,7 +1464,10 @@ class CurrencyWars:
                 frame = self._action(
                     frame, lambda f: () if f.page == Page.BOARD and f.stage == stage and f.capacity == capacity else None,
                     self._send_recovery_escape,
-                    lambda f: self._native_exit_prompt(f) or f.page == Page.SHOP and f.stage == stage,
+                    # ESC 也可能展开待选节点。该弹层可以隐藏轮次，确认返回按钮再收起。
+                    lambda f: (self._native_exit_prompt(f)
+                               or f.stage == stage and (f.page == Page.SHOP or self._a820_saved_reveal_ready(f))
+                               or f.stage in (None, stage) and self._a820_choice_board_return(f) is not None),
                     "未确认货币战争保存进度提示", seconds=6, attempts=1,
                 )
             else:
@@ -1243,7 +1488,15 @@ class CurrencyWars:
                                seconds=20, attempts=1)
         if frame.page != Page.MODES:
             frame = self._mode_menu(self._homepage(frame), resume_match=True)
-        return self._resume_saved_match(frame)
+        try:
+            return self._resume_saved_match(frame, expected_mode=expected_mode)
+        except CurrencyWarsActionUnready:
+            current = self.frame
+            if not (self.rank_climb and current is not None and current.page == Page.HOME):
+                raise
+            # 暂离返回时可能短暂露出模式菜单，等回到首页后重新核对同一存档。
+            log.info("续局按钮尚未点击，已回到货币战争首页，重新核对原标准博弈存档")
+            return self._resume_saved_match(self._mode_menu(current), expected_mode=expected_mode)
 
     @staticmethod
     def _a820_final_fortune_reward(frame):
@@ -1253,12 +1506,13 @@ class CurrencyWars:
     @staticmethod
     def _a820_saved_reveal_ready(frame):
         return (frame.page == Page.REVEAL and
-                (frame.stage and frame.reveal_kind == "奇遇说明"
+                (frame.reveal_kind == "位面预览"
+                 or frame.stage and frame.reveal_kind == "奇遇说明"
                  or frame.reveal_button() and frame.has("强敌来袭", area=(845, 330, 1350, 500))))
 
     @staticmethod
     def _a820_choice_board_return(frame):
-        if frame.page == Page.CHOICE and frame.choice in ("补给阶段", "遭遇节点"):
+        if frame.page == Page.CHOICE and frame.choice in ("补给阶段", "遭遇节点", *ui.INVESTMENT_CHOICES):
             return ui.point(frame.find("返回备战界面", area=(1620, 30, 1920, 104)))
         return None
 
@@ -1277,6 +1531,133 @@ class CurrencyWars:
         return (frame.page == Page.NODE_RESULT and frame.has("小队生命值", area=(550, 460, 1000, 620), contains=True)
                 and frame.find("继续挑战", area=ui.RESULT_BUTTON) is not None)
 
+    @staticmethod
+    def _climb_opening_ready(frame):
+        return (frame.page == Page.CHOICE and frame.choice == "投资环境" and frame.stage in (None, "1-1")
+                and frame.find("确认", area=ui.INVESTMENT_CONFIRM) is not None and any(frame.investment_titles()))
+
+    def _climb_live_handoff_ready(self, frame):
+        return (frame.page in (Page.BOARD, Page.INVENTORY_CRAFT, Page.HALO, Page.SHOP, Page.PREP_COLLAPSED)
+                or (frame.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT) and frame.stage and frame.capacity)
+                or self._climb_opening_ready(frame)
+                or self._a820_choice_board_return(frame) is not None
+                or self._a820_saved_reveal_ready(frame) or self._native_exit_prompt(frame)
+                or self._a820_node_result_ready(frame))
+
+    def _check_climb_advantages(self, frame):
+        def entry(f):
+            if f.page == Page.HOME:
+                return ui.point(f.find("优势布局", area=ui.HOME_ADVANTAGE))
+            return None
+
+        try:
+            if frame.page != Page.ADVANTAGE:
+                if entry(frame) is None:
+                    return frame
+                frame = self._click_to(frame, entry, lambda f: f.page == Page.ADVANTAGE,
+                                       "未确认打开优势布局", seconds=7, attempts=2)
+            frame = self._expect(lambda f: f.advantage_state is not None, 7, "未读到优势布局的点数和进度")
+            frame = self._upgrade_advantage_tab(frame)
+            state = frame.advantage_state
+            if state.tab == ui.ADVANTAGE_TABS[0] and state.unlocked == state.total:
+                def season_tab(f):
+                    if f.advantage_state == state:
+                        return ui.point(f.find(ui.ADVANTAGE_TABS[1], area=ui.ADVANTAGE_TAB_BAR))
+                    return None
+
+                frame = self._click_to(
+                    frame, season_tab, lambda f: f.advantage_state and f.advantage_state.tab == ui.ADVANTAGE_TABS[1],
+                    "未确认切到赛季优势", seconds=7, attempts=2,
+                )
+                frame = self._upgrade_advantage_tab(frame)
+            return self._go_back(frame, Page.HOME)
+        except CurrencyWarsRecoverable as error:
+            raise CurrencyWarsUnavailable(f"优势布局未完成，保留当前现场：{error}") from error
+
+    def _upgrade_advantage_tab(self, frame):
+        state = frame.advantage_state
+        log.info(f"优势布局 {state.tab}：{state.unlocked}/{state.total}，剩余 {state.balance} 点")
+        visited = []
+        refresh_tree = True
+
+        def selected(f):
+            return f.advantage_offer[:2] if f.advantage_offer else None
+
+        def unvisited_node(f):
+            return next((point for point in f.advantage_nodes
+                         if not any(max(abs(point[0] - x), abs(point[1] - y)) <= 8 for x, y in visited)), None)
+
+        while state.balance and state.unlocked < state.total:
+            if offer := frame.advantage_offer:
+                name, cost, _ = offer
+                if cost <= state.balance:
+                    frame = self._buy_advantage(frame, state, name, cost)
+                    state = frame.advantage_state
+                    visited.clear()
+                    refresh_tree = True
+                    continue
+            if len(visited) >= state.total:
+                raise CurrencyWarsReadTimeout("反复识别到新的优势节点，未确认可升级项目")
+            target = unvisited_node(frame)
+            if target is None:
+                # 扣点和进度可能先于新解锁节点的亮圈出现。点数还在时复读一次布局树。
+                if refresh_tree:
+                    refresh_tree = False
+                    updated = self._wait(lambda f: f.advantage_state == state and (
+                        unvisited_node(f) is not None or f.advantage_offer and f.advantage_offer[1] <= state.balance
+                    ), 4)
+                    if updated is not None:
+                        frame = updated
+                        continue
+                break
+            visited.append(target)
+            offer_before = selected(frame)
+
+            def node(f):
+                if f.advantage_state == state and selected(f) == offer_before:
+                    return next((p for p in f.advantage_nodes
+                                 if max(abs(p[0] - target[0]), abs(p[1] - target[1])) <= 8), None)
+                return None
+
+            for attempt in range(2):
+                try:
+                    frame = self._click_to(frame, node,
+                                           lambda f: f.advantage_state == state and selected(f) != offer_before,
+                                           "未确认选中优势节点", seconds=6, attempts=1, track_control=False)
+                    break
+                except CurrencyWarsRecoverable as error:
+                    frame = self._expect(lambda f: f.advantage_state == state, 5, "选择节点后未能复核布局点数")
+                    if selected(frame) != offer_before:
+                        break
+                    if attempt or not isinstance(error, CurrencyWarsActionUnready) or node(frame) is None:
+                        log.warning(f"优势布局暂未选中可用节点：{error}")
+                        break
+                    log.info("优势布局节点点击未发出，复核原节点后重试一次")
+        log.info(f"优势布局 {state.tab}检查完毕，已布局 {state.unlocked}/{state.total}，剩余 {state.balance} 点")
+        return frame
+
+    def _buy_advantage(self, frame, state, name, cost):
+        def layout_button(f):
+            if f.advantage_state == state and f.advantage_offer and f.advantage_offer[:2] == (name, cost):
+                return f.advantage_offer[2]
+            return None
+
+        receipt = replace(state, balance=state.balance - cost, unlocked=state.unlocked + 1)
+        previous = False
+
+        def received(f):
+            nonlocal previous
+            matches = f.advantage_state == receipt
+            confirmed = previous and matches
+            previous = matches
+            return confirmed
+
+        frame = self._click_to(frame, layout_button, received,
+                               f"未确认「{name}」布局的扣点和进度", seconds=7, attempts=1)
+        log.info(f"优势布局已升级「{name}」：{state.balance} → {receipt.balance} 点，"
+                 f"已布局 {receipt.unlocked}/{receipt.total}")
+        return frame
+
     def _launch(self, frame, resume):
         if frame.page == Page.END_MATCH_CONFIRM:
             if self._native_exit_prompt(frame) and not resume:
@@ -1285,6 +1666,8 @@ class CurrencyWars:
             if frame.page in ACTIVE_PAGES:
                 return frame
         if frame.page != Page.RANK:
+            if self.rank_climb and frame.page in (Page.HOME, Page.ADVANTAGE):
+                frame = self._check_climb_advantages(frame)
             frame = self._mode_menu(frame)
             if resume:
                 return self._resume_saved_match(frame)
@@ -1292,6 +1675,8 @@ class CurrencyWars:
             raise CurrencyWarsError("入画奇航模式菜单没有可确认的未完成对局")
         frame = self._rank_page(frame)
         if frame.page == Page.MODES:
+            if self.rank_climb:
+                return self._resume_saved_match(frame, expected_mode="normal")
             if self.lineup and self.lineup.a820 and frame.menu_mode is None:
                 raise CurrencyWarsUnavailable("未确认未完成对局的博弈模式，已保留原存档")
             action = cfg.get_value("currencywars_unfinished_match", "restart")
@@ -1303,18 +1688,24 @@ class CurrencyWars:
             if frame.page != Page.RANK:
                 raise CurrencyWarsUnavailable("旧对局结算后仍有未完成进度，保留当前现场")
         try:
-            frame = self._select_rank(frame)
+            frame = self._select_rank(frame, "highest") if self.rank_climb else self._select_rank(frame)
         except CurrencyWarsTerminalError:
             raise
         except Exception as error:
+            if self.rank_climb:
+                raise
             current = self.frame
             if current is None or current.page != Page.RANK or current.rank_mode != self.mode:
                 raise
             log.warning(f"职级调整未完成，沿用当前选择继续开局：{error}")
             frame = current
+        if self.rank_climb:
+            frame, checked_rank = self._confirm_climb_rank(frame)
 
         def start_button(f):
             if f.page == Page.RANK and f.rank_mode == self.mode:
+                if self.rank_climb and self._climb_rank_key(f) != checked_rank:
+                    return None
                 button = f.find("开始对局", area=ui.BOTTOM_RIGHT)
                 if button is not None:
                     return button.point
@@ -1323,6 +1714,10 @@ class CurrencyWars:
         def start_match():
             self._start_match_sent = True
             self.mode_confirmed = True
+            if self.rank_climb:
+                self.climb_match_rank = (
+                    self._climb_history_rank() if self.frame.enemy_rank == self.climb_difficulty else None
+                )
 
         def entered(f):
             if self._start_match_sent and f.page == Page.MATCH_RESULT:
@@ -1356,13 +1751,14 @@ class CurrencyWars:
                     return self._resume_saved_match(frame, expected_mode=self.mode)
                 if weekly_entry:
                     return self._homepage(frame, keep_weekly=True, autotry=not resume)
-                if (frame.page not in (Page.MODES, Page.RANK, Page.END_MATCH_CONFIRM)
+                if ((frame.page not in (Page.MODES, Page.RANK, Page.END_MATCH_CONFIRM)
+                     and not (self.rank_climb and frame.page == Page.ADVANTAGE))
                         or self._native_exit_prompt(frame) and not resume):
                     frame = self._homepage(frame, autotry=not resume)
                 if frame.page == Page.RANK and (resume or frame.rank_mode not in (None, self.mode)):
                     frame = self._go_back(frame, Page.MODES)
                 return self._launch(frame, resume)
-            except CurrencyWarsTerminalError:
+            except (CurrencyWarsTerminalError, _CurrencyWarsRankReached):
                 raise
             except Exception as error:
                 log.warning(f"货币战争入口暂未推进（{attempt + 1}/{MAX_ENTRY_ATTEMPTS}）：{error}")
@@ -1507,6 +1903,8 @@ class CurrencyWars:
         return ("bench", fresh[0].index), card.name, output
 
     def _read_board(self, frame, *, front_only=False, bench_only=False):
+        started = perf_counter()
+        detail_reads = 0
         frame, slots = self._board_layout(frame, bench_only=bench_only)
         if not slots:
             return frame, None
@@ -1539,6 +1937,7 @@ class CurrencyWars:
                 self.slot_cache[key] = SlotIdentity(portrait, name, output, mark.copy())
                 log.debug(f"{frame.stage}备战席第 {slot.index + 1} 格是刚买下的{name}，沿用商店里的姓名，不再打开详情")
             elif front or back or a820:
+                detail_reads += 1
                 try:
                     detail = self._open_detail(frame, slot)
                 except CurrencyWarsRecoverable as error:
@@ -1602,9 +2001,15 @@ class CurrencyWars:
             if a820:
                 front, back = (True, True) if name == strategy.BACK_LEAD else self.a820_roles.get(name, (front, back))
             equipped = frame.card_equipment(slot) if self.lineup or name == strategy.CORE else None
-            cost = frame.card_cost(slot) if self.lineup and self.lineup.a820 and slot.zone == "bench" else None
+            final_climb_upgrade = (self.rank_climb and self.lineup and not a820 and slot.zone != "bench"
+                                   and frame.stage == BOSS_STAGES[self.mode][-1] and stars == 1
+                                   and name in self.lineup.preferences and name not in strategy.COSTS)
+            cost = frame.card_cost(slot) if final_climb_upgrade or a820 and slot.zone == "bench" else None
             unit = strategy.Unit(name, front, back, stars, output, equipment=equipped, cost=cost)
             scanned.append(replace(slot, unit=unit))
+        if (self.rank_climb and self.lineup and not a820 and not (front_only or bench_only)
+                and frame.page == Page.BOARD):
+            scanned = self._recover_climb_core_identity(frame, scanned)
         # 读详情会多次切换画面，统一从返回棋盘后的同一帧确认光环。
         scanned = [replace(slot, unit=replace(slot.unit, has_halo=True))
                    if slot.zone == "front" and slot.unit and frame.assigned_halo(slot.point) else slot
@@ -1614,7 +2019,14 @@ class CurrencyWars:
             frame.stage, frame.gold, hp, occupied, capacity,
             frame.level, frame.experience, tuple(scanned), self.lineup,
             BOSS_STAGES[self.mode][-1] if self.lineup else None,
+            sold_reserves=frozenset(self.sold_reserves.get(frame.stage, ())),
+            rank_climb=self.rank_climb,
+            deployment_deferred=(frame.stage, "部署") in self.deferred_operations,
+            rejected_recruits=frozenset(self.rejected_recruits.get(frame.stage, ())),
         )
+        fight = self.climb_last_fight
+        if self.rank_climb and fight and fight.stage != board.stage and fight.hp is not None and hp is not None:
+            board = replace(board, recent_damage=max(0, fight.hp - hp))
         if a820:
             damage = 0
             if self.a820_last_fight is not None and hp is not None:
@@ -1629,8 +2041,7 @@ class CurrencyWars:
             board = replace(board, recent_damage=damage, interest_cap=cap, cyrene_perpetual_ready=cyrene_perpetual_ready,
                             exp_per_purchase=self.a820_exp_per_plane.get(board.stage.partition("-")[0], 4),
                             transition_interest_floor=self.a820_transition_interest_floors.get(board.stage),
-                            replaced_transitions=frozenset(self.a820_replaced_transitions),
-                            rejected_recruits=frozenset(self.a820_rejected_recruits.get(board.stage, ())))
+                            replaced_transitions=frozenset(self.a820_replaced_transitions))
         if not front_only and not bench_only:
             if board.a820 and board.gold is not None:
                 bank = max(self.a820_interest_banks.get(board.stage, 0),
@@ -1638,11 +2049,54 @@ class CurrencyWars:
                 self.a820_interest_banks[board.stage] = bank
                 board = replace(board, interest_bank=bank)
             self.last_board = board
+            self._record_climb_merges(board)
+        elapsed = perf_counter() - started
+        if self.rank_climb and elapsed >= 15:
+            log.info(f"{board.stage} 读取棋盘用时 {elapsed:.2f} 秒，打开角色详情 {detail_reads} 次")
         return frame, board
 
-    def _open_detail(self, frame, slot, *, check_portrait=False, ready=None):
+    def _recover_climb_core_identity(self, frame, slots):
+        field = tuple(slot for slot in slots if slot.zone != "bench" and slot.occupied and not slot.blocked
+                      and frame.slot_occupied(slot.point))
+        if not any(slot.unit is None for slot in field):
+            return slots
+        cores = set(self.lineup.cores) - {slot.unit.name for slot in field if slot.unit}
+        matches = {}
+        for source in slots:
+            if source.zone != "bench" or source.blocked or not source.unit or source.unit.name not in cores:
+                continue
+            identity = self._cached_identity(frame, source)
+            if not identity or identity.name != source.unit.name or not frame.slot_occupied(source.point):
+                continue
+            target = frame.deployed_copy(source, field, recover_identity=True)
+            if target is not None and target.unit is None:
+                matches.setdefault(target, {})[source.unit.name] = source.unit
+        targets = Counter(name for candidates in matches.values() for name in candidates)
+        recovered = {}
+        for target, candidates in matches.items():
+            if len(candidates) != 1:
+                continue
+            name, copy = next(iter(candidates.items()))
+            if targets[name] != 1:
+                continue
+            front, back = frame.card_role(target)
+            unit = replace(copy, front=front, back=back, stars=self._card_stars(frame, target),
+                           equipment=frame.card_equipment(target), cost=None)
+            recovered[target] = replace(target, unit=unit)
+            mark = frame.slot_mark(target.point)
+            self.slot_cache[target.zone, target.index] = SlotIdentity(
+                cv2.resize(mark, (12, 12)).astype(np.int16), name, copy.output, mark.copy())
+            log.info(f"{frame.stage} 按同名卡肖像补识别{target.zone}第 {target.index + 1} 格{name}，"
+                     f"在阵星级 {unit.stars}，装备 {unit.equipment} 件")
+        return [recovered.get(slot, slot) for slot in slots]
+
+    def _open_detail(self, frame, slot, *, check_portrait=False, ready=None, reuse_verified_board=False):
         overlays = PREP_OVERLAYS - {frame.page}
-        portrait = frame.slot_mark(slot.point) if check_portrait else None
+        # 仅用于打开详情，出售等后续操作仍按自己的守卫重新核对。
+        reuse_board = (self.rank_climb and (not check_portrait or reuse_verified_board)
+                       and ready is None and frame.page == Page.BOARD
+                       and not frame.shop_open and not frame.preparation_banner and not frame.halo_preview())
+        portrait = frame.slot_mark(slot.point) if check_portrait or reuse_board else None
 
         def card(f):
             if ((ready is None or ready(f)) and f.slot_occupied(slot.point) and (portrait is None
@@ -1654,12 +2108,13 @@ class CurrencyWars:
             frame, card,
             lambda f: f.page in (Page.DETAIL, Page.PARTNER_DETAIL) or f.page in overlays,
             f"未确认{slot.zone}第 {slot.index + 1} 格的角色详情", seconds=6, track_control=False,
+            reuse_navigation_frame=reuse_board,
         )
 
     def _close_detail(self, frame):
         return self._click_to(frame, lambda f: (12, 12),
                               lambda f: f.page in (Page.BOARD, Page.BENCH_FULL) or f.page in PREP_OVERLAYS,
-                              "未退出角色详情", seconds=7)
+                              "未退出角色详情", seconds=7, reuse_navigation_frame=self.rank_climb)
 
     def _landed_card(self, frame, slot):
         """本节点刚拖到这一格的卡可能还在落位动画中。读盘那帧取作拖动基准时，之后每帧都对不上而一直不拖，
@@ -1736,32 +2191,49 @@ class CurrencyWars:
                 for unit in board.units)
         )
         overflow_deploy = frame.page == Page.BENCH_FULL and source.zone == "bench" and destination.zone != "bench"
+        can_duplicate = source.zone == "bench" and not sends_to_bench
+        climb_duplicate_check = board.rank_climb and not board.a820 and can_duplicate
         sent = False
+        last_block = None
+
+        def blocked(reason):
+            nonlocal last_block
+            last_block = reason
+            return None
 
         def available(f):
+            nonlocal last_block
             if self.default_strategy and (f.preparation_banner or f.shop_open):
                 return None
+            if climb_duplicate_check and f.duplicate_deployment():
+                return blocked("画面提示已有同名角色在阵")
             if (sends_to_bench and source.zone == "front" and not replacing_same_name
                     and f.assigned_halo(source.point)):
-                return None
+                return blocked("当前前台角色持有主角光环")
             if replacement:
                 if (f.card_equipment(source) != 0 or not f.slot_occupied(replacement.point)
                         or replacement.point in f.locked_bench_slots
                         or cv2.absdiff(f.slot_mark(replacement.point), replacement_portrait).mean() > 20):
-                    return None
+                    return blocked("换入角色的卡位或待移出角色的装备未复核")
             if upgrade and (not f.slot_occupied(upgrade.point) or upgrade.point in f.locked_bench_slots
                             or self._card_stars(f, upgrade) != upgrade.unit.stars
                             or f.card_equipment(upgrade) != upgrade.unit.equipment
                             or f.card_equipment(source) != source.unit.equipment
                             or cv2.absdiff(f.slot_mark(upgrade.point), upgrade_portrait).mean() > 20):
-                return None
-            if (f.capacity != (board.used, board.capacity) or not source_ready(f) or not destination_free(f)
-                    or cv2.absdiff(f.slot_mark(source.point), portrait).mean() > 20):
-                return None
+                return blocked("同名升星替换所需的卡位、星级或装备未复核")
+            if f.capacity != (board.used, board.capacity):
+                return blocked(f"部署人数读到 {f.capacity}，预期 {(board.used, board.capacity)}")
+            if not source_ready(f):
+                return blocked("原角色卡位未复核")
+            if not destination_free(f):
+                return blocked(f"目标{destination.zone}第 {destination.index + 1} 格未复核为空")
+            if cv2.absdiff(f.slot_mark(source.point), portrait).mean() > 20:
+                return blocked("原角色卡面待稳定")
             if verify_stars:
                 stars = self._card_stars(f, source)
                 if stars != source.unit.stars and not (self.default_strategy and stars is None and not sent):
-                    return None
+                    return blocked(f"原角色星级读到 {stars}，预期 {source.unit.stars}")
+            last_block = None
             return source.point, destination.point
 
         def moved(f):
@@ -1783,28 +2255,40 @@ class CurrencyWars:
                     and self._card_stars(f, destination) == source.unit.stars)
 
         message = f"角色移动未确认（{source.unit.name}，{source.zone} → {destination.zone}）"
-        if self.default_strategy or board.a820 and source.zone == "bench" and not sends_to_bench:
-            page = frame.page
-            can_duplicate = source.zone == "bench" and destination.zone != "bench"
+        page = frame.page
 
-            def mark_drag():
-                nonlocal sent
-                sent = True
+        def mark_drag():
+            nonlocal sent
+            sent = True
 
-            def drag(f, a, b, *, mark_sent):
-                return self._drag(f, a, b, page=page, mark_sent=mark_sent, before_drag=mark_drag)
+        def drag(f, a, b, *, mark_sent):
+            return self._drag(f, a, b, page=page, mark_sent=mark_sent, before_drag=mark_drag)
 
-            def rejected(f):
-                return can_duplicate and f.page == page and f.stage == board.stage and f.duplicate_deployment()
+        def rejected(f):
+            return sent and can_duplicate and f.page == page and f.stage == board.stage and f.duplicate_deployment()
 
-            updated = self._action(frame, available, drag,
-                                   lambda f: moved(f) or sent and rejected(f), message,
-                                   seconds=5 if board.a820 else 3,
-                                   attempts=1 if board.a820 else 2, track_control=False)
-            if sent and rejected(updated) and not moved(updated):
-                raise CurrencyWarsDuplicateUnit(f"{source.unit.name}已存在同名在阵角色")
-        else:
-            updated = self._drag_to(frame, available, moved, message)
+        try:
+            if self.default_strategy or (board.a820 and can_duplicate) or climb_duplicate_check:
+                if climb_duplicate_check:
+                    seconds, attempts = 8, 3
+                else:
+                    seconds, attempts = (5, 1) if board.a820 else (3, 2)
+                updated = self._action(frame, available, drag, lambda f: moved(f) or rejected(f), message,
+                                       seconds=seconds, attempts=attempts, track_control=climb_duplicate_check,
+                                       input_seconds=DRAG_INPUT_SECONDS)
+                if rejected(updated) and not moved(updated):
+                    raise CurrencyWarsDuplicateUnit(f"{source.unit.name}已存在同名在阵角色")
+            else:
+                updated = self._drag_to(frame, available, moved, message)
+        except CurrencyWarsActionUnready as error:
+            if board.rank_climb and not sent:
+                reason = last_block or "操作页或卡位尚未取得连续两帧确认"
+                raise CurrencyWarsActionUnready(f"{error}，输入前检查：{reason}") from error
+            raise
+        except CurrencyWarsReceiptTimeout:
+            if not self.default_strategy and not board.a820 and self.rank_climb and core and can_duplicate:
+                self._save_climb_deployment_sample(frame, self.frame, board, source, destination)
+            raise
         if updated.page not in (Page.BOARD, frame.page):
             return updated
         if not self.default_strategy:
@@ -1824,6 +2308,31 @@ class CurrencyWars:
             self.preparation_progress += 1
         log.info(f"{source.unit.name}已移动到{destination.zone}第 {destination.index + 1} 格")
         return updated
+
+    def _save_climb_deployment_sample(self, before, after, board, source, destination):
+        if (self.climb_deployment_sampled or after is None or after.page != before.page
+                or after.stage != board.stage):
+            return
+        self.climb_deployment_sampled = True
+        field = "、".join(s.unit.name if s.unit else "未识别" for s in board.field if s.occupied)
+        log.info(f"{board.stage} {source.unit.name}上阵回执：{source.zone}第 {source.index + 1} 格→"
+                 f"{destination.zone}第 {destination.index + 1} 格，上阵 {before.capacity}→{after.capacity}，"
+                 f"两端占用 {after.slot_occupied(source.point)}/{after.slot_occupied(destination.point)}，现有在阵 {field}")
+        try:
+            directory = layout().path("screenshots")
+            directory.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            path = directory / f"currency-climb-deployment-{stamp}.png"
+            # 棋盘中央只保留卡位和游戏提示，屏幕边角的账号标识不入图。
+            area = (335, 225, 1665, 1010)
+            first, last = (Image.fromarray(f.crop(area)) for f in (before, after))
+            sample = Image.new("RGB", (first.width + last.width, first.height))
+            sample.paste(first, (0, 0))
+            sample.paste(last, (first.width, 0))
+            sample.save(path)
+            log.info(f"{board.stage} 上阵前后棋盘截图保存在 {path}")
+        except OSError as error:
+            log.debug(f"冲阶上阵诊断截图未保存：{error}")
 
     def _box_button(self, frame):
         return next((label for label in frame.texts(ui.BENCH_BOX) if label.text == "开启"), None)
@@ -1866,7 +2375,15 @@ class CurrencyWars:
         area = (x - 46, ui.BENCH_BOX[1], x + 46, ui.BENCH_BOX[3])
         slot = min(frame.bench_slots(), key=lambda s: abs(s.point[0] - x))
         portrait = frame.slot_mark(slot.point)
-        return self._click_to(
+        components = ()
+
+        def remember_components():
+            nonlocal components
+            # 奖励页会盖住背包，只使用开箱输入发出前核对的材料。
+            components = tuple(name for _, name in self.frame.inventory_equipment() if name in BASIC)
+
+        read_stock = self.rank_climb and self.lineup is not None and not self.lineup.a820
+        opened = self._click_to(
             frame, lambda f: ui.point(f.find("开启", area=area))
             if cv2.absdiff(f.slot_mark(slot.point), portrait).mean() <= 16 else None,
             # 其它备战弹层可能先到。交回主流程，回棋盘后再按实际箱位决定是否开启。
@@ -1874,7 +2391,12 @@ class CurrencyWars:
             and not f.has("开启", area=area)
             and cv2.absdiff(f.slot_mark(slot.point), portrait).mean() > 16,
             "备战席开启后未确认奖励界面或物品变化", seconds=12, attempts=1, hold=BOX_HOLD,
+            before_click=remember_components if read_stock else None,
         )
+        if (components and opened.page == Page.CHOICE and opened.choice == "简易武装箱"
+                and opened.stage in (None, frame.stage)):
+            opened.climb_box_components = components
+        return opened
 
     def _free_reward_slot(self, frame, *, optional=False, minimum_free=1):
         stage = frame.stage
@@ -1914,8 +2436,8 @@ class CurrencyWars:
             try:
                 return self._move(frame, board, *moves[0])
             except CurrencyWarsRecoverable as error:
-                if board.a820 and isinstance(error, CurrencyWarsDuplicateUnit):
-                    self._reject_a820_recruit(board, moves[0][0])
+                if (board.a820 or board.rank_climb) and isinstance(error, CurrencyWarsDuplicateUnit):
+                    self._reject_recruit(board, moves[0][0])
                     return self.frame
                 if not overflow:
                     raise
@@ -1991,6 +2513,8 @@ class CurrencyWars:
             if key not in self.reserve_sales:
                 self.default_sale_skips.add(key)
             return self._recover_preparation(stage, "备战腾位", error)
+        if sold and stage and slot.unit and self.lineup and not self.lineup.a820:
+            self.sold_reserves.setdefault(stage, set()).add(slot.unit.name)
         if not sold and self.reserve_sales.get(key) is previous and frame.page == page and frame.stage == stage:
             self.default_sale_skips.add(key)
         return frame
@@ -2101,18 +2625,21 @@ class CurrencyWars:
             return frame, True
 
     def _open_shop(self, frame):
+        reuse_board = (self.rank_climb and frame.page == Page.BOARD and frame.stage
+                       and not frame.shop_open and not frame.preparation_banner and not frame.halo_preview())
         return self._click_to(
             frame, lambda f: ui.point(f.find("商店", area=ui.BOARD_SHOP)),
             lambda f: f.page in PREP_OVERLAYS,
-            "未确认打开商店", seconds=12, attempts=2,
+            "未确认打开商店", seconds=12, attempts=2, reuse_navigation_frame=reuse_board,
         )
 
     def _close_shop(self, frame):
+        reuse_shop = (self.rank_climb and frame.page == Page.SHOP and frame.stage and not frame.shop_auto_refreshing)
         return self._click_to(
             frame, lambda f: ui.point(f.find("收起", area=ui.BOARD_SHOP)),
             lambda f: f.page == Page.BOARD or f.page in PREP_OVERLAYS - {Page.SHOP, Page.BENCH_FULL}
             or f.page == Page.BENCH_FULL and not f.shop_open and f.has("商店", area=ui.BOARD_SHOP),
-            "未确认收起商店", seconds=7, attempts=2,
+            "未确认收起商店", seconds=7, attempts=2, reuse_navigation_frame=reuse_shop,
         )
 
     def _settle_shop(self, frame):
@@ -2223,6 +2750,7 @@ class CurrencyWars:
             changed = (pressed and current_shop(f) and f.gold is not None
                        and f.gold >= minimum_gold and f.shop_catalog_changed(before))
             settled = (changed and previous is not None and f.gold == previous.gold
+                       and f.shop_auto_refreshing == previous.shop_auto_refreshing
                        and not f.shop_catalog_changed(previous))
             previous = f if changed else None
             return settled
@@ -2241,6 +2769,8 @@ class CurrencyWars:
                 if price > 0 and self.lineup and self.lineup.a820:
                     self.a820_paid_refreshes[stage] = self.a820_paid_refreshes.get(stage, 0) + 1
         if confirmed:
+            if self.rank_climb:
+                self.climb_paid_refresh_gold += price
             log.info(f"商店已刷新，报价 {price} 金，金币 {before.gold} → {frame.gold}")
         return frame, pressed
 
@@ -2278,6 +2808,9 @@ class CurrencyWars:
             log.debug(f"{board.stage}按当前阵容和金币会购买{offer.name}，打开商店")
             return True
         price = catalog.refresh_price
+        if price is None and board.rank_climb and board.stage == board.final_node:
+            # 报价缺失的自动商店快照不能当成无需搜牌。这里按常规报价判断是否值得重开，实际输入仍由当屏报价决定。
+            price = 2
         if price is not None and strategy.should_refresh(board, price, refreshes, experience_price=experience_price):
             log.debug(f"{board.stage}按当前阵容和金币会刷新商店，打开商店")
             return True
@@ -2300,10 +2833,12 @@ class CurrencyWars:
     def _shop(self, frame, board, refreshes, *, experience_price=None):
         self.shop_catalog = None
         frame = self._open_shop(frame)
-        unavailable_columns = set()
-        while frame.page == Page.SHOP:
+        if frame.page == Page.SHOP:
             frame = self._settle_shop(frame)
-            if frame.page != Page.SHOP or frame.stage not in (None, board.stage):
+        unavailable_columns = set()
+        checked_missing_quote = False
+        while frame.page == Page.SHOP:
+            if frame.stage not in (None, board.stage):
                 break
             shop_board = replace(board, gold=frame.gold)
             offers = tuple(offer for offer in frame.offers if offer.column not in unavailable_columns)
@@ -2332,7 +2867,7 @@ class CurrencyWars:
                                  == (offer.name, offer.cost, offer.column) and card.stars == offer.stars), None)
 
                 def locate(f):
-                    if (f.gold == before.gold and (card := same_offer(f)) is not None
+                    if (not f.shop_auto_refreshing and f.gold == before.gold and (card := same_offer(f)) is not None
                             and (not self.default_strategy or card.front)):
                         return (card.point,)
 
@@ -2362,7 +2897,7 @@ class CurrencyWars:
                             or current is None or current.page != Page.SHOP or current.stage not in (None, board.stage)
                             or current.gold != before.gold):
                         raise
-                    frame = current
+                    frame = self._settle_shop(current)
                     unavailable_columns.add(offer.column)
                     log.warning(f"{board.stage} A820 {offer.name}购买未发出，跳过该栏并继续核对商店")
                     continue
@@ -2393,6 +2928,16 @@ class CurrencyWars:
                     frame = self._verify_merge(board, offer.name)
                 return frame, refreshes, confirmed
             price = frame.shop_refresh_price
+            if (price is None and not checked_missing_quote and shop_board.rank_climb
+                    and shop_board.stage == shop_board.final_node
+                    and strategy.should_refresh(shop_board, 2, refreshes, experience_price=experience_price)):
+                checked_missing_quote = True
+                readable = self._wait(lambda f: f.page == Page.SHOP and f.stage in (None, board.stage)
+                                      and not f.shop_auto_refreshing and f.gold is not None
+                                      and f.shop_refresh_price is not None, 4)
+                if readable is not None:
+                    frame = readable
+                    continue
             if self.default_strategy:
                 if refreshes or price != 0 or not frame.has("免费刷新", area=ui.SHOP_REFRESH):
                     break
@@ -2410,19 +2955,42 @@ class CurrencyWars:
                     policy_refreshes = paid if price else max(0, refreshes - paid)
                 if price is None or not strategy.should_refresh(shop_board, price, policy_refreshes,
                                                                 experience_price=experience_price):
+                    if shop_board.rank_climb and shop_board.stage == shop_board.final_node and shop_board.gold:
+                        targets = strategy._climb_final_upgrade_costs(shop_board)
+                        summary = "、".join(f"{name}约需{cost}金" for name, cost in targets.items())
+                        quote = f"报价 {price} 金" if price is not None else "报价未能确认"
+                        log.info(f"{shop_board.stage} 停止搜牌，余额 {shop_board.gold} 金，{quote}，"
+                                 f"本节点已尝试刷新 {refreshes} 次，在阵二星目标 {summary or '未发现可补强角色'}")
                     self._remember_catalog(frame, board.stage, offers, refreshes)
                     break
             frame, pressed = self._refresh_shop(frame, price, refreshes, board.stage)
             refreshes += int(pressed)
             if pressed:
                 unavailable_columns.clear()
+            # 手动刷新回执已对比两帧的新商品和余额。强制刷新仍需另外等待。
+            if frame.page == Page.SHOP and frame.shop_auto_refreshing:
+                frame = self._settle_shop(frame)
         if frame.page == Page.SHOP:
             frame = self._close_shop(frame)
         return frame, refreshes, False
 
+    def _record_climb_merges(self, board):
+        for (stage, name), old_stars in tuple(self.climb_pending_merges.items()):
+            if board.stage != stage:
+                log.info(f"{stage} 已确认购买{name}，升星结果未在原节点读到")
+            else:
+                stars = max((s.unit.stars or 0 for s in board.slots if s.unit and not s.blocked
+                             and s.unit.name == name), default=0)
+                if stars <= old_stars:
+                    continue
+                log.info(f"{stage} {name}升星回执已确认，{old_stars} 星 → {stars} 星")
+            del self.climb_pending_merges[stage, name]
+
     def _verify_merge(self, before, name):
         copies = tuple(slot for slot in before.slots if slot.unit and slot.unit.name == name)
         old_level = max(slot.unit.stars or 0 for slot in copies)
+        if self.rank_climb:
+            self.climb_pending_merges[before.stage, name] = old_level
 
         def confirmed(f):
             if f.page in PREP_OVERLAYS:
@@ -2435,7 +3003,7 @@ class CurrencyWars:
 
         # 已核对购买，合成后如果牌落入不同格，交给棋盘重读，不能重发购买。
         settled = self._wait(confirmed, 5)
-        if settled is not None:
+        if settled is not None and settled.page == Page.BOARD:
             log.info(f"已核对{name}自动合成的卡位变化")
             return settled
         log.info(f"{name}购买已到账，按最新棋盘重新读取星级")
@@ -2519,22 +3087,32 @@ class CurrencyWars:
             return settled
 
         # 先核对同节点及报价，按 F 完成一批后再读取账面，避免在每次按键之间做 OCR。
+        input_seconds = 0
+        if self.rank_climb and not board.a820 and purchases > 1:
+            # 棋盘复核可能已经用去几秒，从可发送时起再为长批次预留实际按键时间。
+            input_seconds = 1 + purchases * EXPERIENCE_INPUT_SECONDS_PER_KEY
         try:
             updated = self._action(frame, locate, send, receipt, "购买经验后未确认扣费及经验变化",
-                                   seconds=10, attempts=1)
+                                   seconds=10, attempts=1, input_seconds=input_seconds)
         except CurrencyWarsReceiptTimeout:
             if not probe or not sent or self.frame is None or not in_budget(self.frame):
                 raise
             self._check_budget()
             log.warning("本节点已尝试一次重读经验，保留当前棋盘继续")
             return self.frame
+        sent_prefix_paid = (
+            self.rank_climb and not board.a820 and not probe and not defer_at_node and 0 < sent < purchases
+            and same_board(updated) and updated.capacity == population and updated.experience_cost == price
+            and updated.gold == board.gold - sent * price
+            and updated.experience == (board.exp[0] + sent * EXPERIENCE_PER_PURCHASE, board.exp[1])
+        )
         top_up = bool(sent and credited and not batch_confirmed and board.stage not in self.experience_top_ups
-                      and self._lost_experience_presses(board, updated, price, sent))
+                      and (sent_prefix_paid or self._lost_experience_presses(board, updated, price, sent)))
         if top_up:
-            # 账面恰好少到账整数次且没有扣费：漏掉的按键没有生效。再等一会儿确认不是迟到的回执。
+            # 账面核对了已送达的前缀，或有整数次按键未生效。再确认账面稳定，只允许续买一次。
             def changed(f):
-                return f.page != updated.page or (f.gold, f.experience, f.capacity) != (
-                    updated.gold, updated.experience, updated.capacity)
+                return (not same_board(f) or f.page != updated.page or f.experience_cost != updated.experience_cost
+                        or (f.gold, f.experience, f.capacity) != (updated.gold, updated.experience, updated.capacity))
 
             later = self._wait(changed, EXPERIENCE_LATE_SECONDS)
             if later is None:
@@ -2550,6 +3128,8 @@ class CurrencyWars:
             self.preparation_progress += 1
             if batch_confirmed:
                 status = "经验批次已到账"
+            elif top_up and sent_prefix_paid:
+                status = "已确认中断前的经验全部到账，本节点按当前预算续买一次"
             elif top_up:
                 status = "部分按键未生效且没有扣费，本节点按现场经验补买一次"
             else:
@@ -2810,24 +3390,215 @@ class CurrencyWars:
             return False
         return cv2.absdiff(before_inventory, after_inventory).mean() > 1.8
 
+    @staticmethod
+    def _same_unread_equipment(before, after, before_items, after_items):
+        """未读出名字时，在格内对齐图标并逐件核对数量。"""
+        def icons(frame, items):
+            return [frame.crop((x - 24, y - 24, x + 24, y + 24)) for (x, y), name in items if name is None]
+
+        previous = icons(before, before_items)
+        current = icons(after, after_items)
+        if len(previous) != len(current):
+            return False
+        for icon in previous:
+            # 给图标留 4 像素对位余地。用绝对差，避免把同形的换色物品视为同一件。
+            inner = icon[4:-4, 4:-4]
+            scores = [cv2.matchTemplate(item, inner, cv2.TM_SQDIFF).min() / inner.size for item in current]
+            match = min(range(len(scores)), key=scores.__getitem__)
+            if scores[match] > 8 ** 2:
+                return False
+            current.pop(match)
+        return True
+
+    @staticmethod
+    def _equipment_requirements(action):
+        if not action.ingredients:
+            return Counter({action.name: 1}) if action.name else None
+        if all(action.ingredients):
+            return Counter(action.ingredients)
+        if len(action.ingredients) != 2 or not action.name:
+            return None
+        # 推荐格的大图标可读、小材料图标漏读时，只用唯一配方计算库存变化。
+        recipes = [parts for parts, name in RECIPES.items() if name == action.name]
+        if len(recipes) != 1:
+            return None
+        parts = tuple(recipes[0])
+        expected = Counter(parts if len(parts) == 2 else parts * 2)
+        visible = Counter(part for part in action.ingredients if part)
+        return None if visible - expected else expected
+
+    @staticmethod
+    def _equipment_reusable_options(board, before, after, equipped, scanned):
+        """扣料与穿戴一致时，仅沿用同一节点其他未变动角色的推荐选项。"""
+        if (not board.rank_climb or after.page != Page.BOARD or before.stage != after.stage
+                or after.stage != board.stage or before.capacity != (board.used, board.capacity)
+                or after.capacity != before.capacity or before.spare_inventory_items() or after.spare_inventory_items()):
+            return {}
+        spent = CurrencyWars._equipment_requirements(equipped.action)
+        if not spent:
+            return {}
+        before_items, after_items = before.inventory_equipment(), after.inventory_equipment()
+        prior = Counter(name for _, name in before_items if name is not None)
+        remaining = Counter(name for _, name in after_items if name is not None)
+        if spent - prior or prior - spent != remaining:
+            return {}
+        if not CurrencyWars._same_unread_equipment(before, after, before_items, after_items):
+            return {}
+        recipient = equipped.slot
+        worn = before.card_equipment(recipient)
+        if (worn is None or after.card_equipment(recipient) != worn + 1
+                or not after.slot_portrait_matches(recipient.point, before.slot_mark(recipient.point))):
+            return {}
+
+        reusable = {}
+        for slot, options in scanned.items():
+            # 推荐页显示六格，读到六项时可能有被当前选项挤出显示范围的配方。
+            if slot == recipient or not options or len(options) >= 6:
+                continue
+            worn = after.card_equipment(slot)
+            if (worn is None or worn != before.card_equipment(slot)
+                    or not after.slot_portrait_matches(slot.point, before.slot_mark(slot.point))):
+                continue
+            requirements = [CurrencyWars._equipment_requirements(option.action) for option in options]
+            if any(not option.action.name or not cost or len(option.worn) != worn
+                   for option, cost in zip(options, requirements)):
+                continue
+            reusable[slot] = tuple(
+                option for option, cost in zip(options, requirements) if not (cost - remaining)
+            )
+        return reusable
+
+    @staticmethod
+    def _first_core_equipment_option(board, frame, options, inventory):
+        if not options or not board.rank_climb or len(board.cores) != 1:
+            return None
+        slot = options[0].slot
+        worn = options[0].worn
+        if (slot.unit.name != board.core or not slot.unit.is_output or len(worn) >= 3
+                or None in worn or frame.card_equipment(slot) != len(worn)):
+            return None
+        # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
+        stock = Counter(name for _, name in inventory if name)
+        ready = tuple(option for option in options if option.slot == slot and option.worn == worn and option.action.name
+                      and not (Counter(option.action.ingredients or (option.action.name,)) - stock))
+        damage_gear = DAMAGE - BASIC
+        if not damage_gear.intersection(worn):
+            choices = equipment_order(board, tuple(option for option in ready if option.action.name in damage_gear))
+            if choices:
+                return choices[0]
+        # 仍有输出装可配或材料未认清时，留给全队流程核查，避免提前消耗输出配方的材料。
+        if (worn or sum(stock.values()) != len(inventory) or frame.spare_inventory_items() or damage_gear.intersection(stock)
+                or any(name in damage_gear and not (Counter(parts) - stock) for parts, name in RECIPES.items())):
+            return None
+        opening_gear = (SPEED | OPENING) - BASIC
+        choices = equipment_order(board, tuple(option for option in ready if option.action.name in opening_gear))
+        return choices[0] if choices else None
+
+    @staticmethod
+    def _climb_inventory_option(board, frame, slot, worn, inventory):
+        """推荐页没有可用成装时，只补已核对上阵的单核心的首件输出装。"""
+        if (not board.rank_climb or board.a820 or len(board.cores) != 1 or slot not in board.field
+                or not slot.unit or slot.unit.name != board.core or not slot.unit.is_output
+                or not strategy._zone_allowed(board, slot.unit, slot.zone)):
+            return None
+        if (frame.page != Page.BOARD or frame.stage != board.stage
+                or frame.capacity != (board.used, board.capacity) or not frame.slot_occupied(slot.point)
+                or len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn)
+                or frame.spare_inventory_items()):
+            return None
+        damage_gear = DAMAGE - BASIC
+        if damage_gear.intersection(worn):
+            return None
+        # 只用能识别的材料选配方。执行时仍需核对预览、背包扣料、成品和角色详情。
+        stock = Counter(name for _, name in inventory if name is not None)
+        options = [EquipmentOption(slot, Equipment(name), worn) for name in stock if name in damage_gear]
+        if not options:
+            for ingredients, name in RECIPES.items():
+                if name in damage_gear and len(ingredients) == 2 and not (Counter(ingredients) - stock):
+                    options.append(EquipmentOption(slot, Equipment(name, tuple(sorted(ingredients))), worn))
+        choices = equipment_order(board, tuple(options))
+        return choices[0] if choices else None
+
+    def _save_climb_equipment_sample(self, menu, board_frame, slot):
+        if self.climb_equipment_sampled:
+            return
+        # 每次冲阶运行只保留一张装备页证据，裁掉账号标识所在的屏幕角落。
+        self.climb_equipment_sampled = True
+        try:
+            directory = layout().path("screenshots")
+            directory.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            path = directory / f"currency-climb-equipment-{stamp}.png"
+            panel = Image.fromarray(menu.crop((936, 367, 1440, 980)))
+            inventory = Image.fromarray(board_frame.crop((1650, 180, 1908, 766)))
+            sample = Image.new("RGB", (panel.width + inventory.width, panel.height))
+            sample.paste(panel, (0, 0))
+            sample.paste(inventory, (panel.width, 0))
+            sample.save(path)
+            log.info(f"{board_frame.stage} {slot.unit.name}推荐页未读到配装按钮，截图保存在 {path}")
+        except OSError as error:
+            log.debug(f"冲阶配装诊断截图未保存：{error}")
+
     def _equip_team(self, frame, board):
         if board.a820:
             return self._a820_equip_team(frame, board)
         started = perf_counter()
-        rounds = opened_menus = confirmed = 0
+        rounds = opened_menus = reopens = confirmed = reused = 0
+        open_seconds = return_seconds = 0.0
         skipped = {}
+        reusable = {}
+        inventory_seen = ()
+        menus_seen: dict[str, int] = {}
+        empty_sample = None
+        inventory_core_attempted = False
+
+        def return_from_menu(menu):
+            nonlocal return_seconds
+            if not board.rank_climb:
+                return self._return_from_equipment(menu)
+            started_return = perf_counter()
+            result = self._return_from_equipment(menu)
+            return_seconds += perf_counter() - started_return
+            return result
+
         try:
-            candidates = [slot for slot in board.field if slot.unit and slot.unit.name not in strategy.SPECIAL]
-            candidates.sort(key=lambda slot: strategy.slot_priority(board, slot.unit, slot.zone), reverse=True)
+            candidates = self._ranked_equipment_candidates(frame, board)
             for _ in range(12):
+                inventory_frame = frame
                 inventory = frame.inventory_equipment()
                 if not inventory:
                     break
+                if not inventory_seen:
+                    inventory_seen = tuple(name or "未识别" for _, name in inventory)
                 # 单独的简易材料留给后续奖励配对。终局交给游戏推荐的可穿戴项。
                 if (board.stage != board.final_node and len(inventory) == 1 and inventory[0][1] in ui.ITEMS[:8]):
                     break
+                if (board.rank_climb and not inventory_core_attempted and len(inventory) == 1
+                        and inventory[0][1] in DAMAGE - BASIC):
+                    # 唯一输出成装可以直接给尚未配装的核心，先复核卡位和身份。
+                    core = next((slot for slot in candidates if slot.unit.name == board.core), None)
+                    identity = self._cached_identity(frame, core) if core and frame.slot_occupied(core.point) else None
+                    if identity and identity.name == core.unit.name:
+                        option = self._climb_inventory_option(board, frame, core, (), inventory)
+                        if option:
+                            inventory_core_attempted = True
+                            frame, equipped = self._equip_climb_inventory(frame, board, option)
+                            confirmed += int(equipped)
+                            if (frame.page != Page.BOARD or frame.stage != board.stage
+                                    or self.equipment_deferred_stage == board.stage):
+                                return frame
+                            # 拖放后的背包和卡位以新画面为准。
+                            continue
+                # 一件材料无法组成配方。若其余物品疑似星徽，先查看阵容优先级最高的三个有效推荐页。
+                sparse_inventory = (board.rank_climb and board.stage != board.final_node
+                                    and not frame.spare_inventory_items()
+                                    and sum(name in BASIC for _, name in inventory) <= 1
+                                    and all(name in BASIC or name is None and frame.inventory_icon_looks_like_emblem(point)
+                                            for point, name in inventory))
                 rounds += 1
-                options = []
+                cached, reusable = reusable, {}
+                scanned = {}
+                checked_empty_menus = 0
                 tried = None
                 applied = False
                 for index, slot in enumerate(candidates):
@@ -2837,55 +3608,177 @@ class CurrencyWars:
                     if reason := self._equipment_waiting(frame, board, slot) or self._equipment_skip_reason(frame, slot):
                         skipped[slot.unit.name] = reason
                         continue
+                    if slot in cached:
+                        scanned[slot] = cached[slot]
+                        reused += 1
+                        continue
                     original = frame
+                    started_open = perf_counter() if board.rank_climb else None
                     frame = self._open_equipment(frame, slot)
+                    if started_open is not None:
+                        open_seconds += perf_counter() - started_open
                     if frame.page != Page.EQUIPMENT:
-                        if frame.page != Page.BOARD:
+                        if frame.page != Page.BOARD or frame.stage != board.stage:
                             return frame
                         continue
                     opened_menus += 1
                     worn = frame.equipped_names()
-                    actions = () if frame.equipment_refused() else frame.equipment_actions()
+                    refused = frame.equipment_refused()
+                    actions = () if refused else frame.equipment_actions()
+                    if not refused and not actions:
+                        checked_empty_menus += 1
+                    menus_seen[slot.unit.name] = len(actions)
                     if not actions:
+                        if (board.rank_climb and frame.climb_equipment and not refused
+                                and not self.climb_equipment_sampled):
+                            if board.is_core(slot.unit.name):
+                                self._save_climb_equipment_sample(frame, original, slot)
+                            elif empty_sample is None:
+                                # 进入推荐页前已在角色详情核对姓名。
+                                empty_sample = frame, original, slot
                         self._remember_equipment(original, slot)
-                    options.extend(EquipmentOption(slot, frame.equipment_option(button), worn) for button in actions)
-                    last = tried is None and actions and not self._equipment_ahead(original, board, candidates[index + 1:])
-                    best = equipment_order(board, tuple(options))[:1] if last else ()
-                    if best and best[0].slot == slot:
-                        # 后面没有要看的角色，这一页正是本轮首选：就地配装，不必关页再重开。
+                    options = tuple(EquipmentOption(slot, frame.equipment_option(button), worn) for button in actions)
+                    scanned[slot] = options
+                    first_core = (self._first_core_equipment_option(board, original, options, inventory)
+                                  if tried is None else None)
+                    inventory_core = None
+                    if not refused and first_core is None and not inventory_core_attempted:
+                        inventory_core = self._climb_inventory_option(board, original, slot, worn, inventory)
+                    if inventory_core:
+                        inventory_core_attempted = True
+                        frame = return_from_menu(frame)
+                        if frame.page != Page.BOARD or frame.stage != board.stage:
+                            return frame
+                        if (frame.slot_portrait_matches(slot.point, original.slot_mark(slot.point))
+                                and frame.card_equipment(slot) == len(worn)
+                                and frame.inventory_equipment() == inventory):
+                            frame, applied = self._equip_climb_inventory(frame, board, inventory_core)
+                            confirmed += int(applied)
+                            if (frame.page != Page.BOARD or frame.stage != board.stage
+                                    or self.equipment_deferred_stage == board.stage):
+                                return frame
+                            if applied:
+                                break
+                        continue
+                    later = candidates[index + 1:]
+                    last = (tried is None and actions and first_core is None and not self._equipment_ahead(
+                        original, board, (candidate for candidate in later if candidate not in cached)
+                    ))
+                    known = scanned
+                    best = ()
+                    if last:
+                        # 把后面仍合格的已核对选项一起排名。选中当前页时可以省去关闭和重开。
+                        known = scanned | {
+                            candidate: cached[candidate] for candidate in later if candidate in cached
+                            and self._equipment_ahead(original, board, (candidate,))
+                        }
+                        best = equipment_order(board, tuple(option for group in known.values() for option in group))[:1]
+                    if first_core or (best and best[0].slot == slot):
+                        # 核心急需的成装或全队已选出优先项时，就地配装，不必关页再重开。
                         log.debug(f"{board.stage}{slot.unit.name}的推荐页正是本轮首选，就地配装")
-                        tried = best[0]
+                        tried = first_core or best[0]
                         frame, applied = self._equip_on_page(frame, original, slot, preferred=tried.action)
                         confirmed += int(applied)
-                        if frame.page != Page.BOARD or self.equipment_deferred_stage == board.stage:
+                        if frame.page != Page.BOARD or frame.stage != board.stage or self.equipment_deferred_stage == board.stage:
                             return frame
                         if applied:
+                            if first_core and frame.card_equipment(slot) == len(worn) + 1:
+                                kind = "首件输出成装" if tried.action.name in DAMAGE - BASIC else "首件成装"
+                                log.info(f"{board.stage} 冲阶已为核心{slot.unit.name}优先确认{kind}「{tried.action.name}」")
+                            reused += len(known) - len(scanned)
+                            reusable = self._equipment_reusable_options(board, original, frame, tried, known)
                             break
                         continue
-                    frame = self._return_from_equipment(frame)
+                    frame = return_from_menu(frame)
                     if frame.page != Page.BOARD or frame.stage != original.stage:
                         return frame
+                    if (sparse_inventory and checked_empty_menus >= 3 and not any(scanned.values())
+                            and frame.inventory_equipment() == inventory
+                            and not frame.spare_inventory_items()
+                            and self._same_unread_equipment(inventory_frame, frame, inventory, inventory)):
+                        log.info(f"{board.stage} 背包未见可配对材料，前三个已检查的推荐页无可配项，结束本轮配装扫描")
+                        break
                 if applied:
                     continue
-                choices = tuple(choice for choice in equipment_order(board, tuple(options)) if choice != tried)
-                if not choices:
-                    break
-                for choice in choices:
-                    # 能执行的选择随材料变化。每次有回执后重新读取全队可合成项。
-                    frame, applied = self._equip_once(frame, choice.slot, preferred=choice.action)
+                options = tuple(option for group in scanned.values() for option in group)
+                choices = tuple(choice for choice in equipment_order(board, options) if choice != tried)
+                for index, choice in enumerate(choices):
+                    original = frame
+                    preferred = choice.action
+                    if choice in cached.get(choice.slot, ()):
+                        # 材料扣除后剩余推荐可能前移，按同名且材料一致的唯一配方重新找格子。
+                        preferred = replace(preferred, cell=None)
+                    reopens += 1
+                    frame, applied = self._equip_once(frame, choice.slot, preferred=preferred)
                     confirmed += int(applied)
-                    if frame.page != Page.BOARD or self.equipment_deferred_stage == board.stage:
+                    if frame.page != Page.BOARD or frame.stage != board.stage or self.equipment_deferred_stage == board.stage:
                         return frame
                     if applied:
+                        if tried is None and index == 0:
+                            reusable = self._equipment_reusable_options(board, original, frame, choice, scanned)
                         break
-                if not applied:
+                    if cached:
+                        # 推荐位置变化或回执不明确时，重读棋盘上的可执行项。
+                        break
+                # 配方已经扣掉或刚重读也没有可配项时，空结果仍有效。
+                if not applied and not (cached and choices):
                     break
             return frame
         finally:
+            if empty_sample is not None and len(menus_seen) > 1 and not any(menus_seen.values()):
+                self._save_climb_equipment_sample(*empty_sample)
             mode_name = ui.MODE_NAMES.get(self.mode, "模式未确认")
-            log.debug(f"货币战争 {mode_name} {board.stage} 全队配装扫描 {rounds} 轮（打开推荐页 {opened_menus} 次），"
-                      f"确认装备更新或扣料 {confirmed} 次，用时 {perf_counter() - started:.2f} 秒")
+            elapsed = perf_counter() - started
+            write = log.info if board.rank_climb and (reused or elapsed >= 20) else log.debug
+            cached_summary = f"，沿用已核对推荐 {reused} 人次" if reused else ""
+            write(f"货币战争 {mode_name} {board.stage} 全队配装扫描 {rounds} 轮（打开推荐页 {opened_menus} 次"
+                  f"{cached_summary}），重开核对尝试 {reopens} 次，确认装备更新或扣料 {confirmed} 次，用时 {elapsed:.2f} 秒")
+            if board.rank_climb and elapsed >= 20 and opened_menus:
+                log.info(f"{board.stage} 配装耗时：首扫开页 {open_seconds:.2f} 秒，首扫返回 {return_seconds:.2f} 秒")
+            if board.rank_climb and elapsed >= 20 and menus_seen and not confirmed:
+                counts = "、".join(f"{name} {count} 项" for name, count in menus_seen.items())
+                log.info(f"{board.stage} 配装未更新，初始背包已扫描：{'、'.join(inventory_seen)}；"
+                         f"推荐页最近一次读取的可选项：{counts}")
             self._log_equipment_skips(board.stage, skipped)
+
+    def _equip_climb_inventory(self, frame, board, option):
+        action = option.action
+        if action.ingredients:
+            recipe = "＋".join(action.ingredients)
+            log.info(f"{board.stage} 冲阶尝试背包合成：{recipe} → {action.name}，目标{option.slot.unit.name}")
+            frame, crafted = self._inventory_equipment_action(frame, board, option)
+            if not crafted:
+                return frame, False
+            option = replace(option, action=Equipment(action.name))
+        frame, equipped = self._inventory_equipment_action(frame, board, option)
+        if equipped:
+            log.info(f"{board.stage} 冲阶已从背包为核心{option.slot.unit.name}确认首件输出成装「{action.name}」")
+        elif action.ingredients and frame.page == Page.BOARD and frame.stage == board.stage:
+            self.equipment_deferred_stage = board.stage
+        return frame, equipped
+
+    def _ranked_equipment_candidates(self, frame, board):
+        candidates = sorted(
+            (slot for slot in board.field if slot.unit and slot.unit.name not in strategy.SPECIAL
+             and (not board.rank_climb or strategy._zone_allowed(board, slot.unit, slot.zone))),
+            key=lambda slot: strategy.slot_priority(board, slot.unit, slot.zone), reverse=True,
+        )
+        previous = self.climb_last_fight
+        previous_hp = previous.hp if previous is not None else None
+        # 续局后没有上一场血量，只在确认满血时按稳定阵容处理。
+        healthy = board.hp is not None and (board.hp == 100 if previous_hp is None
+                                           else board.hp >= max(previous_hp, strategy.EQUIPMENT_SPREAD_HP))
+        if (not board.rank_climb or self.equipment_focus is not None or board.stage in BOSS_STAGES[self.mode]
+                or not healthy or board.used < board.capacity or frame.spare_inventory_items()):
+            return candidates
+        # 血量未下降且满编时，只查主C、现有前台输出和一名治疗。
+        # 克拉拉一类后期核心未到时，前台过渡输出仍可换装。
+        focus = {slot for slot in candidates if board.is_core(slot.unit.name)}
+        for accepts in (lambda slot: slot.zone == "front" and slot.unit.is_output,
+                        lambda slot: slot.unit.name in board.healers):
+            if slot := next((slot for slot in candidates if accepts(slot)), None):
+                focus.add(slot)
+        return [slot for slot in candidates if slot in focus] if focus else candidates
 
     def _a820_equip_team(self, frame, board):
         attempted_reforge = False
@@ -2954,7 +3847,7 @@ class CurrencyWars:
                 parts = "＋".join(choice.action.ingredients or ())
                 plan = f"{parts} → {choice.action.name}" if parts else choice.action.name
                 log.info(f"{board.stage} A820 攻略配装，{choice.slot.unit.name}，{plan}")
-                frame, applied = self._a820_inventory_action(frame, board, choice)
+                frame, applied = self._inventory_equipment_action(frame, board, choice)
                 if not applied:
                     unavailable_inventory_actions.add(key)
                 elif not choice.action.ingredients and choice.slot.zone != "bench":
@@ -3091,16 +3984,17 @@ class CurrencyWars:
                 reserved += spending
         return choices
 
-    def _a820_inventory_action(self, frame, board, option, *, reverse_recipe=False):
+    def _inventory_equipment_action(self, frame, board, option, *, reverse_recipe=False):
         slot, action = option.slot, option.action
         stock = frame.inventory_equipment()
         before = Counter(name for _, name in stock)
         worn_count = frame.card_equipment(slot)
         portrait = frame.slot_mark(slot.point)
         spending = Counter(action.ingredients or (action.name,))
-        if spending - before or (not action.ingredients and (
+        mode = "A820" if board.a820 else "冲阶"
+        if spending - before or (not board.a820 and worn_count != len(option.worn)) or (not action.ingredients and (
                 len(option.worn) >= 3 or action.name in BASIC and (option.worn or worn_count != 0))):
-            log.debug(f"{board.stage} A820 当前装备位或材料有变化，重读前跳过{slot.unit.name}的{action.name}")
+            log.debug(f"{board.stage} {mode} 当前装备位或材料有变化，重读前跳过{slot.unit.name}的{action.name}")
             return frame, False
         verify_details = not action.ingredients
 
@@ -3131,7 +4025,7 @@ class CurrencyWars:
 
         def locate(f):
             if (same_board(f) and f.inventory_equipment() == stock
-                    and (action.ingredients or f.card_equipment(slot) == worn_count)):
+                    and (board.a820 and action.ingredients or f.card_equipment(slot) == worn_count)):
                 return source, destination
             return None
 
@@ -3166,7 +4060,8 @@ class CurrencyWars:
                     _, point, recipe = f.inventory_craft_prompt
                     # 鼠标可能遮住一格。成品加任一材料，或完整配方，均可复核已验证的拖放。
                     visible_parts = Counter(part for part in recipe.ingredients if part)
-                    result = recipe.name or ui.A820_RECIPES.get(frozenset(recipe.ingredients))
+                    recipes = ui.A820_RECIPES if board.a820 else RECIPES
+                    result = recipe.name or recipes.get(frozenset(recipe.ingredients))
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):
                         return point
@@ -3176,10 +4071,10 @@ class CurrencyWars:
                     _, _, recipe = frame.inventory_craft_prompt
                     frame = self._close_inventory_craft(frame)
                     observed = "、".join(part or "待识别" for part in recipe.ingredients)
-                    log.warning(f"{board.stage} A820 已取消{action.name}合成，预览 {observed} → {recipe.name or '待识别'}")
+                    log.warning(f"{board.stage} {mode} 已取消{action.name}合成，预览 {observed} → {recipe.name or '待识别'}")
                     if ((source[0] != destination[0] or source[0] == 1767) and not reverse_recipe and same_board(frame)
                             and frame.inventory_equipment() == stock):
-                        return self._a820_inventory_action(frame, board, option, reverse_recipe=True)
+                        return self._inventory_equipment_action(frame, board, option, reverse_recipe=True)
                     return frame, False
                 if confirmed_recipe(frame) is None:
                     return self._close_inventory_craft(frame), False
@@ -3191,7 +4086,7 @@ class CurrencyWars:
             frame = self._recover_equipment_menu(board.stage)
             recovered_stock = Counter(name for _, name in frame.inventory_equipment()) if same_board(frame) else None
             if action.ingredients and recovered_stock == before - spending + Counter({None: 1}):
-                log.warning(f"{board.stage} A820 {action.name}材料已经扣除，成品待识别，继续核对其他配装")
+                log.warning(f"{board.stage} {mode} {action.name}材料已经扣除，成品待识别，继续核对其他配装")
                 return frame, False
             if action.ingredients and matches_stock(recovered_stock) and not receipt(frame):
                 settled = self._wait(receipt, 3)
@@ -3203,13 +4098,13 @@ class CurrencyWars:
                 if (not same_board(frame) or frame.inventory_equipment() != stock
                         or not action.ingredients and frame.card_equipment(slot) != worn_count):
                     self.equipment_deferred_stage = board.stage
-                    log.warning(f"{board.stage} A820 背包装备 {action.name} 回执待确认，本节点暂停装备操作")
+                    log.warning(f"{board.stage} {mode} 背包装备 {action.name} 回执待确认，本节点暂停装备操作")
                 return frame, False
         if frame.page != Page.BOARD:
             self.equipment_deferred_stage = board.stage
             return frame, False
         if action.ingredients:
-            log.info(f"{board.stage} A820 已在背包合成{action.name}")
+            log.info(f"{board.stage} {mode} 已在背包合成{action.name}")
         else:
             if verify_details:
                 expected = Counter(name for name in option.worn if name)
@@ -3235,9 +4130,9 @@ class CurrencyWars:
                     frame = self._recover_equipment_menu(board.stage)
                 if not verified:
                     self.equipment_deferred_stage = board.stage
-                    log.warning(f"{board.stage} A820 {slot.unit.name}的{action.name}已离开背包，详情未确认穿戴")
+                    log.warning(f"{board.stage} {mode} {slot.unit.name}的{action.name}已离开背包，详情未确认穿戴")
                     return frame, False
-            if slot.unit.name == board.core and action.name == DREAM_EMBLEM:
+            if board.a820 and slot.unit.name == board.core and action.name == DREAM_EMBLEM:
                 self.a820_dream_equipped = True
             log.info(f"{slot.unit.name}的装备已更新（{action.name}）")
         return frame, True
@@ -3380,7 +4275,7 @@ class CurrencyWars:
     def _close_equipment(self, frame):
         return self._click_to(frame, lambda f: (12, 12),
                               lambda f: f.page in (Page.DETAIL, Page.BOARD) or f.page in PREP_OVERLAYS,
-                              "未退出装备推荐", seconds=8)
+                              "未退出装备推荐", seconds=8, reuse_navigation_frame=self.rank_climb)
 
     def _open_equipment(self, frame, slot, *, keep_full_detail=False):
         stage = frame.stage
@@ -3404,11 +4299,19 @@ class CurrencyWars:
             if not self.default_strategy:
                 self._remember_equipment(board_frame, slot)
             return self._close_detail(frame)
+
+        def recommendation(f):
+            button = f.find(*ui.DETAIL_RECOMMEND, area=ui.DETAIL_EQUIP)
+            if button and (not self.rank_climb or self.default_strategy
+                           or f.employee_name(local=True) == slot.unit.name):
+                return ui.point(button)
+            return None
+
         try:
             frame = self._click_to(
-                frame, lambda f: ui.point(f.find(*ui.DETAIL_RECOMMEND, area=ui.DETAIL_EQUIP)),
+                frame, recommendation,
                 lambda f: f.page == Page.EQUIPMENT or f.page in PREP_OVERLAYS,
-                "未打开装备推荐", seconds=6,
+                "未打开装备推荐", seconds=6, reuse_navigation_frame=self.rank_climb and not self.default_strategy,
             )
         except CurrencyWarsRecoverable:
             log.info(f"{slot.unit.name}的装备推荐未打开，继续检查其他角色")
@@ -3440,6 +4343,13 @@ class CurrencyWars:
 
         if preferred is None:
             action = frame.equipment_action()
+        elif preferred.cell is None and preferred.name and all(preferred.ingredients):
+            ingredients = Counter(preferred.ingredients)
+            button_text = "合成" if ingredients else "穿戴"
+            matching = [button for button in frame.equipment_actions() if button.text == button_text
+                        and (option := frame.equipment_option(button)).name == preferred.name
+                        and Counter(option.ingredients) == ingredients]
+            action = matching[0] if len(matching) == 1 else None
         else:
             matching = [button for button in frame.equipment_actions() if frame.equipment_option(button) == preferred]
             action = matching[0] if len(matching) == 1 else None
@@ -3604,7 +4514,7 @@ class CurrencyWars:
         ordered = (target, *(slot for slot in fronts if slot.index != target.index))
         self.halo_candidate = HaloSelection(
             board.stage, tuple((slot, frame.slot_mark(slot.point).copy()) for slot in ordered),
-            board=board if board.a820 else None,
+            board=board if board.a820 or board.rank_climb else None,
         )
         return self._click_to(
             frame, lambda f: ui.point(f.find("返回主角选择", area=ui.TEA_RETURN)
@@ -3683,17 +4593,21 @@ class CurrencyWars:
         self.deployment_moves = strategy.deployment(board)
         return self.deployment_moves[0] if self.deployment_moves else None
 
-    def _recover_deployment(self, board, error):
+    def _recover_deployment(self, board, error, *, attempted_move=None):
         # 在重新识别前保存暂存角色。它可能已经移动，失败回执不能作为仍在原位的依据。
         held = self.held_deployment
-        if held is not None:
-            # 暂存这一步最多挪动两端的卡，只作废这两格的姓名。其余卡位读盘时仍逐格核对肖像，不必整盘重认。
-            for slot in held:
-                self.slot_cache.pop((slot.zone, slot.index), None)
-        # 尚未输入时，只重读肖像发生变化的角色。其余缓存仍要逐格核对新画面。
+        affected = held or ()
+        if attempted_move is not None and isinstance(error, CurrencyWarsReceiptTimeout):
+            affected = (*affected, *attempted_move)
+        for slot in affected:
+            key = slot.zone, slot.index
+            self.slot_cache.pop(key, None)
+            self.moved_identities.pop(key, None)
+        # 已知拖动的起点和终点时，只作废可能变化的卡位。其余缓存仍按新画面的肖像逐格核对。
         frame = self._recover_preparation(
             board.stage, "部署", error,
-            keep_slot_cache=held is not None or isinstance(error, CurrencyWarsActionUnready),
+            keep_slot_cache=(bool(affected) or isinstance(error, CurrencyWarsActionUnready)
+                             or board.rank_climb and isinstance(error, CurrencyWarsDuplicateUnit)),
         )
         if frame.page != Page.BOARD or frame.stage != board.stage:
             return frame
@@ -3727,10 +4641,10 @@ class CurrencyWars:
         log.info(f"{board.stage}已把暂存角色{stored.unit.name}放回{target.zone}第 {target.index + 1} 格")
         return frame
 
-    def _reject_a820_recruit(self, board, source):
-        self.a820_rejected_recruits.setdefault(board.stage, set()).add(source.unit.name)
+    def _reject_recruit(self, board, source):
+        self.rejected_recruits.setdefault(board.stage, set()).add(source.unit.name)
         self.deployment_history.clear()
-        log.warning(f"{board.stage} A820 暂停部署{source.unit.name}，重新核对当前阵容并尝试其它角色")
+        log.warning(f"{board.stage} 暂停部署{source.unit.name}，重新核对当前阵容并尝试其他角色")
 
     def _reserve_sale_candidates(self, frame, slots):
         fresh, retry = [], []
@@ -3773,8 +4687,10 @@ class CurrencyWars:
         def sale_still_pending(f):
             return not f.shop_open and not f.preparation_banner and previous.unchanged(f, slot)
 
+        verified_sale = self.rank_climb and identified and not (self.lineup and self.lineup.a820)
         detail = self._open_detail(before, slot, check_portrait=True,
-                                   ready=sale_still_pending if previous is not None else None)
+                                   ready=sale_still_pending if previous is not None else None,
+                                   reuse_verified_board=verified_sale)
         if detail.page == Page.PARTNER_DETAIL:
             return self._close_detail(detail), False
         if detail.page != Page.DETAIL:
@@ -3785,6 +4701,8 @@ class CurrencyWars:
 
         def sell(f):
             current = f.employee_name(local=identified)
+            if verified_sale and current != name:
+                return None
             if minimum_price is not None and (current != name or (f.sell_price or 0) < minimum_price):
                 return None
             if (f.preparation_banner or f.shop_open or f.employee_deployment_locked()
@@ -4165,11 +5083,12 @@ class CurrencyWars:
                     if isinstance(error, CurrencyWarsActionUnready) and self.held_deployment == move:
                         # 暂存这一步还没发出输入，角色仍在原位，按普通部署失败恢复。
                         self.held_deployment = None
-                    rejected = (board.a820 and source.zone == "bench" and destination.zone != "bench"
-                                and isinstance(error, (CurrencyWarsDuplicateUnit, CurrencyWarsReceiptTimeout)))
+                    rejected = (source.zone == "bench" and destination.zone != "bench"
+                                and ((board.a820 or board.rank_climb) and isinstance(error, CurrencyWarsDuplicateUnit)
+                                     or board.a820 and isinstance(error, CurrencyWarsReceiptTimeout)))
                     if rejected:
-                        self._reject_a820_recruit(board, source)
-                    frame = self._recover_deployment(board, error)
+                        self._reject_recruit(board, source)
+                    frame = self._recover_deployment(board, error, attempted_move=move)
                     if rejected and self.held_deployment is None and frame.page == Page.BOARD and frame.stage == stage:
                         self.deferred_operations.discard((stage, "部署"))
                 else:
@@ -4189,7 +5108,7 @@ class CurrencyWars:
                 if not board.has_bench_space and move[0].zone == "bench":
                     shop_needed = True
                 continue
-            # 阵容外的卡不占备战席：部署已先用它们补满空位，其余立即出售（第一位面留一张过渡卡）。
+            # 部署先用候补补满空位，再出售空余过渡牌。速升攻略保留下一人口能用的卡。
             if not board.a820 and (stage, "备战腾位") not in self.deferred_operations and (
                     outsiders := self._reserve_sale_candidates(frame, strategy.off_roster_bench(board))):
                 slot = outsiders[0]
@@ -4368,7 +5287,7 @@ class CurrencyWars:
             try:
                 frame = self._move(frame, board, *move)
             except CurrencyWarsRecoverable as error:
-                frame = self._recover_deployment(board, error)
+                frame = self._recover_deployment(board, error, attempted_move=move)
             if frame.page != Page.BOARD or frame.stage != stage:
                 return frame
             frame, board = self._read_board(frame)
@@ -4393,7 +5312,85 @@ class CurrencyWars:
         return self._advance_board(frame, fight)
 
     def _mark_battle_entry(self):
-        self._battle_entry_stage = self.frame.stage or self.last_result_stage or ""
+        frame, stage = self.frame, self.frame.stage
+        self._battle_entry_stage = stage or self.last_result_stage or ""
+        if not self.rank_climb or not stage or frame.page != Page.BOARD:
+            return
+        previous = self.climb_last_fight
+        if previous is not None and previous.stage == stage:
+            return
+        lineup = {"front": [], "back": []}
+        observed = {}
+        unidentified = False
+        lineup_confirmed = False
+        try:
+            # 复用当前出战帧和已核对的角色身份，不再打开详情或拖动棋盘。
+            slots = frame.field_slots()
+            if slots and frame.field_count_matches(slots):
+                for slot in slots:
+                    if not slot.occupied:
+                        continue
+                    identity = self._cached_identity(frame, slot)
+                    name = identity.name if identity and identity.name else f"第 {slot.index + 1} 格"
+                    stars = self._card_stars(frame, slot)
+                    equipment = frame.card_equipment(slot)
+                    if identity and identity.name:
+                        observed[name] = stars, equipment
+                    else:
+                        unidentified = True
+                    star_text = f"{stars}星" if stars is not None else "星级未识别"
+                    gear_text = f"{equipment}件" if equipment is not None else "装备未识别"
+                    lineup[slot.zone].append(f"{name}({star_text}、{gear_text})")
+                lineup_confirmed = True
+        except Exception as error:
+            log.debug(f"{stage} 出战阵容未能核对：{error}")
+        gaps = []
+        core_loadout = []
+        if frame.capacity and frame.capacity[0] < frame.capacity[1]:
+            gaps.append(f"空 {frame.capacity[1] - frame.capacity[0]} 个上阵位")
+        if stage.startswith("3-") and frame.level is not None and frame.level < 8:
+            gaps.append("已到第三位面，尚未升 8 级")
+        if lineup_confirmed and self.lineup:
+            for core in self.lineup.cores:
+                if core not in observed:
+                    if not unidentified:
+                        gaps.append(f"核心{core}未上阵")
+                    continue
+                stars, equipment = observed[core]
+                if equipment is not None:
+                    core_loadout.append(f"{core} {equipment} 件")
+                if stars == 1:
+                    gaps.append(f"核心{core}为 1 星")
+                if equipment == 0:
+                    gaps.append(f"核心{core}无装备")
+        fight = ClimbFight(stage, frame.squad_health, frame.capacity, frame.level, frame.experience, frame.gold,
+                           self.stage_refreshes.get(stage, 0), self.climb_paid_refresh_gold,
+                           tuple(lineup["front"]) if lineup_confirmed else None,
+                           tuple(lineup["back"]) if lineup_confirmed else None, tuple(gaps))
+        self.climb_last_fight = fight
+        damage = ""
+        if previous is not None and previous.hp is not None and fight.hp is not None and fight.hp < previous.hp:
+            hp_drop = previous.hp - fight.hp
+            damage = f"，距 {previous.stage} 少 {hp_drop} 血"
+            if self.climb_first_hp_drop is None:
+                self.climb_first_hp_drop = previous, fight
+        loadout = f"，核心装备：{'、'.join(core_loadout)}" if core_loadout else ""
+        log.info(f"{stage} 出战前：{self._climb_fight_summary(fight, damage=damage)}{loadout}")
+        if self.mode == "normal" and stage == BOSS_STAGES["normal"][-1]:
+            log.info(f"{stage} 终战阵容：{fight.lineup_log()}")
+        if self.climb_first_hp_drop and self.climb_first_hp_drop[1] is fight:
+            log.info(f"冲阶首次观察到掉血：{previous.stage} → {stage}，{previous.hp} → {fight.hp}。"
+                     f"{previous.stage} 出战前 {self._climb_fight_summary(previous)}，{previous.lineup_log()}")
+
+    @staticmethod
+    def _climb_fight_summary(fight, *, damage=""):
+        deployed = "/".join(map(str, fight.population)) if fight.population else "未识别"
+        experience = "/".join(map(str, fight.experience)) if fight.experience else "未识别"
+        hp = fight.hp if fight.hp is not None else "未识别"
+        level = fight.level if fight.level is not None else "未识别"
+        gold = fight.gold if fight.gold is not None else "未识别"
+        return (f"血量 {hp}{damage}，上阵 {deployed}，等级 {level}，经验 {experience}，金币 {gold}，"
+                f"本节点刷新 {fight.refreshes} 次，本局已记录付费刷新报价 {fight.paid_refresh_gold} 金")
 
     def _advance_board(self, frame, fight):
         stage = frame.stage
@@ -4449,28 +5446,64 @@ class CurrencyWars:
         # 可见的出战按钮由游戏校验前台与人数，识别不全时仍可尝试推进。
         return self._advance_board(frame, fight)
 
+    def _save_climb_battle_sample(self, frame, stage):
+        self.climb_battle_sampled = True
+        try:
+            directory = layout().path("screenshots")
+            directory.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            path = directory / f"currency-climb-battle-{stamp}.png"
+            hud = Image.fromarray(frame.crop((490, 2, 1115, 88)))
+            controls = Image.fromarray(frame.crop((1500, 12, 1912, 98)))
+            sample = Image.new("RGB", (hud.width + controls.width, hud.height))
+            sample.paste(hud, (0, 0))
+            sample.paste(controls, (hud.width, 0))
+            sample.save(path)
+            log.info(f"{stage or '货币战争'} 暂未复核战斗倍速，控件截图保存在 {path}")
+        except OSError as error:
+            log.debug(f"冲阶战斗诊断截图未保存：{error}")
+
     def _watch_battle(self, frame):
         started = time.monotonic()
+        last_report = started
         auto_enabled = game_option_enabled(cfg, "auto_battle_detect_enable")
+        stage = frame.stage or (self.climb_last_fight.stage if self.climb_last_fight else self.last_result_stage)
         off_frames = 0
         next_context = None
+        previous_speed = None
+        speed_confirmed = False
 
         def mark_auto():
             self.battle_auto_attempts += 1
             self.battle_auto_retry_at = time.monotonic() + AUTO_RETRY_SECONDS
 
+        def mark_speed_requested():
+            self.battle_speed_requested = True
+
         # 游戏开着自动且战斗 HUD 始终存活时，仍有整局和单场的有界超时。
-        while time.monotonic() - started < BATTLE_SECONDS:
+        while (now := time.monotonic()) - started < BATTLE_SECONDS:
             if frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
                 break
+            if self.rank_climb and frame.page == Page.BATTLE and now - last_report >= BATTLE_PROGRESS_SECONDS:
+                state = "游戏显示自动战斗关闭" if frame.auto_off else "等待游戏结算"
+                if stage:
+                    current_stage, percent = stage, frame.combat_percent(stage)
+                else:
+                    current_stage, percent = frame.combat_readout(CLIMB_COMBAT_STAGES) or (None, None)
+                meter = f"，节点显示 {percent}%" if percent is not None else ""
+                speed = "，已核对 2 倍速" if speed_confirmed else ""
+                log.info(f"{current_stage or '货币战争'} 战斗已进行 {int(now - started)} 秒{meter}{speed}，{state}")
+                last_report = now
             if frame.page != Page.BATTLE:
                 off_frames = 0
+                previous_speed = None
                 current = frame.action_context if frame.page in ACTIVE_PAGES | {Page.HOME} else None
                 if current is not None and current == next_context:
                     break
                 next_context = current
             elif frame.auto_off:
                 next_context = None
+                previous_speed = None
                 off_frames += 1
                 retry_at = self.battle_auto_retry_at
                 if (off_frames >= 2 and auto_enabled and self.battle_auto_attempts < MAX_AUTO_ATTEMPTS
@@ -4485,13 +5518,34 @@ class CurrencyWars:
             else:
                 next_context = None
                 off_frames = 0
+                if self.rank_climb and auto_enabled and not speed_confirmed:
+                    control = frame.battle_speed_control
+                    if (control is not None and previous_speed is not None and control[0] == previous_speed[0]
+                            and max(abs(control[1][0] - previous_speed[1][0]),
+                                    abs(control[1][1] - previous_speed[1][1])) <= 4):
+                        speed, target = control
+                        if speed == 2:
+                            speed_confirmed = True
+                            log.info(f"{stage or '货币战争'} 战斗已确认 2 倍速")
+                        elif not self.battle_speed_requested:
+                            try:
+                                self._tap(frame, target, enable_speed=True, before_click=mark_speed_requested)
+                            except CurrencyWarsActionUnready as error:
+                                log.debug(f"倍速输入尚未发出：{error}")
+                    previous_speed = control
+                    if not speed_confirmed and not self.climb_battle_sampled and now - started >= 15:
+                        self._save_climb_battle_sample(frame, stage)
             time.sleep(1)
             frame = self._observe()
         else:
             log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
             return frame
+        if self.rank_climb and stage and frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
+            multiplier = "，已核对 2 倍速" if speed_confirmed else ""
+            log.info(f"{stage} 战斗已到结算，观测耗时 {time.monotonic() - started:.0f} 秒{multiplier}")
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
+        self.battle_speed_requested = False
         return frame
 
     def _investment_value(self, effect):
@@ -4554,7 +5608,18 @@ class CurrencyWars:
             ranked.append((score, label, item))
         return sorted(ranked, key=lambda entry: (-entry[0], entry[1].point[0]))
 
-    def _choice_option(self, frame, *, investment_scores=None):
+    @staticmethod
+    def _climb_component_reward(frame, components):
+        stock = Counter(components)
+        damage_pairs = [parts for parts, item in RECIPES.items() if len(parts) == 2 and item in DAMAGE]
+        for name in SUPPLY_ITEMS:
+            if any(name in parts and not stock[name] and any(stock[part] for part in parts - {name})
+                   for parts in damage_pairs):
+                if label := frame.find(name, area=ui.ITEM_CARD_NAMES):
+                    return label
+        return None
+
+    def _choice_option(self, frame, *, investment_scores=None, box_components=()):
         title = frame.choice
         labels = frame.texts((200, 220, 1735, 835))
         a820 = self.lineup is not None and self.lineup.a820
@@ -4562,7 +5627,7 @@ class CurrencyWars:
         priorities = () if self.default_strategy or self.lineup is None else self.lineup.preferences
         investment = title == "投资环境" or title in ui.INVESTMENT_CHOICES
         blocked_columns = self._blacklisted_investment_columns(frame) if investment else set()
-        catalog_first = investment and (
+        catalog_first = investment and not self.rank_climb and (
             self.default_strategy or cfg.get_value("currencywars_investment_priority", "strategy") == "catalog"
         )
         uncollected = frame.uncollected_investment_columns - blocked_columns if catalog_first else ()
@@ -4606,7 +5671,7 @@ class CurrencyWars:
                     return label
         if title == "遭遇节点":
             area = (215, 250, 1720, 1005)
-            if a820:
+            if a820 or self.rank_climb:
                 levels = frame.encounter_levels
                 if len(levels) == len(ui.ENCOUNTER_CENTERS) or any(level == 1 for level, _ in levels):
                     return min(levels, key=lambda option: (option[0], option[1].point))[1]
@@ -4633,6 +5698,9 @@ class CurrencyWars:
                 label.text not in strategy.SUSTAIN, label.point[0],
             ), default=None)
         if title in REWARD_CHOICES:
+            if box_components and title == "简易武装箱":
+                if component := self._climb_component_reward(frame, box_components):
+                    return component
             if title == "星徽秘典":
                 emblems = [label for label in frame.item_cards() if label.text.endswith("星徽")]
                 order = A820_EMBLEM_PREFERENCES if a820 else (
@@ -4714,6 +5782,20 @@ class CurrencyWars:
             ))
             score += bool(re.search(r"获得(?:\d+|[一二两三四五六七八九十]+)(个|件|金币)", effect))
             score += 3 * any(name in effect for name in priorities)
+            if self.rank_climb and title in ui.INVESTMENT_CHOICES:
+                if self.lineup and not a820:
+                    detail = investment_text(effect)
+                    for weight, emblem in zip((12, 6), self.lineup.emblems):
+                        if re.search(r"获得(?:\d+|[一二两三四五六七八九十]+)?个?[「【]?" + re.escape(emblem), detail):
+                            score += weight
+                            break
+                # 冲阶以通关为目标：持续的全队增益优先于一次性金币，小队多扣血要降权。
+                if "嘴硬" in effect or re.search(r"小队生命值伤害(?:提高|增加)[1-9]", effect):
+                    score -= 14
+                if all(word in effect for word in ("已激活的羁绊", "强度", "生命增幅")):
+                    score += 10
+                if re.search(r"前台角色的?星魂(?:提高|提升|增加)[1-9]", effect):
+                    score += 7
             if investment_scores is not None:
                 investment_scores[group[0]] = score
             if score > 0 or not a820 and score < 0 or whitelisted:
@@ -4876,6 +5958,7 @@ class CurrencyWars:
         )
 
     def _choose_investment(self, frame):
+        started = perf_counter()
         title = frame.choice
         if title in ui.INVESTMENT_CHOICES and not self.default_strategy:
             frame = self._refresh_unusable_investments(frame)
@@ -4928,6 +6011,9 @@ class CurrencyWars:
                 self.a820_investments.update(confirmed)
                 if confirmed:
                     log.info(f"A820 投资已生效：{'、'.join(sorted(confirmed))}")
+            if self.rank_climb and submitted_frame is not None:
+                elapsed = perf_counter() - started
+                log.info(f"{stage or '开局'} 「{title}」已确认转场至{updated.page.value}，用时 {elapsed:.2f} 秒")
             return updated
 
         def enabled_confirmation(f):
@@ -5112,7 +6198,8 @@ class CurrencyWars:
             return self._choose_investment(frame)
         equipment_reward = title == ui.EQUIPMENT_REWARD
         reward_choice = title in REWARD_CHOICES or frame.priced_recruitment is not None
-        track_components = bool(self.lineup and self.lineup.a820 and title in ("简易武装箱", "阿哈·简易武装箱"))
+        box_components = frame.climb_box_components
+        track_components = bool(box_components or a820 and title in ("简易武装箱", "阿哈·简易武装箱"))
         selected_component = None
         submitted_components = ()
         previous_components = ()
@@ -5138,7 +6225,7 @@ class CurrencyWars:
                         return supply_preferred
                     return ui.Label("补给卡片", (x, 566))
                 return None
-            chosen = self._choice_option(f)
+            chosen = self._choice_option(f, box_components=box_components)
             if chosen is not None or a820 and (reward_choice or title in ui.ITEM_CHOICES):
                 return chosen
             if title in ui.ITEM_CHOICES:
@@ -5208,7 +6295,7 @@ class CurrencyWars:
             ready_confirm=ui.Frame.choice_confirm if equipment_reward and not a820 else None,
             on_select=remember_component if track_components else None,
         )
-        if selected_component:
+        if a820 and selected_component:
             self.a820_inventory = (*self.a820_inventory, selected_component)
         return updated
 
@@ -5514,6 +6601,16 @@ class CurrencyWars:
         return frame
 
     def _halo(self, frame):
+        if frame.halo_refresh_tutorial:
+            refresh = frame.halo_refresh_status()
+            if refresh is None or refresh[1] is None:
+                raise CurrencyWarsActionUnready("主角光环教程刷新报价或剩余次数尚未确认")
+            try:
+                return self._refresh_halo(frame, refresh, tutorial=True)
+            except CurrencyWarsReceiptTimeout as error:
+                raise CurrencyWarsUnavailable(
+                    "主角光环教程刷新已发送，尚未核实扣费和转场，已保留当前对局"
+                ) from error
         if self.lineup and self.lineup.a820:
             return self._a820_halo(frame)
         if self.halo_candidate is None:
@@ -5542,6 +6639,17 @@ class CurrencyWars:
         if self.lineup:
             effect = effect or frame.halo_effect(allow_support=True, preferred=halos)
         refresh_limit = DEFAULT_HALO_REFRESHES if self.default_strategy else (10 if self.lineup else 6)
+        reserve = 0 if self.lineup else 5
+        rank_climb = self.rank_climb and self.mode == "normal" and self.lineup is not None
+        paid_refreshes = 0
+        checkpoint = self.lineup.shop_search_checkpoint if rank_climb else None
+        board = selection.board
+        if checkpoint and board and board.stage == selection.stage and board.level is not None:
+            level, core = checkpoint
+            if board.level >= level and not board.core_upgraded_for(core):
+                observed = next((unit.cost for unit in board.units if unit.name == core and unit.cost), None)
+                # 给攻略的二星节点留一次常见的 3 金刷新和一张核心卡的钱。
+                reserve = 3 + strategy.COSTS.get(core, observed or 5)
         for attempt in range(refresh_limit):
             index = attempt % 2
             if effect or not retry_refresh:
@@ -5551,8 +6659,13 @@ class CurrencyWars:
                 break
             cost, remaining = refresh
             gold = frame.halo_gold
-            reserve = 0 if self.lineup else 5
-            if remaining == 0 or gold is None or cost > 0 and gold - cost < reserve:
+            if remaining == 0 or gold is None:
+                break
+            if cost > 0 and (gold - cost < reserve
+                             or rank_climb and paid_refreshes >= CLIMB_HALO_PAID_REFRESH_LIMIT):
+                if rank_climb:
+                    log.info(f"{selection.stage} 停止付费刷新主角光环，余额 {gold} 金，"
+                             f"搜牌预留 {reserve} 金，已付费刷新 {paid_refreshes} 次")
                 break
             try:
                 frame = self._refresh_halo(frame, refresh, index)
@@ -5568,6 +6681,7 @@ class CurrencyWars:
                     self.halo_candidate = None
                     return frame
                 break
+            paid_refreshes += int(cost > 0)
             effect = frame.halo_effect(preferred=halos)
             if self.lineup:
                 effect = effect or frame.halo_effect(allow_support=True, preferred=halos)
@@ -6251,10 +7365,11 @@ class CurrencyWars:
             log.info(f"{stage} A820 奇兽花园已确认选择「{selected}」并返回对局")
         return result
 
-    def _refresh_halo(self, frame, refresh, index=0):
+    def _refresh_halo(self, frame, refresh, index=0, *, tutorial=False):
         cost, remaining = refresh
         gold = frame.halo_gold
         title = frame.halo_title(index)
+        stage = frame.stage or self.last_result_stage
         if gold is None or gold < cost or remaining == 0 or title is None:
             raise CurrencyWarsActionUnready("主角光环刷新费用、额度或卡片尚未确认")
 
@@ -6272,7 +7387,11 @@ class CurrencyWars:
             nonlocal previous
             current = None
             current_title = f.halo_title(index) if f.page == Page.HALO else None
-            if current_title not in (None, title) and f.halo_gold is not None and f.halo_gold >= gold - cost:
+            if (tutorial and f.page == Page.BOARD and f.stage is not None and stage in (None, f.stage)
+                    and not f.halo_preview() and f.gold == gold - cost):
+                current = f.page, f.stage, f.gold
+            elif (current_title not in (None, title) and f.halo_gold is not None and f.halo_gold >= gold - cost
+                  and (not tutorial or not f.halo_refresh_tutorial and f.halo_gold == gold - cost)):
                 status = f.halo_refresh_status()
                 if consumed(status):
                     current = current_title, status, f.halo_gold
@@ -6280,14 +7399,21 @@ class CurrencyWars:
             previous = current
             return settled
 
+        def button(f):
+            if (f.page != Page.HALO or f.halo_gold != gold or f.halo_refresh_status() != refresh
+                    or f.halo_title(index) != title):
+                return None
+            return ui.point(f.halo_tutorial_refresh_button() if tutorial else
+                            f.find("刷新", area=ui.HALO_REFRESH_AREAS[index]))
+
         updated = self._click_to(
-            frame, lambda f: ui.point(f.find("刷新", area=ui.HALO_REFRESH_AREAS[index]))
-            if f.halo_gold == gold and f.halo_refresh_status() == refresh
-            and f.halo_title(index) == title else None,
-            refreshed,
+            frame, button, refreshed,
             "刷新主角光环后未确认卡片、金币及计价变化", seconds=10, attempts=1,
         )
-        log.info(f"主角光环「{title}」→「{updated.halo_title(index)}」，金币 {gold} → {updated.halo_gold}")
+        if tutorial:
+            log.info(f"主角光环教程已确认刷新，金币 {gold} → {gold - cost}，已进入{updated.page.value}")
+        else:
+            log.info(f"主角光环「{title}」→「{updated.halo_title(index)}」，金币 {gold} → {updated.halo_gold}")
         return updated
 
     def _close_halo_detail(self, frame):
@@ -6483,6 +7609,16 @@ class CurrencyWars:
         if self.result is None:
             self.result = result
             self.screenshot = frame.image
+            if self.rank_climb and not result:
+                if title := self.climb_plan_title:
+                    self._remember_climb_loss(title)
+                    log.info(f"接下来优先换掉本局失败的阵容「{title}」")
+                if self.climb_first_hp_drop is None:
+                    log.info("冲阶败局：本次运行未在相邻出战前读到首次掉血，按最后可见阵容复盘")
+                if fight := self.climb_last_fight:
+                    log.info(f"冲阶败局：最后出战 {fight.stage}，{self._climb_fight_summary(fight)}，{fight.lineup_log()}")
+                else:
+                    log.info("冲阶败局：本次运行没有可核对的出战前棋盘")
             self._on_match_result(frame)
 
     def _result_page(self, frame, *, ending_saved_match=False):
@@ -6673,11 +7809,20 @@ class CurrencyWars:
     def _play_with_restarts(self, frame):
         restarts = 0
         resume_current = False
+        started_here = self._start_match_sent
+        observed_at = time.monotonic()
         self.in_match = True
         try:
             while True:
                 try:
-                    return self._play(frame, resume_current=True) if resume_current else self._play(frame)
+                    finished = self._play(frame, resume_current=True) if resume_current else self._play(frame)
+                    if self.rank_climb and self.result is not None:
+                        title = self.climb_plan_title or "未识别攻略"
+                        outcome = "胜利" if self.result else "失败"
+                        scope = "开局后" if started_here else "续局后"
+                        elapsed = time.monotonic() - observed_at
+                        log.info(f"冲阶用时｜{title}｜{outcome}｜{scope}观测 {elapsed:.0f} 秒")
+                    return finished
                 except CurrencyWarsRestartRequested as error:
                     frame, reason = error.frame, str(error)
                     opening = isinstance(error, CurrencyWarsOpeningBlocked)
@@ -6730,11 +7875,14 @@ class CurrencyWars:
                 restarts += int(ended)
                 resume_current = not ended
                 if ended:
+                    started_here = True
+                    observed_at = time.monotonic()
                     # 旧局已放弃并开了新局：_inmatch_guide_pending 在首局 1-1 已消耗。
                     # 先恢复配置阵容作为干净基线（否则新局读攻略失败会沿用上一局阵容），
                     # 再重新挂起本局读取。
                     if self.configured_strategy is not None:
                         self._set_strategy_for_mode(self.mode)
+                    self.climb_plan_title = None
                     self._inmatch_guide_pending = self._inmatch_guide_enabled()
                     log.info("内部重开新局，已恢复配置阵容并重新挂起推荐攻略读取")
         finally:
@@ -6764,7 +7912,7 @@ class CurrencyWars:
         self.a820_dream_equipped = False
         self.a820_interest_halo = None
         self.a820_roles.clear()
-        self.a820_rejected_recruits.clear()
+        self.rejected_recruits.clear()
         self.a820_replaced_transitions.clear()
         self.a820_last_fight = None
         self.deployment_stage = None
@@ -6783,8 +7931,14 @@ class CurrencyWars:
         self.default_sale_skips.clear()
         self.overflow_moves.clear()
         self.reserve_sales.clear()
+        self.sold_reserves.clear()
+        self.climb_paid_refresh_gold = 0
+        self.climb_pending_merges.clear()
+        self.climb_first_hp_drop = None
+        self.climb_last_fight = None
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
+        self.battle_speed_requested = False
         self._reset_supply()
         self.deferred_operations.clear()
         self.halo_excluded.clear()
@@ -6797,20 +7951,28 @@ class CurrencyWars:
         self._battle_entry_stage = None
         self._escaped_pages.clear()
 
-    @staticmethod
-    def _inmatch_guide_enabled():
-        """局内推荐攻略开关：显式环境变量优先，否则读配置（默认关闭）。"""
+    def _inmatch_guide_enabled(self):
+        """冲阶默认启用局内推荐；普通对局仍按环境变量或配置。"""
         import os as _os
+        if self.rank_climb and self.climb_recommend_guide:
+            return True
         env = _os.environ.get("M7A_INMATCH_GUIDE")
         if env is not None:
             return env != "0"
-        return bool(cfg.get_value("currencywars_inmatch_guide", False))
+        return self.rank_climb or bool(cfg.get_value("currencywars_inmatch_guide", False))
 
     def _apply_inmatch_guide(self, frame):
-        """对局内点书本读「推荐攻略」第一条，覆盖阵容。返回刷新后 frame；失败沿用旧阵容。"""
+        """从局内推荐攻略更新阵容；冲阶没有新推荐时轮换内置阵容。"""
+        excluded = self.climb_defeated_guides.copy() if self.rank_climb else set()
+        recent_loss = self.climb_pending_loss or self.climb_latest_loss
+        if self.rank_climb and self.climb_pending_loss:
+            excluded.add(self.climb_pending_loss)
+            self.climb_pending_loss = None
+        fresh = None
         try:
             from dynamic_guide import read_and_build_lineup
-            fresh, info = read_and_build_lineup(auto, log)
+            inventory = tuple(name for _, name in frame.inventory_equipment() if name is not None) if self.rank_climb else None
+            fresh, info = read_and_build_lineup(auto, log, excluded_titles=excluded, climb_inventory=inventory)
             if fresh is not None:
                 self.lineup = fresh
                 self.default_strategy = False
@@ -6820,8 +7982,9 @@ class CurrencyWars:
                 self.slot_cache.clear()
                 self.equipment_checks.clear()
                 self.equipment_focus = None
-                log.info(f"对局内已选推荐攻略第一条：{info.get('title') if info else '?'} 核心={fresh.cores}")
-            else:
+                self.climb_plan_title = info.get("title") if self.rank_climb and info else None
+                log.info(f"对局内已选推荐攻略：{info.get('title') if info else '?'} 核心={fresh.cores}")
+            elif not self.rank_climb:
                 log.warning("对局内推荐攻略读取失败，沿用启动时的阵容")
             frame = self._observe()
         except CurrencyWarsTerminalError:
@@ -6829,14 +7992,32 @@ class CurrencyWars:
             # 画面当棋盘继续操作，绕过原有退出条件。
             raise
         except Exception as error:
-            log.warning(f"对局内推荐攻略读取异常，沿用旧阵容：{type(error).__name__}: {error}")
+            log.warning(f"对局内推荐攻略读取异常：{type(error).__name__}: {error}")
             try:
                 frame = self._observe()
             except CurrencyWarsTerminalError:
                 raise
             except Exception:
                 pass
+        if fresh is None and self.rank_climb and frame.page == Page.BOARD and frame.stage == "1-1":
+            self._apply_climb_fallback(excluded, recent_loss)
         return frame
+
+    def _apply_climb_fallback(self, excluded, recent_loss):
+        if self.configured_strategy is None:
+            return
+        order = (self.configured_strategy, strategy.HIGH_ANAXA, strategy.A820_ANAXA,
+                 strategy.HIGH_SERVAL, strategy.HIGH_FIREFLY, strategy.DEFAULT_STRATEGY)
+        choices = {f"内置阵容·{strategy.STRATEGY_NAMES[name]}": name for name in order}
+        title = next((title for title in choices if title not in excluded), None)
+        if title is None:
+            # 推荐和内置均已试过，继续尝试下一套，避免每次都回到同一默认阵容。
+            titles = tuple(choices)
+            previous = titles.index(recent_loss) if recent_loss in choices else -1
+            title = titles[(previous + 1) % len(titles)]
+        self._set_strategy_for_mode(self.mode, selected=choices[title])
+        self.climb_plan_title = title
+        log.info(f"未找到可用的新推荐攻略，本局使用「{title}」")
 
     def _play(self, frame, *, resume_current=False):
         if not resume_current:
@@ -6883,6 +8064,7 @@ class CurrencyWars:
                     if frame.page in BOARD_PAGES:
                         self.battle_auto_attempts = 0
                         self.battle_auto_retry_at = None
+                        self.battle_speed_requested = False
                     log.info(f"货币战争节点 {stage}")
                 if frame.page in (Page.BATTLE, Page.NODE_RESULT, Page.MATCH_RESULT, Page.TIMED_SHOP):
                     # 游戏内倒计时、战斗和结算有各自的时限，仍受任务总预算约束。
@@ -7160,10 +8342,10 @@ class CurrencyWars:
             log.warning(f"货币战争周期奖励待核对：{error}")
             return self.frame or frame, self.weekly_score, False
 
-    def _set_strategy_for_mode(self, mode):
-        if self.configured_strategy is None:
+    def _set_strategy_for_mode(self, mode, *, selected=None):
+        selected = self.configured_strategy if selected is None else selected
+        if selected is None:
             return
-        selected = self.configured_strategy
         if selected == strategy.A820_ANAXA and mode == "overclock":
             selected = strategy.HIGH_ANAXA
             if self.lineup is not strategy.LINEUPS[selected]:
@@ -7173,8 +8355,12 @@ class CurrencyWars:
         self.equipment_focus = strategy.EQUIPMENT_FOCUS.get(selected)
         return selected
 
-    def start(self, *, weekly=False, resume=False, loop=False):
-        """开始或接管一局，或在同一个总时限内处理本周积分奖励。循环入口跨调用保留局号。"""
+    def start(self, *, weekly=False, resume=False, loop=False, climb=False, handoff_guide=None):
+        """处理单局、周积分，或连续打标准博弈直到确认职级满阶。"""
+        if climb and (weekly or resume or loop):
+            raise CurrencyWarsError("冲职级需要使用独立入口")
+        if handoff_guide and not climb:
+            raise CurrencyWarsError("续用已确认的攻略需要使用冲职级入口")
         configured = cfg.get_value("currencywars_strategy", strategy.DEFAULT_STRATEGY)
         try:
             selected = strategy.resolve_strategy(configured)
@@ -7182,7 +8368,7 @@ class CurrencyWars:
             raise CurrencyWarsError(str(exc)) from exc
         if get_ui_profile(cfg).name != "pc_1080":
             raise CurrencyWarsError("货币战争 S2 目前需要简体中文 PC 游戏界面")
-        mode = cfg.currencywars_type
+        mode = "normal" if climb else cfg.currencywars_type
         if mode not in ("normal", "overclock") or cfg.currencywars_rank_difficulty not in (
                 "lowest", "current", "highest", strategy.PROMOTION_CAP_DIFFICULTY):
             raise CurrencyWarsError("货币战争模式或职级难度配置无效")
@@ -7205,6 +8391,19 @@ class CurrencyWars:
         self.result = None
         self.screenshot = None
         self.mode = mode
+        self.rank_climb = climb
+        self.climb_battle_sampled = False
+        self.climb_deployment_sampled = False
+        self.climb_rank = None
+        self.climb_difficulty = None
+        self.climb_match_rank = None
+        self.climb_history_path = self._climb_loss_path() if climb else None
+        self.climb_pending_loss = None
+        self.climb_defeated_guides.clear()
+        self.climb_latest_loss = None
+        self.climb_plan_title = None
+        self.climb_handoff_title = handoff_guide
+        self.climb_recommend_guide = bool(handoff_guide)
         # 直接接管局内页面时先用配置读棋盘，续局菜单显示的才是该局模式。
         self.mode_confirmed = False
         matches = 0
@@ -7212,7 +8411,26 @@ class CurrencyWars:
         try:
             with screenshot_retry_timeout(CAPTURE_SECONDS):
                 frame = self._observe()
-                if (resume and self.lineup and self.lineup.a820
+                if climb and self.climb_handoff_title:
+                    if frame.page == Page.UNKNOWN:
+                        frame = self._wait(lambda f: f.page != Page.UNKNOWN, 12) or frame
+                    if frame.page == Page.BATTLE or (
+                            frame.page == Page.NODE_RESULT and not self._a820_node_result_ready(frame)):
+                        log.info("冲阶正在等待当前战斗的节点结算")
+                        settle_by = time.monotonic() + BATTLE_SECONDS
+                        if frame.page == Page.BATTLE:
+                            frame = self._watch_battle(frame)
+
+                        def settled(f):
+                            return f.page == Page.MATCH_RESULT or self._climb_live_handoff_ready(f)
+
+                        if not settled(frame):
+                            frame = self._expect(settled, max(0, settle_by - time.monotonic()),
+                                                 "未确认战斗后的节点结算，保留当前现场")
+                if climb and self.climb_handoff_title and self._climb_live_handoff_ready(frame):
+                    log.info("冲阶正在核对当前对局的标准博弈存档")
+                    frame = self._a820_resume_from_live_board(frame, expected_mode="normal")
+                elif (resume and self.lineup and self.lineup.a820
                         and (frame.page in (Page.BOARD, Page.INVENTORY_CRAFT, Page.HALO, Page.SHOP, Page.PREP_COLLAPSED)
                              or mode == "normal" and self._a820_final_fortune_reward(frame)
                              or self._a820_saved_reveal_ready(frame)
@@ -7228,7 +8446,7 @@ class CurrencyWars:
                         return False
                     if frame.page in (Page.HOME, Page.WEEKLY) and self.result is None:
                         frame, score, claimed = self._check_weekly_reward(frame)
-                while matches < (MAX_WEEKLY_MATCHES if weekly else 1):
+                while climb or matches < (MAX_WEEKLY_MATCHES if weekly else 1):
                     if weekly:
                         if score is None and matches or score is not None and score[0] == score[1]:
                             break
@@ -7237,6 +8455,8 @@ class CurrencyWars:
                         self.result = self.screenshot = None
                         self.mode = mode
                         self.mode_confirmed = False
+                        self.climb_match_rank = None
+                        self.climb_plan_title = None
                         self._set_strategy_for_mode(mode)
                     took_over = self._can_take_over(frame, resume=resume)
                     if took_over:
@@ -7271,13 +8491,15 @@ class CurrencyWars:
                     frame = self._play_with_restarts(frame)
                     if self.result is None:
                         log.warning("已离开对局，整局胜负仍待核对")
+                    if climb:
+                        continue
                     frame, latest_score, just_claimed = self._check_weekly_reward(frame)
                     claimed = claimed or just_claimed
                     if weekly and latest_score is not None and score == latest_score and latest_score[0] < latest_score[1]:
                         log.warning("对局已结算但周积分未增加")
                         break
                     score = latest_score
-                success = self.result is True
+                success = not climb and self.result is True
                 if weekly:
                     success = score is not None and score[0] == score[1]
                 if claimed and cfg.currencywars_bonus_enable:
@@ -7293,6 +8515,8 @@ class CurrencyWars:
                         self.screenshot,
                     )
                 return success
+        except _CurrencyWarsRankReached:
+            return True
         except CurrencyWarsTerminalError as exc:
             log.warning(f"货币战争本次运行结束：{exc}")
             exc.screenshot = self._save_failure(str(exc))
@@ -7308,6 +8532,7 @@ class CurrencyWars:
             self.deadline = None
             self.frame = None
             self.screenshot = None
+            self.rank_climb = False
 
     def _save_failure(self, error):
         try:
