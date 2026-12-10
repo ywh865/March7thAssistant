@@ -3486,18 +3486,44 @@ class CurrencyWars:
                      and strategy._zone_allowed(board, slot.unit, slot.zone)), None)
 
     @staticmethod
-    def _first_core_equipment_option(board, frame, options, inventory):
+    def _climb_launcher_recipient(board, frame, inventory, candidates):
+        """前中期只有手枪和一双轮滑鞋可用时，先检查二星刻律德菈的启动装。"""
+        if (not board.rank_climb or board.a820 or board.lineup is None or board.stage == board.final_node
+                or not board.stage.startswith(("1-", "2-")) or "刻律德菈" not in board.lineup.preferences
+                or frame.page != Page.BOARD or frame.stage != board.stage
+                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items()):
+            return None
+        materials = Counter()
+        for point, name in inventory:
+            if name is None and frame.inventory_icon_looks_like_emblem(point):
+                continue
+            if name not in {"和平手枪", "轮滑鞋"}:
+                return None
+            materials[name] += 1
+        if not materials["和平手枪"] or materials["轮滑鞋"] != 1:
+            return None
+        return next((slot for slot in candidates if slot.unit.name == "刻律德菈" and (slot.unit.stars or 0) >= 2
+                     and frame.slot_occupied(slot.point) and frame.card_equipment(slot) == 0), None)
+
+    @staticmethod
+    def _climb_first_equipment_option(board, frame, options, inventory, *, launcher_recipient=None):
         if not options:
             return None
         slot = options[0].slot
         worn = options[0].worn
-        if (slot != CurrencyWars._climb_damage_recipient(board) or len(worn) >= 3
-                or None in worn or frame.card_equipment(slot) != len(worn)):
+        launcher = slot == launcher_recipient
+        if not launcher and slot != CurrencyWars._climb_damage_recipient(board):
             return None
-        # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
+        if len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn):
+            return None
         stock = Counter(name for _, name in inventory if name)
         ready = tuple(option for option in options if option.slot == slot and option.worn == worn and option.action.name
                       and not (Counter(option.action.ingredients or (option.action.name,)) - stock))
+        if launcher and not worn:
+            launchers = [option for option in ready if option.action.name == "电磁弹射器"
+                         and Counter(option.action.ingredients) == Counter({"和平手枪": 1, "轮滑鞋": 1})]
+            return launchers[0] if len(launchers) == 1 else None
+        # 核心穿过启动装时，仍优先执行背包与推荐页都能核对的首件输出成装。
         damage_gear = DAMAGE - BASIC
         if not damage_gear.intersection(worn):
             choices = equipment_order(board, tuple(option for option in ready if option.action.name in damage_gear))
@@ -3627,7 +3653,9 @@ class CurrencyWars:
                 checked_empty_menus = 0
                 tried = None
                 applied = False
-                for index, slot in enumerate(candidates):
+                launcher = self._climb_launcher_recipient(board, frame, inventory, candidates)
+                ordered = [launcher, *(slot for slot in candidates if slot != launcher)] if launcher else candidates
+                for index, slot in enumerate(ordered):
                     if not frame.slot_occupied(slot.point):
                         continue
                     # 已穿满或上一轮已确认无可配的角色不再打开推荐页，原因写进配装跳过日志。
@@ -3665,10 +3693,11 @@ class CurrencyWars:
                         self._remember_equipment(original, slot)
                     options = tuple(EquipmentOption(slot, frame.equipment_option(button), worn) for button in actions)
                     scanned[slot] = options
-                    first_core = (self._first_core_equipment_option(board, original, options, inventory)
-                                  if tried is None else None)
+                    first = None if tried is not None else self._climb_first_equipment_option(
+                        board, original, options, inventory, launcher_recipient=launcher,
+                    )
                     inventory_core = None
-                    if not refused and first_core is None and not inventory_core_attempted:
+                    if not refused and first is None and not inventory_core_attempted:
                         inventory_core = self._climb_inventory_option(board, original, slot, worn, inventory)
                     if inventory_core:
                         inventory_core_attempted = True
@@ -3686,8 +3715,8 @@ class CurrencyWars:
                             if applied:
                                 break
                         continue
-                    later = candidates[index + 1:]
-                    last = (tried is None and actions and first_core is None and not self._equipment_ahead(
+                    later = ordered[index + 1:]
+                    last = (tried is None and actions and first is None and not self._equipment_ahead(
                         original, board, (candidate for candidate in later if candidate not in cached)
                     ))
                     known = scanned
@@ -3699,18 +3728,20 @@ class CurrencyWars:
                             and self._equipment_ahead(original, board, (candidate,))
                         }
                         best = equipment_order(board, tuple(option for group in known.values() for option in group))[:1]
-                    if first_core or (best and best[0].slot == slot):
-                        # 核心急需的成装或全队已选出优先项时，就地配装，不必关页再重开。
+                    if first or (best and best[0].slot == slot):
+                        # 优先成装已核对时就地配装，不必关页再重开。
                         log.debug(f"{board.stage}{slot.unit.name}的推荐页正是本轮首选，就地配装")
-                        tried = first_core or best[0]
+                        tried = first or best[0]
                         frame, applied = self._equip_on_page(frame, original, slot, preferred=tried.action)
                         confirmed += int(applied)
                         if frame.page != Page.BOARD or frame.stage != board.stage or self.equipment_deferred_stage == board.stage:
                             return frame
                         if applied:
-                            if first_core and frame.card_equipment(slot) == len(worn) + 1:
+                            if first and frame.card_equipment(slot) == len(worn) + 1:
                                 kind = "首件输出成装" if tried.action.name in DAMAGE - BASIC else "首件成装"
                                 role = "核心" if slot.unit.name == board.core else "过渡输出"
+                                if slot == launcher:
+                                    role = "辅助"
                                 log.info(f"{board.stage} 冲阶已为{role}{slot.unit.name}优先确认{kind}「{tried.action.name}」")
                             reused += len(known) - len(scanned)
                             reusable = self._equipment_reusable_options(board, original, frame, tried, known)
