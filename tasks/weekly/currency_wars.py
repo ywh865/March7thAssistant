@@ -3563,6 +3563,14 @@ class CurrencyWars:
 
         try:
             candidates = self._ranked_equipment_candidates(frame, board)
+            stable_carry = (
+                board.rank_climb and board.stage != board.final_node and board.hp == 100
+                and not board.recent_damage and len(board.cores) == 1
+                and board.used >= max(6, board.capacity - 1)
+                and any(slot.unit and slot.unit.name == board.core and slot.unit.is_output
+                        and (slot.unit.stars or 0) >= 2 and frame.card_equipment(slot) == 3
+                        for slot in board.field)
+            )
             for _ in range(12):
                 inventory_frame = frame
                 inventory = frame.inventory_equipment()
@@ -3692,11 +3700,12 @@ class CurrencyWars:
                     frame = return_from_menu(frame)
                     if frame.page != Page.BOARD or frame.stage != original.stage:
                         return frame
-                    if (sparse_inventory and checked_empty_menus >= 3 and not any(scanned.values())
+                    if ((sparse_inventory or stable_carry) and checked_empty_menus >= 3 and not any(scanned.values())
                             and frame.inventory_equipment() == inventory
                             and not frame.spare_inventory_items()
                             and self._same_unread_equipment(inventory_frame, frame, inventory, inventory)):
-                        log.info(f"{board.stage} 背包未见可配对材料，前三个已检查的推荐页无可配项，结束本轮配装扫描")
+                        reason = "满血且二星主力已配满" if stable_carry else "背包未见可配对材料"
+                        log.info(f"{board.stage} {reason}，前三个已检查的推荐页无可配项，结束本轮配装扫描")
                         break
                 if applied:
                     continue

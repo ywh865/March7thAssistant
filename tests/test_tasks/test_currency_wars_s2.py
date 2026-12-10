@@ -9149,6 +9149,35 @@ def test_rank_guide_late_refreshes_only_for_unowned_formation_members():
     assert not policy.should_refresh(replace(late, slots=waiting_to_deploy), 2, 0, experience_price=4)
 
 
+def test_rank_guide_searches_for_open_seat_at_level_eight_after_carry_is_ready():
+    jingliu = policy.Unit("镜流", True, False, 2, output=True, equipment=3)
+    lineup = policy.Lineup((jingliu.name,), (jingliu.name, "刃"), ("白露", "星期日"),
+                          ((jingliu.name, 2),), frozenset((jingliu.name, "刃")),
+                          complete_guide_formation=True)
+    active = (slot("front", 0, jingliu), slot("front", 1, FILLER), slot("front", 2, EVERNIGHT),
+              slot("back", 0, BAILU), slot("back", 1, CER), slot("back", 2, policy.Unit("花火", False, True, 1)),
+              slot("back", 3, policy.Unit("缇宝", False, True, 1)))
+    open_seat = slot("back", 4)
+    bench = (slot("bench", 0), slot("bench", 1))
+    team = board(*active, open_seat, *bench, stage="3-1", final_node="3-7", hp=100, level=8, exp=(14, 72),
+                 gold=39, used=7, capacity=8, lineup=lineup, rank_climb=True)
+    sunday = policy.Offer("星期日", 2, (100, 100), 0, back=True)
+
+    assert policy._climb_formation_targets(team) == ("星期日",)
+    assert policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.shop_purchase(team, (sunday,), experience_price=4) == sunday
+    assert not policy.should_refresh(team, 2, 2, experience_price=4)
+    for unchanged in (
+        replace(team, used=8),
+        replace(team, slots=(*active, replace(open_seat, blocked=True), *bench)),
+        replace(team, slots=(*active, open_seat, slot("bench", 0, policy.Unit("星期日", False, True, 1)), bench[1])),
+        replace(team, deployment_deferred=True),
+        replace(team, rejected_recruits=frozenset({"星期日"})),
+        replace(team, gold=11),
+    ):
+        assert not policy.should_refresh(unchanged, 2, 0, experience_price=4)
+
+
 def test_rank_guide_final_shop_converts_unspent_gold_into_a_field_upgrade():
     wolf = policy.Unit("银狼LV.999", True, False, 3, output=True)
     sparxie = policy.Unit("火花", True, False, 1, output=True, equipment=2)
@@ -11933,6 +11962,41 @@ def test_rank_climb_limits_empty_equipment_checks_to_three_for_unchanged_probabl
     monkeypatch.setattr(war, '_return_from_equipment', lambda _: changed if stock_kind == 'changed' else ready)
     assert war._equip_team(ready, team) is (changed if stock_kind == 'changed' else ready)
     assert open_menu.call_count == expected_menus
+
+
+@pytest.mark.parametrize('stage,hp,core_gear,recent_damage,expected_menus', (
+    ('2-7', 100, 3, 0, 3),
+    ('2-7', 100, 2, 0, 6),
+    ('2-7', 90, 3, 0, 6),
+    ('2-7', 100, 3, 10, 6),
+    ('3-7', 100, 3, 0, 6),
+))
+def test_rank_climb_defers_extra_empty_support_menus_only_with_a_stable_carry(
+        monkeypatch, world, stage, hp, core_gear, recent_damage, expected_menus):
+    war = world.war
+    jingliu = policy.Unit('镜流', True, False, 2, output=True, equipment=core_gear)
+    carry = slot('front', 0, jingliu)
+    supports = (slot('front', 1, FILLER), *(slot('back', index, unit) for index, unit in enumerate((
+        BAILU, CER, EVERNIGHT, policy.Unit('花火', True, True, 1), policy.Unit('缇宝', False, True, 1),
+    ))))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(jingliu.name,))
+    team = board(carry, *supports, stage=stage, final_node='3-7', hp=hp, capacity=8, used=7,
+                 rank_climb=True, lineup=lineup, recent_damage=recent_damage)
+    stock = tuple(((1844, 248 + 77 * index), name) for index, name in enumerate(
+        ('轮滑鞋', '生命之花', '以太钻头', None)))
+    ready = page(Page.BOARD, stage=stage, slot_occupied=lambda _: True,
+                 card_equipment=lambda member: core_gear if member == carry else 0,
+                 inventory_equipment=lambda: stock, spare_inventory_items=lambda: ())
+    menu = page(Page.EQUIPMENT, stage=stage, equipment_actions=lambda: ())
+    open_menu = Mock(return_value=menu)
+    monkeypatch.setattr(war, '_ranked_equipment_candidates', lambda *_: supports)
+    monkeypatch.setattr(war, '_open_equipment', open_menu)
+    monkeypatch.setattr(war, '_return_from_equipment', lambda _: ready)
+
+    assert war._equip_team(ready, team) is ready
+    assert open_menu.call_count == expected_menus
+    last_support = supports[-1]
+    assert ((last_support.unit.name, last_support.point) in war.equipment_checks) == (expected_menus == 6)
 
 
 @pytest.mark.parametrize("item,parts,worn", (

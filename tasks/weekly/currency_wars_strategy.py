@@ -2556,11 +2556,21 @@ def _climb_formation_targets(board: Board) -> tuple[str, ...]:
     if not (board.rank_climb and lineup and lineup.complete_guide_formation and board.core_ready
             and (board.level or 0) >= 8 and _progress(board)[0] == 3):
         return ()
-    if board.level == 8 and board.recent_damage < 8 and (board.hp is None or board.hp > 55):
-        return ()
     owned = {slot.unit.name for slot in board.slots if slot.unit}
-    return tuple(name for name in dict.fromkeys((*lineup.front, *lineup.back))
-                 if name not in owned and name not in SPECIAL)
+    missing = tuple(name for name in dict.fromkeys((*lineup.front, *lineup.back))
+                    if name not in owned and name not in SPECIAL)
+    if board.level == 8 and board.recent_damage < 8 and (board.hp is None or board.hp > 55):
+        # 满编时继续存经验预算；真实空位没有可上场的候补时，允许按原有搜牌预算补位。
+        if (board.hp is None or board.used >= board.capacity or board.deployment_deferred
+                or _open_field_count(board)):
+            return ()
+        rows = {slot.zone for slot in board.slots
+                if slot.zone != "bench" and not slot.occupied and not slot.blocked}
+        eligible = set(lineup.front) | lineup.guide_front if "front" in rows else set()
+        if "back" in rows:
+            eligible |= set(lineup.back)
+        return tuple(name for name in missing if name in eligible and name not in board.rejected_recruits)
+    return missing
 
 
 def _climb_early_upgrade(board: Board) -> tuple[str, int] | None:
