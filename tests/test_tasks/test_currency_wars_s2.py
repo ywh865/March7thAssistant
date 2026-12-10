@@ -9158,12 +9158,13 @@ def test_dynamic_guide_follows_live_jingliu_two_star_population_plan():
     assert _parse_operation("6级搜牌，" + operation, roster=front)["shop_search_level"] is None
 
 
-def test_dynamic_guide_recovers_jingliu_plan_without_operation_ocr():
+@pytest.mark.parametrize("operation", ("", "开局优先连击过渡，后期再补齐攻略阵容"))
+def test_dynamic_guide_recovers_jingliu_plan_without_complete_operation_ocr(operation):
     from dynamic_guide import JINGLIU_CLIMB_GUIDE, _build_lineup
 
     front = ("镜流", "星期日", "花火", "丹恒·饮月")
     back = ("刻律德菈", "景元", "白露", "刃", "缇宝")
-    lineup = _build_lineup(JINGLIU_CLIMB_GUIDE, "", front, back, ("星期日",))
+    lineup = _build_lineup(JINGLIU_CLIMB_GUIDE, operation, front, back, ("星期日",))
 
     assert lineup.cores == ("镜流",)
     assert lineup.stars == (("镜流", 2),)
@@ -10264,7 +10265,9 @@ def test_climb_handoff_resumes_across_board_overlays(monkeypatch, world, start_p
     assert state.keys == [(Page.BOARD, "esc")]
 
 
-def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
+@pytest.mark.parametrize("has_guide", (True, False))
+@pytest.mark.parametrize("start_at_notice", (False, True))
+def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world, has_guide, start_at_notice):
     import dynamic_guide
 
     guide_title = "已核对的续局攻略"
@@ -10279,19 +10282,22 @@ def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
 
     revealed_board = page(Page.BOARD, stage="1-1", capacity=(0, 3))
     board = page(Page.BOARD, stage="1-1", capacity=(0, 3))
+    unknown = page(Page.UNKNOWN)
     notice = page(Page.REVEAL, ("本局奇遇", 790, 480), ("点击空白处继续", 960, 705), stage="1-1")
     assert notice.reveal_kind == "奇遇说明"
     prompt = active_match_exit_dialog()
     menu = mode(("继续对局", 1692, 961))
     menu.__dict__.update(menu_mode="normal", unfinished_match=True)
-    flash_seen = False
+    flash_reads = 0
 
     def capture(state):
-        nonlocal flash_seen
+        nonlocal flash_reads
         if state.frame is revealed_board:
-            if flash_seen:
-                state.frame = notice
-            flash_seen = True
+            flash_reads += 1
+            if flash_reads == 3:
+                state.frame = unknown
+        elif state.frame is unknown:
+            state.frame = notice
 
     def click(state, point):
         if state.frame is opening:
@@ -10305,7 +10311,7 @@ def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
                 (menu, (1692, 961)): board,
             }[state.frame, point]
 
-    state = drive(monkeypatch, world, opening, click, capture)
+    state = drive(monkeypatch, world, notice if start_at_notice else opening, click, capture)
 
     def escape(key):
         assert state.frame is board and key == "esc"
@@ -10314,15 +10320,21 @@ def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
 
     def play(frame):
         assert frame is board and world.war.mode_confirmed and world.war.mode == "normal"
-        assert world.war.lineup is lineup and world.war.climb_plan_title == guide_title
+        if has_guide:
+            assert world.war.lineup is lineup and world.war.climb_plan_title == guide_title
+        else:
+            assert world.war.climb_plan_title is None
+        assert world.war._inmatch_guide_pending is (not has_guide)
         raise task._CurrencyWarsRankReached
 
     world.auto.press_key.side_effect = escape
     monkeypatch.setattr(world.war, "_play_with_restarts", play)
 
-    assert world.war.start(climb=True, handoff_guide=guide_title)
-    assert state.clicks[1:] == [(Page.CHOICE, (1082, 984)), (Page.REVEAL, (960, 705)),
-                               (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+    assert world.war.start(climb=True, handoff_guide=guide_title if has_guide else None)
+    if not start_at_notice:
+        assert state.clicks[1] == (Page.CHOICE, (1082, 984))
+    assert state.clicks[0 if start_at_notice else 2:] == [
+        (Page.REVEAL, (960, 705)), (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
     assert state.keys == [(Page.BOARD, "esc")]
 
 

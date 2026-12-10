@@ -1420,12 +1420,14 @@ class CurrencyWars:
             return None
 
         for _ in range(4):
+            if self.rank_climb and expected_mode == "normal" and self._climb_opening_board(frame):
+                frame = self._wait_for_climb_opening_board()
             choice_return = self._a820_choice_board_return(frame)
             if saved_stage and frame.stage != saved_stage and not (frame.stage is None and choice_return is not None):
                 break
             if saved_stage is None:
                 saved_stage = frame.stage
-            if self.rank_climb and expected_mode == "normal" and self._climb_opening_ready(frame):
+            if self.rank_climb and expected_mode == "normal" and self._climb_opening_investment_ready(frame):
                 # 开局投资环境没有返回棋盘按钮，选牌后再核对原对局的标准博弈存档。
                 log.info("冲阶接管已确认开局投资环境，选择后核对原对局存档")
                 frame = self._choose_investment(frame)
@@ -1534,9 +1536,40 @@ class CurrencyWars:
                 and frame.find("继续挑战", area=ui.RESULT_BUTTON) is not None)
 
     @staticmethod
-    def _climb_opening_ready(frame):
+    def _climb_opening_investment_ready(frame):
         return (frame.page == Page.CHOICE and frame.choice == "投资环境" and frame.stage in (None, "1-1")
                 and frame.find("确认", area=ui.INVESTMENT_CONFIRM) is not None and any(frame.investment_titles()))
+
+    @staticmethod
+    def _climb_opening_board(frame):
+        return frame.stage == "1-1" and frame.page == Page.BOARD and frame.capacity is not None
+
+    @staticmethod
+    def _climb_opening_reveal(frame):
+        return frame.stage == "1-1" and frame.page == Page.REVEAL and frame.reveal_kind == "奇遇说明"
+
+    def _climb_opening_ready(self, frame):
+        return (self._climb_opening_investment_ready(frame) or self._climb_opening_reveal(frame)
+                or self._climb_opening_board(frame))
+
+    def _wait_for_climb_opening_board(self):
+        capacity = stable_since = None
+
+        def opening_ready(frame):
+            nonlocal capacity, stable_since
+            if self._climb_opening_reveal(frame):
+                return True
+            if not self._climb_opening_board(frame):
+                capacity = stable_since = None
+                return False
+            now = time.monotonic()
+            if frame.capacity != capacity:
+                capacity, stable_since = frame.capacity, now
+                return False
+            return now - stable_since >= 0.7
+
+        # 选完投资环境后可能先闪现棋盘，再出现奇遇说明。此时不能尝试暂离。
+        return self._expect(opening_ready, 12, "未确认 1-1 奇遇说明或稳定棋盘，保留当前对局")
 
     def _climb_live_handoff_ready(self, frame):
         return (frame.page in (Page.BOARD, Page.INVENTORY_CRAFT, Page.HALO, Page.SHOP, Page.PREP_COLLAPSED)
@@ -8547,7 +8580,8 @@ class CurrencyWars:
                         if not settled(frame):
                             frame = self._expect(settled, max(0, settle_by - time.monotonic()),
                                                  "未确认战斗后的节点结算，保留当前现场")
-                if climb and self.climb_handoff_title and self._climb_live_handoff_ready(frame):
+                climb_opening = climb and not self.climb_handoff_title and self._climb_opening_ready(frame)
+                if climb_opening or (climb and self.climb_handoff_title and self._climb_live_handoff_ready(frame)):
                     log.info("冲阶正在核对当前对局的标准博弈存档")
                     frame = self._a820_resume_from_live_board(frame, expected_mode="normal")
                 elif (resume and self.lineup and self.lineup.a820
@@ -8603,11 +8637,13 @@ class CurrencyWars:
                     # 对局内读推荐攻略（配置开关启用时）：推荐攻略只在「对局内书本图标」面板里，
                     # 按当前阵容动态推荐。首页「攻略大全」是另一个面板（只有热门榜），读不到推荐。
                     # 开新局时挂 pending，等 _play 第一次进入备战页(1-1，还没买卡)时读并覆盖阵容。
-                    # 接管/续局阵容已成型，不换攻略。
+                    # 接管已成型的存档沿用原攻略；从首个投资环境接管时尚未买卡，可以读推荐。
                     # 用 _start_match_sent 而非 took_over：从首页/模式菜单恢复 1-1 存档时
                     # took_over 还是 False，但 _enter_with_recovery 走的是 _resume_saved_match，
                     # 只有真点「开始对局」才会置 _start_match_sent=True。
-                    self._inmatch_guide_pending = self._inmatch_guide_enabled() and self._start_match_sent
+                    new_roster = self._start_match_sent or (climb_opening and matches == 1 and self.mode_confirmed
+                                                            and frame.stage in (None, "1-1"))
+                    self._inmatch_guide_pending = self._inmatch_guide_enabled() and new_roster
                     frame = self._play_with_restarts(frame)
                     if self.result is None:
                         log.warning("已离开对局，整局胜负仍待核对")

@@ -384,11 +384,13 @@ def _build_lineup(title, operation, front, back, c_cards):
     transition = op["key_supports"][0] if op["key_supports"] else front[1]
     fallback_core = transition if transition in front + back else late_c
     main_core, stop_stars = _guide_carry(front, title, operation)
-    if (not operation.strip() and "镜流" in front
+    if (main_core in (None, "镜流") and "镜流" in front
             and _guide_title_key(title) == _guide_title_key(JINGLIU_CLIMB_GUIDE)):
-        # 已完整读过这条攻略正文。OCR 漏读正文时，按已核对的七人口二星停搜方案走。
-        main_core, stop_stars = "镜流", 2
-        op["shop_search_level"] = 7
+        # 这份已核对的攻略可能只读到首行正文，仍按七人口二星镜流成型。
+        main_core = "镜流"
+        stop_stars = stop_stars or 2
+        if op["shop_search_level"] is None:
+            op["shop_search_level"] = 7
     if (main_core is None and "阿格莱雅" in front
             and _guide_title_key(title) == _guide_title_key(AGLAEA_LATE_GUIDE)):
         # 本机在攻略正文漏读时误把风堇时装标成主 C。阵容标题与前台卡均确认后，用五费成型方案。
