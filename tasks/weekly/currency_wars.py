@@ -29,7 +29,7 @@ from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
     A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, DAMAGE, DREAM_EMBLEM, OPENING, RECIPES, SPEED,
-    Equipment, EquipmentOption,
+    Equipment, EquipmentOption, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3577,6 +3577,21 @@ class CurrencyWars:
         choices = equipment_order(board, tuple(options))
         return choices[0] if choices else None
 
+    def _climb_orbital_option(self, board, frame, inventory, candidates):
+        if (not board.rank_climb or board.a820 or frame.page != Page.BOARD or frame.stage != board.stage
+                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items()
+                or tuple(name for _, name in inventory) != ORBITAL_CANNON_PARTS):
+            return None
+        # 只在没有其他配对材料时动用双枪。后台输出没有空白装备栏时，继续常规推荐。
+        for slot in candidates:
+            if (slot.zone != "back" or not slot.unit.is_output or slot.blocked
+                    or not frame.slot_occupied(slot.point) or frame.card_equipment(slot) != 0):
+                continue
+            identity = self._cached_identity(frame, slot)
+            if identity and identity.name == slot.unit.name:
+                return EquipmentOption(slot, Equipment(ORBITAL_CANNON, ORBITAL_CANNON_PARTS), ())
+        return None
+
     def _save_climb_equipment_sample(self, menu, board_frame, slot):
         if self.climb_equipment_sampled:
             return
@@ -3609,6 +3624,7 @@ class CurrencyWars:
         menus_seen: dict[str, int] = {}
         empty_sample = None
         inventory_core_attempted = False
+        orbital_attempted = False
 
         def return_from_menu(menu):
             nonlocal return_seconds
@@ -3639,6 +3655,16 @@ class CurrencyWars:
                 # 单独的简易材料留给后续奖励配对。终局交给游戏推荐的可穿戴项。
                 if (board.stage != board.final_node and len(inventory) == 1 and inventory[0][1] in ui.ITEMS[:8]):
                     break
+                if not orbital_attempted:
+                    orbital = self._climb_orbital_option(board, frame, inventory, candidates)
+                    if orbital:
+                        orbital_attempted = True
+                        frame, equipped = self._equip_climb_inventory(frame, board, orbital)
+                        confirmed += int(equipped)
+                        if (frame.page != Page.BOARD or frame.stage != board.stage
+                                or self.equipment_deferred_stage == board.stage):
+                            return frame
+                        continue
                 if (board.rank_climb and not inventory_core_attempted and len(inventory) == 1
                         and inventory[0][1] in DAMAGE - BASIC):
                     # 唯一输出成装可以直接给尚未配装的当前主力，先复核卡位和身份。
@@ -3827,7 +3853,8 @@ class CurrencyWars:
             option = replace(option, action=Equipment(action.name))
         frame, equipped = self._inventory_equipment_action(frame, board, option)
         if equipped:
-            log.info(f"{board.stage} 冲阶已从背包为核心{option.slot.unit.name}确认首件输出成装「{action.name}」")
+            role = "后台输出" if action.name == ORBITAL_CANNON else "核心"
+            log.info(f"{board.stage} 冲阶已从背包为{role}{option.slot.unit.name}确认首件输出成装「{action.name}」")
         elif action.ingredients and frame.page == Page.BOARD and frame.stage == board.stage:
             self.equipment_deferred_stage = board.stage
         return frame, equipped
@@ -4141,6 +4168,8 @@ class CurrencyWars:
                     visible_parts = Counter(part for part in recipe.ingredients if part)
                     recipes = ui.A820_RECIPES if board.a820 else RECIPES
                     result = recipe.name or recipes.get(frozenset(recipe.ingredients))
+                    if not board.a820 and action.name == ORBITAL_CANNON and recipe.name != ORBITAL_CANNON:
+                        return None
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):
                         return point

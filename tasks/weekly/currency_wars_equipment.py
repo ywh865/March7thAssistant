@@ -20,6 +20,8 @@ BLUE_DIAMOND = "蓝钻"
 DREAM_EMBLEM = "梦境交织星徽"
 PRIVILEGED_PROPELLER = "光速螺旋桨·特权"
 ROASTED_SWEET_POTATO = "迷境烤红薯"
+ORBITAL_CANNON = "天基轨道炮"
+ORBITAL_CANNON_PARTS = ("和平手枪", "和平手枪")
 A820_EMBLEMS = {
     "连击星徽": (COMBO_MEMBERS, (2, 4, 6, 8)),
     "奇兽花园星徽": (A820_GARDEN, (3,)),
@@ -36,6 +38,7 @@ RECIPES = {frozenset(parts): name for parts, name in {
     ("量产型装甲", "轮滑鞋"): "流星飞翼",
     ("光能电池", "和平手枪"): "蓄能帆",
     ("和平手枪", "生命之花"): "掩体生成枪",
+    ORBITAL_CANNON_PARTS: ORBITAL_CANNON,
     ("生命之花", "生命之花"): "生命之环",
     ("生命之花", "量产型装甲"): "痛觉阻断芯片",
     ("折叠小刀", "量产型装甲"): "信心注入器",
@@ -55,7 +58,6 @@ A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("光能电池", "折叠小刀"): "战场进化手册",
     ("光能电池", "生命之花"): "绝对热量",
     ("光能电池", "量产型装甲"): "光能盾牌",
-    ("和平手枪", "和平手枪"): "天基轨道炮",
     ("和平手枪", "幸运星"): "反卫星狙击枪",
     ("和平手枪", "量产型装甲"): "未唱名面具",
     ("幸运星", "幸运星"): "随便骰子",

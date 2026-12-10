@@ -14,7 +14,7 @@ from module.logger import log
 from tasks.weekly import weekly_reward as reward_ui
 from tasks.weekly.currency_wars_equipment import (
     BLUE_DIAMOND, DREAM_EMBLEM, EXTRA_EQUIPMENT, PRIVILEGED_PROPELLER, RED_DIAMOND, ROASTED_SWEET_POTATO,
-    A820_RECIPES, Equipment, ITEMS, RECIPES,
+    A820_RECIPES, Equipment, ITEMS, ORBITAL_CANNON, RECIPES,
 )
 from tasks.weekly.currency_wars_strategy import (
     A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, EMPLOYEE_NAME_ALIASES, Offer, Point, Slot,
@@ -337,7 +337,7 @@ def _equipment_icon_patterns():
     return tuple(patterns.items())
 
 
-def equipment_name(mark: np.ndarray, *, a820=False) -> str | None:
+def equipment_name(mark: np.ndarray, *, a820=False, climb=False) -> str | None:
     if min(mark.shape[:2]) < 12 or mark.std(axis=(0, 1)).max() < 24:
         return None
     atlas = template("screen/currency_wars/s2_equipment.png")
@@ -349,14 +349,14 @@ def equipment_name(mark: np.ndarray, *, a820=False) -> str | None:
                     for y in range(0, atlas.shape[0], 40))
         scores.append((score, name))
     scores.sort(reverse=True)
-    if a820:
+    if a820 or climb:
         # 背包与配方小图有留边，允许在固定图标格内少量缩放。
         matches = sorted(((max(cv2.matchTemplate(sample, art, cv2.TM_CCOEFF_NORMED).max()
                                for art in patterns), name)
-                          for name, patterns in _equipment_icon_patterns()), reverse=True)
+                          for name, patterns in _equipment_icon_patterns() if a820 or name == ORBITAL_CANNON), reverse=True)
         score, name = matches[0]
         if (score >= 0.75 and (scores[0][1] == name or score - scores[0][0] >= 0.12)
-                and score - matches[1][0] >= 0.08):
+                and (len(matches) == 1 or score - matches[1][0] >= 0.08)):
             return name
     return scores[0][1] if scores[0][0] >= 0.48 and scores[0][0] - scores[1][0] >= 0.10 else None
 
@@ -1740,12 +1740,14 @@ class Frame:
         return tuple((point, self._equipment_icon(*point)) for point in positions)
 
     def _equipment_icon(self, x, y) -> str | None:
-        name = equipment_name(self.crop((x - 24, y - 24, x + 24, y + 24)), a820=self.a820)
+        name = equipment_name(self.crop((x - 24, y - 24, x + 24, y + 24)),
+                              a820=self.a820, climb=self.climb_equipment)
         if name is None and self.climb_equipment and not self.a820:
             # 标准博弈背包里的和平手枪等图标会偏离格子中心。多个近邻取样必须一致。
             offsets = ((-2, -2), (-2, 0), (-2, 2), (0, -2), (0, 2), (2, -2), (2, 0), (2, 2))
             votes = [candidate for dx, dy in offsets if (
-                candidate := equipment_name(self.crop((x + dx - 24, y + dy - 24, x + dx + 24, y + dy + 24))))]
+                candidate := equipment_name(self.crop((x + dx - 24, y + dy - 24, x + dx + 24, y + dy + 24)),
+                                            climb=True))]
             return votes[0] if len(votes) >= 2 and len(set(votes)) == 1 else None
         if name is not None or not self.a820:
             return name
@@ -1871,7 +1873,7 @@ class Frame:
         column = min((1010, 1147, 1284), key=lambda center: abs(x - 20 - center))
         row = 656 if y < 795 else 845
         icon = self.crop((column - 24, row - 24, column + 24, row + 24))
-        name = equipment_name(icon, a820=self.a820)
+        name = equipment_name(icon, a820=self.a820, climb=self.climb_equipment)
         ingredients = ()
         if button.text == "合成":
             ingredients = tuple(equipment_name(self.crop((column + 48, row + dy - 11,
