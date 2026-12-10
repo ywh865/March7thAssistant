@@ -3525,9 +3525,9 @@ class CurrencyWars:
 
     @staticmethod
     def _climb_startup_recipient(board, frame, inventory, candidates):
-        """前中期背包只有已核对的启动装或配方时，先检查刻律德菈。"""
+        """前中期只有启动装或其材料时，先检查已上阵的关键辅助。"""
         if (not board.rank_climb or board.a820 or board.lineup is None or board.stage == board.final_node
-                or not board.stage.startswith(("1-", "2-")) or "刻律德菈" not in board.lineup.preferences
+                or not board.stage.startswith(("1-", "2-"))
                 or frame.page != Page.BOARD or frame.stage != board.stage
                 or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items()):
             return None
@@ -3543,6 +3543,19 @@ class CurrencyWars:
         if not (launcher or shoes):
             return None
         carry = CurrencyWars._climb_damage_recipient(board)
+        # 召唤景元的启动轴要求二星花火和晴歌。主力已有装备时，首件速度装优先给攻略指定的启动辅助。
+        if (shoes and board.core == "景元" and carry is not None and (carry.unit.stars or 0) >= 2
+                and frame.slot_occupied(carry.point) and frame.card_equipment(carry) in (1, 2, 3)):
+            for name in ("花火", "知更鸟·晴歌"):
+                if name not in board.lineup.key_supports:
+                    continue
+                support = next((slot for slot in candidates if not slot.blocked and slot.unit.name == name
+                                and (slot.unit.stars or 0) >= 2 and frame.slot_occupied(slot.point)
+                                and frame.card_equipment(slot) == 0), None)
+                if support is not None:
+                    return support
+        if "刻律德菈" not in board.lineup.preferences:
+            return None
         under_pressure = board.recent_damage >= 8 or board.hp is not None and board.hp <= 60
         # 掉血后，已经有装备的二星输出需要启动辅助，不必等刻律德菈二星才做弹射器。
         allow_one_star = (under_pressure and carry is not None and (carry.unit.stars or 0) >= 2
@@ -3634,16 +3647,29 @@ class CurrencyWars:
 
     def _climb_exact_recipe_option(self, board, frame, inventory, candidates):
         if (not board.rank_climb or board.a820 or frame.page != Page.BOARD or frame.stage != board.stage
-                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items() or len(inventory) < 2):
+                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items()):
             return None
         stock = Counter(name for _, name in inventory)
+        if len(inventory) == 2 and None not in stock:
+            materials = tuple(sorted(stock.elements()))
+            startup_item = RECIPES.get(frozenset(materials))
+            startup_action = Equipment(startup_item, materials) if startup_item in ("星航履", "电磁弹射器") else None
+        else:
+            startup_action = Equipment("星航履") if stock == Counter({"星航履": 1}) else None
+        if startup_action is not None:
+            support = self._climb_startup_recipient(board, frame, inventory, candidates)
+            if support is not None and not support.blocked:
+                identity = self._cached_identity(frame, support)
+                if identity and identity.name == support.unit.name:
+                    return EquipmentOption(support, startup_action, ())
         under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
                           or board.hp is not None and board.hp <= 60)
+        shield_pressure = under_pressure or (board.hp is not None and board.hp <= 65 and board.recent_damage > 0)
         if stock == Counter(ORBITAL_CANNON_PARTS):
             action = Equipment(ORBITAL_CANNON, ORBITAL_CANNON_PARTS)
-        elif under_pressure and stock == Counter(LIGHT_SHIELD_PARTS):
+        elif shield_pressure and stock == Counter(LIGHT_SHIELD_PARTS):
             action = Equipment(LIGHT_SHIELD, LIGHT_SHIELD_PARTS)
-        elif under_pressure and stock == Counter({LIFE_RING_PARTS[0]: len(inventory)}):
+        elif under_pressure and len(inventory) >= 2 and stock == Counter({LIFE_RING_PARTS[0]: len(inventory)}):
             # 背包只剩生命之花时，给尚未配装的前排续航留一件成装，保留多出来的花。
             action = Equipment(LIFE_RING, LIFE_RING_PARTS)
         else:
@@ -3927,6 +3953,8 @@ class CurrencyWars:
         if equipped:
             if action.name in (LIGHT_SHIELD, LIFE_RING):
                 role, kind = "前排", "首件生存成装"
+            elif action.name in ("电磁弹射器", "星航履") and not option.slot.unit.is_output:
+                role, kind = "启动辅助", "首件启动装"
             else:
                 role = ("后台输出" if action.name == ORBITAL_CANNON else
                         "核心" if board.is_core(option.slot.unit.name) else "过渡输出")

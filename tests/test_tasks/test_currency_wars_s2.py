@@ -12421,6 +12421,10 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
     assert world.war._climb_exact_recipe_option(team, before, materials, (front,)) is None
     if defensive:
         assert world.war._climb_exact_recipe_option(replace(team, hp=80), before, materials, (wearer,)) is None
+    if recipe == "shield":
+        option = world.war._climb_exact_recipe_option(replace(team, hp=62, recent_damage=4), before, materials, (wearer,))
+        assert option is not None and option.action.name == LIGHT_SHIELD
+        assert world.war._climb_exact_recipe_option(replace(team, hp=62), before, materials, (wearer,)) is None
     assert world.war._climb_exact_recipe_option(team, before, materials + (((1690, 401), None),), (wearer,)) is None
     valid = preview_status == "matches"
     assert world.war._equip_team(before, team) is (equipped if valid else before)
@@ -12431,6 +12435,41 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
         open_menu.assert_not_called()
     else:
         open_detail.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ("materials", "finished", "sparkle_worn", "one_star", "unread_identity", "fallback"))
+def test_rank_climb_uses_exact_startup_gear_for_the_confirmed_jingyuan_support(monkeypatch, world, case):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    carry = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=1))
+    sparkle = slot("back", 0, policy.Unit("花火", False, True, 1 if case == "one_star" else 2))
+    robin = slot("back", 1, policy.Unit("知更鸟·晴歌", False, True, 1 if case == "one_star" else 2))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(carry.unit.name,), front=(carry.unit.name,),
+                     back=(sparkle.unit.name, robin.unit.name), key_supports=(sparkle.unit.name, robin.unit.name))
+    team = board(carry, sparkle, robin, stage="2-4", final_node="3-7", rank_climb=True, lineup=lineup)
+    parts = ("光能电池", "轮滑鞋") if case != "finished" else ()
+    stock = tuple(((1844, 248 + 77 * i), name) for i, name in enumerate(parts or ("星航履",)))
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity), slot_occupied=lambda _: True,
+                 card_equipment=lambda member: int(member == carry or member == sparkle and case == "sparkle_worn"),
+                 inventory_equipment=lambda: stock)
+    equipped = page(Page.BOARD, stage=team.stage, inventory_equipment=lambda: ())
+    equip = Mock(return_value=(frame, False) if case == "fallback" else (equipped, True))
+    open_menu = Mock(side_effect=lambda current, _: current)
+    monkeypatch.setattr(world.war, "_ranked_equipment_candidates", lambda *_: (carry, sparkle, robin))
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, member: None if case == "unread_identity" else member.unit)
+    monkeypatch.setattr(world.war, "_equip_climb_inventory", equip)
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+
+    assert world.war._equip_team(frame, team) is (frame if case in ("one_star", "unread_identity", "fallback") else equipped)
+    if case in ("one_star", "unread_identity"):
+        equip.assert_not_called()
+    else:
+        wearer = robin if case == "sparkle_worn" else sparkle
+        equip.assert_called_once_with(frame, team, EquipmentOption(wearer, Equipment("星航履", parts), ()))
+    if case in ("one_star", "unread_identity", "fallback"):
+        assert open_menu.called
+    else:
+        open_menu.assert_not_called()
 
 
 def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
