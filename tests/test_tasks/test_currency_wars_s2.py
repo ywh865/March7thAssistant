@@ -12362,18 +12362,25 @@ def test_climb_craft_products_are_recognized_from_the_equipment_atlas():
         assert ui.equipment_name(atlas[:, column * 64:(column + 1) * 64], climb=True) == name
 
 
-@pytest.mark.parametrize("shield", (False, True))
+@pytest.mark.parametrize("recipe", ("cannon", "shield", "ring", "ring_with_leftover"))
 @pytest.mark.parametrize("preview_status", ("matches", "wrong", "unread"))
-def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, world, shield, preview_status):
-    from tasks.weekly.currency_wars_equipment import Equipment, LIGHT_SHIELD, LIGHT_SHIELD_PARTS
+def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, world, recipe, preview_status):
+    from tasks.weekly.currency_wars_equipment import (
+        Equipment, LIFE_RING, LIFE_RING_PARTS, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
+    )
 
-    wearer = (slot("front", 1, policy.Unit("风堇", True, True, 2, equipment=0)) if shield else
+    defensive = recipe != "cannon"
+    wearer = (slot("front", 1, policy.Unit("风堇", True, True, 2, equipment=0)) if defensive else
               slot("back", 0, policy.Unit("千冶·刃", True, True, 2, output=True, equipment=0)))
     front = slot("front", 0, CORE)
     team = board(front, wearer, stage="2-4", final_node="3-7", rank_climb=True, hp=59,
-                 lineup=replace(policy.LINEUPS[policy.HIGH_ANAXA], back=() if shield else (wearer.unit.name,)))
-    parts = LIGHT_SHIELD_PARTS if shield else ("和平手枪", "和平手枪")
-    product = LIGHT_SHIELD if shield else "天基轨道炮"
+                 lineup=replace(policy.LINEUPS[policy.HIGH_ANAXA], back=() if defensive else (wearer.unit.name,)))
+    if recipe == "cannon":
+        product, parts = ORBITAL_CANNON, ORBITAL_CANNON_PARTS
+    elif recipe == "shield":
+        product, parts = LIGHT_SHIELD, LIGHT_SHIELD_PARTS
+    else:
+        product, parts = LIFE_RING, LIFE_RING_PARTS
     preview_name = {"matches": product, "wrong": "蓄能帆", "unread": None}[preview_status]
     first, second = (1844, 248), (1844, 325)
     cancel, confirm = (1635, 560), (1750, 560)
@@ -12384,10 +12391,11 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
                     card_equipment=lambda member: gear if member == wearer else 0,
                     slot_portrait_matches=lambda *_: True, inventory_equipment=lambda: stock)
 
-    materials = ((first, parts[0]), (second, parts[1]))
+    leftover = (((1844, 401), parts[0]),) if recipe == "ring_with_leftover" else ()
+    materials = ((first, parts[0]), (second, parts[1])) + leftover
     before = ready(materials)
-    crafted = ready(((first, product),))
-    equipped = ready((), 1)
+    crafted = ready(((first, product),) + leftover)
+    equipped = ready(leftover, 1)
     detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: wearer.unit.name,
                   equipped_names=lambda: (product,))
     preview = page(Page.INVENTORY_CRAFT, stage=team.stage,
@@ -12401,7 +12409,7 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
         state.frame = preview if frame is before else equipped
         return True
 
-    monkeypatch.setattr(world.war, "_cached_identity", lambda _, member: SimpleNamespace(name=member.unit.name))
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, member: task.SlotIdentity(None, member.unit.name, False))
     monkeypatch.setattr(world.war, "_drag", drag)
     open_menu = Mock(side_effect=lambda frame, _: frame)
     open_detail = Mock(return_value=detail)
@@ -12411,8 +12419,9 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
 
     assert world.war._climb_exact_recipe_option(team, before, materials[:1], (wearer,)) is None
     assert world.war._climb_exact_recipe_option(team, before, materials, (front,)) is None
-    if shield:
+    if defensive:
         assert world.war._climb_exact_recipe_option(replace(team, hp=80), before, materials, (wearer,)) is None
+    assert world.war._climb_exact_recipe_option(team, before, materials + (((1690, 401), None),), (wearer,)) is None
     valid = preview_status == "matches"
     assert world.war._equip_team(before, team) is (equipped if valid else before)
     assert drags == [(first, second)] + ([(first, wearer.point)] if valid else [])

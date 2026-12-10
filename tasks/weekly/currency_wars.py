@@ -29,8 +29,8 @@ from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
     A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, CLIMB_CRAFT_PRODUCTS, DAMAGE, DREAM_EMBLEM,
-    OPENING, RECIPES, SPEED, Equipment, EquipmentOption, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON,
-    ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS,
+    OPENING, RECIPES, SPEED, Equipment, EquipmentOption, LIFE_RING, LIFE_RING_PARTS, LIGHT_SHIELD,
+    LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3634,7 +3634,7 @@ class CurrencyWars:
 
     def _climb_exact_recipe_option(self, board, frame, inventory, candidates):
         if (not board.rank_climb or board.a820 or frame.page != Page.BOARD or frame.stage != board.stage
-                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items() or len(inventory) != 2):
+                or frame.capacity != (board.used, board.capacity) or frame.spare_inventory_items() or len(inventory) < 2):
             return None
         stock = Counter(name for _, name in inventory)
         under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
@@ -3643,6 +3643,9 @@ class CurrencyWars:
             action = Equipment(ORBITAL_CANNON, ORBITAL_CANNON_PARTS)
         elif under_pressure and stock == Counter(LIGHT_SHIELD_PARTS):
             action = Equipment(LIGHT_SHIELD, LIGHT_SHIELD_PARTS)
+        elif under_pressure and stock == Counter({LIFE_RING_PARTS[0]: len(inventory)}):
+            # 背包只剩生命之花时，给尚未配装的前排续航留一件成装，保留多出来的花。
+            action = Equipment(LIFE_RING, LIFE_RING_PARTS)
         else:
             return None
         for slot in candidates:
@@ -3922,7 +3925,7 @@ class CurrencyWars:
             option = replace(option, action=Equipment(action.name))
         frame, equipped = self._inventory_equipment_action(frame, board, option)
         if equipped:
-            if action.name == LIGHT_SHIELD:
+            if action.name in (LIGHT_SHIELD, LIFE_RING):
                 role, kind = "前排", "首件生存成装"
             else:
                 role = ("后台输出" if action.name == ORBITAL_CANNON else
@@ -4245,7 +4248,8 @@ class CurrencyWars:
                     visible_parts = Counter(part for part in recipe.ingredients if part)
                     recipes = ui.A820_RECIPES if board.a820 else RECIPES
                     result = recipe.name or recipes.get(frozenset(recipe.ingredients))
-                    if not board.a820 and action.name in CLIMB_CRAFT_PRODUCTS and recipe.name != action.name:
+                    if (not board.a820 and (action.name in CLIMB_CRAFT_PRODUCTS or action.name == LIFE_RING)
+                            and recipe.name != action.name):
                         return None
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):

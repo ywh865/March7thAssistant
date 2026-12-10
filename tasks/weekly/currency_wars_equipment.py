@@ -24,6 +24,8 @@ ORBITAL_CANNON = "天基轨道炮"
 ORBITAL_CANNON_PARTS = ("和平手枪", "和平手枪")
 LIGHT_SHIELD = "光能盾牌"
 LIGHT_SHIELD_PARTS = ("光能电池", "量产型装甲")
+LIFE_RING = "生命之环"
+LIFE_RING_PARTS = ("生命之花", "生命之花")
 RED_EYE = "杀红眼"
 RED_EYE_PARTS = ("折叠小刀", "生命之花")
 # 这些成装在标准博弈背包里必须识别到成品，不能只靠材料猜结果。
@@ -45,7 +47,7 @@ RECIPES = {frozenset(parts): name for parts, name in {
     ("光能电池", "和平手枪"): "蓄能帆",
     ("和平手枪", "生命之花"): "掩体生成枪",
     ORBITAL_CANNON_PARTS: ORBITAL_CANNON,
-    ("生命之花", "生命之花"): "生命之环",
+    LIFE_RING_PARTS: LIFE_RING,
     ("生命之花", "量产型装甲"): "痛觉阻断芯片",
     ("折叠小刀", "量产型装甲"): "信心注入器",
     ("幸运星", "折叠小刀"): "高周波电锯",
