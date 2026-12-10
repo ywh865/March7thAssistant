@@ -40,6 +40,7 @@ MIN_MATCHES = 10   # 实测 front_0 瓦尔特=13分/top2=7分，旧阈值15+2倍
 RATIO = 1.5
 GUIDE_CARRY_ALIASES = {"银狼LV.999": ("欢愉狼尊",)}
 GUIDE_RECRUIT_ALIASES = {"阿格莱雅": ("阿雅",)}
+JINGLIU_CLIMB_GUIDE = "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"
 
 
 def _click(auto, box, retries=3):
@@ -96,18 +97,24 @@ def _climb_guide_priority(title, inventory):
     title = _guide_title_key(title)
     if title.startswith("【1巡海游侠4召唤】") and ("景元" in title or "神君的大刀长达5万米" in title):
         if _parse_operation("", title)["shop_search_checkpoint"] == (6, "景元"):
-            return 4, "优先本机已胜的六级二星、九级成型景元"
+            return 5, "优先本机已胜的六级二星、九级成型景元"
         return 3, "优先召唤景元"
+    if "连击镜流" in title and _guide_title_matches(title, JINGLIU_CLIMB_GUIDE):
+        return 4, "本机难度 51 胜局，七人口搜二星镜流"
     if title.startswith("【1巡海游侠7追击】希露瓦"):
         # 这套攻略的 7 追击需要两枚星徽。未确认时保留为备选，允许按攻略过渡。
         if inventory.count("追击星徽") >= 2:
-            return 5, "已识别两枚追击星徽"
+            return 6, "已识别两枚追击星徽"
         return -1, "尚未确认两枚追击星徽，按过渡阵容评估"
-    if (title.startswith("【4少女乐队4连击】") and ("希露瓦" in title or "加大电量往里电" in title)
-            and "连击星徽" in inventory):
-        return 2, "已识别连击星徽，优先评估少女乐队希露瓦"
+    if title.startswith("【4少女乐队4连击】") and ("希露瓦" in title or "加大电量往里电" in title):
+        if "连击星徽" in inventory:
+            return 3, "已识别连击星徽，优先评估少女乐队希露瓦"
+        # BV1Ya1ezEEbY 的过渡阵容可在四乐队、二连击时启动。
+        return 1, "可用四少女乐队、二连击过渡"
     if title.startswith("【6欢愉3星核猎手】") and ("欢愉狼尊" in title or "银狼LV.999" in title):
-        return 1, "采用本机已有胜局的欢愉银狼"
+        return 2, "采用本机已有胜局的欢愉银狼"
+    if (title.startswith("【7奇兽花园4连击】奇美拉出击") and "奇兽花园星徽" not in inventory):
+        return -1, "尚未识别奇兽花园星徽，本机同攻略有败局"
     return 0, "沿用游戏推荐顺序"
 
 
@@ -358,6 +365,11 @@ def _build_lineup(title, operation, front, back, c_cards):
     transition = op["key_supports"][0] if op["key_supports"] else front[1]
     fallback_core = transition if transition in front + back else late_c
     main_core, stop_stars = _guide_carry(front, title, operation)
+    if (not operation.strip() and "镜流" in front
+            and _guide_title_key(title) == _guide_title_key(JINGLIU_CLIMB_GUIDE)):
+        # 已完整读过这条攻略正文。OCR 漏读正文时，按已核对的七人口二星停搜方案走。
+        main_core, stop_stars = "镜流", 2
+        op["shop_search_level"] = 7
     detected = [name for name in dict.fromkeys(c_cards) if name in front + back]
     if main_core is not None:
         cores = (main_core,)

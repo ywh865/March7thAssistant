@@ -2752,6 +2752,15 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
     expand = _upgrade_budget(board, experience_price)
     funded_expansion = expand is not None and board.gold >= expand
     immediate_merge = any(_field_merge_ready(copies) for _, copies in needed)
+    if (board.rank_climb and plane == 1 and not final and not immediate_merge
+            and board.hp is not None and board.hp >= EQUIPMENT_SPREAD_HP and board.recent_damage == 0
+            and board.used == board.capacity
+            and board.lineup.shop_search_level is None and board.lineup.shop_search_checkpoint is None
+            and not _owned(board, board.core)
+            and any(slot.zone == "front" and not slot.blocked and slot.unit
+                    and slot.unit.is_output and (slot.unit.stars or 0) >= 2 for slot in board.field)):
+        # 已有二星输出稳住第一位面，付费找远未成型的目标会拖延升人口。
+        return False
     if (search_level is not None and board.level is not None and board.level < search_level
             and board.hp is not None and not final and board.used == board.capacity and board.front_count):
         # 满编且未掉血，提前找一张升星牌也要给升人口留预算。免费刷新已在上面放行。

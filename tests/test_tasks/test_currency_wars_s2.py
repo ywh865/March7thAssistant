@@ -9126,6 +9126,25 @@ def test_dynamic_guide_follows_live_jingliu_two_star_population_plan():
     assert _parse_operation("6级搜牌，" + operation, roster=front)["shop_search_level"] is None
 
 
+def test_dynamic_guide_recovers_jingliu_plan_without_operation_ocr():
+    from dynamic_guide import JINGLIU_CLIMB_GUIDE, _build_lineup
+
+    front = ("镜流", "星期日", "花火", "丹恒·饮月")
+    back = ("刻律德菈", "景元", "白露", "刃", "缇宝")
+    lineup = _build_lineup(JINGLIU_CLIMB_GUIDE, "", front, back, ("星期日",))
+
+    assert lineup.cores == ("镜流",)
+    assert lineup.stars == (("镜流", 2),)
+    assert lineup.shop_search_level == 7
+    assert lineup.complete_guide_formation
+    other = _build_lineup("【2双龙吟5云上五骁】另一份攻略", "", front, back, ("星期日",))
+    assert other.cores == ("星期日",)
+    ambiguous = _build_lineup("【2双龙吟5云上五骁】…", "", front, back, ("星期日",))
+    assert ambiguous.cores == ("星期日",)
+    incomplete = _build_lineup(JINGLIU_CLIMB_GUIDE, "", front[1:], back, ("星期日",))
+    assert incomplete.cores == ("星期日",)
+
+
 def test_rank_guide_late_refreshes_only_for_unowned_formation_members():
     from dynamic_guide import _build_lineup
 
@@ -9451,6 +9470,19 @@ def test_climb_guide_requires_two_observed_emblems_to_prefer_seven_followup(inve
     assert expected in max(choices, key=lambda title: _climb_guide_priority(title, inventory)[0])
 
 
+def test_climb_prioritizes_verified_jingliu_and_playable_serval_transition():
+    from dynamic_guide import JINGLIU_CLIMB_GUIDE, _climb_guide_priority
+
+    garden = "【7奇兽花园4连击】奇美拉出击！"
+    serval = "【4少女乐队4连击】加大电量往里电"
+    jingyuan = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
+    choices = (garden, serval, JINGLIU_CLIMB_GUIDE, jingyuan)
+    assert max(choices, key=lambda title: _climb_guide_priority(title, ())[0]) == jingyuan
+    assert max(choices[:-1], key=lambda title: _climb_guide_priority(title, ())[0]) == JINGLIU_CLIMB_GUIDE
+    assert max(choices[:2], key=lambda title: _climb_guide_priority(title, ())[0]) == serval
+    assert _climb_guide_priority("【2双龙吟5云上五骁】…", ())[0] == 0
+
+
 @pytest.mark.parametrize("confirmed", (True, False))
 def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch, confirmed):
     import dynamic_guide
@@ -9676,6 +9708,30 @@ def test_rank_climb_saves_for_population_with_a_transition_carry(stage, level, e
     assert policy.should_refresh(one_star, 2, 0, experience_price=4)
     low_level_guide = replace(team, lineup=replace(lineup, shop_search_level=level))
     assert policy.should_refresh(low_level_guide, 2, 0, experience_price=4)
+
+
+def test_rank_climb_banks_gold_in_first_plane_when_two_star_transition_is_holding():
+    carry = "风堇·云边拾暖"
+    lineup = policy.Lineup((carry,), (carry, CORE.name, FILLER.name), (BAILU.name, CER.name),
+                          ((carry, 3), (CORE.name, 3), (BAILU.name, 2), (CER.name, 2)),
+                          frozenset((carry, CORE.name)))
+    slots = (slot("front", 0, CORE), slot("front", 1, FILLER),
+             slot("back", 0, BAILU), slot("back", 1, replace(CER, stars=2)),
+             slot("bench", 0), slot("bench", 1), slot("bench", 2))
+    team = board(*slots, lineup=lineup, stage="1-3", final_node="3-7", used=4, capacity=4,
+                 level=4, exp=(4, 6), gold=12, hp=84, rank_climb=True)
+
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_refresh(team, 0, 0, experience_price=4)
+    merge_ready = replace(team, slots=(*slots[:4], slot("bench", 0, BAILU), *slots[5:]))
+    assert policy.should_refresh(merge_ready, 2, 0, experience_price=4)
+    one_star = replace(team, slots=(slot("front", 0, replace(CORE, stars=1)), *slots[1:]))
+    assert policy.should_refresh(one_star, 2, 0, experience_price=4)
+    for state in (replace(team, rank_climb=False), replace(team, hp=55), replace(team, recent_damage=8),
+                  replace(team, capacity=5), replace(team, final_node="1-3"),
+                  replace(team, lineup=replace(lineup, shop_search_level=4)),
+                  replace(team, lineup=replace(lineup, shop_search_checkpoint=(4, carry)))):
+        assert policy.should_refresh(state, 2, 0, experience_price=4)
 
 
 def test_high_full_bench_makes_room_for_a_pending_support_and_future_merges(high_lineup):
