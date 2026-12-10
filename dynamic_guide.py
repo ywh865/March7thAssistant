@@ -41,6 +41,7 @@ RATIO = 1.5
 GUIDE_CARRY_ALIASES = {"银狼LV.999": ("欢愉狼尊",)}
 GUIDE_RECRUIT_ALIASES = {"阿格莱雅": ("阿雅",)}
 JINGLIU_CLIMB_GUIDE = "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"
+AGLAEA_LATE_GUIDE = "【6连击3奇兽花园】我的天哪，阿格莱雅大人！"
 
 
 def _click(auto, box, retries=3):
@@ -358,7 +359,12 @@ def _guide_carry(front, title, operation):
 
 
 def _build_lineup(title, operation, front, back, c_cards):
-    from tasks.weekly.currency_wars_strategy import Lineup, SPECIAL
+    from tasks.weekly.currency_wars_strategy import EMPLOYEE_NAME_ALIASES, Lineup, SPECIAL
+
+    def normalize(group):
+        return tuple(dict.fromkeys(EMPLOYEE_NAME_ALIASES.get(name, name) for name in group))
+
+    front, back, c_cards = normalize(front), normalize(back), normalize(c_cards)
 
     op = _parse_operation(operation, title, roster=(*front, *back))
     late_c = front[0]
@@ -370,6 +376,12 @@ def _build_lineup(title, operation, front, back, c_cards):
         # 已完整读过这条攻略正文。OCR 漏读正文时，按已核对的七人口二星停搜方案走。
         main_core, stop_stars = "镜流", 2
         op["shop_search_level"] = 7
+    if (main_core is None and "阿格莱雅" in front
+            and _guide_title_key(title) == _guide_title_key(AGLAEA_LATE_GUIDE)):
+        # 本机在攻略正文漏读时误把风堇时装标成主 C。阵容标题与前台卡均确认后，用五费成型方案。
+        main_core, stop_stars = "阿格莱雅", 2
+        if op["shop_search_level"] is None:
+            op["shop_search_level"] = 9
     detected = [name for name in dict.fromkeys(c_cards) if name in front + back]
     if main_core is not None:
         cores = (main_core,)
@@ -411,7 +423,7 @@ def _build_lineup(title, operation, front, back, c_cards):
 
 def restore_confirmed_lineup(expected_title):
     """用已核对的攻略标题，恢复一次本机接续的阵容。"""
-    from tasks.weekly.currency_wars_strategy import SPECIAL
+    from tasks.weekly.currency_wars_strategy import EMPLOYEE_NAME_ALIASES, SPECIAL
 
     try:
         guide = json.loads((OUT_DIR / "auto_guide.json").read_text(encoding="utf-8"))
@@ -423,7 +435,9 @@ def restore_confirmed_lineup(expected_title):
     if (not isinstance(front, list) or not 2 <= len(front) <= 4 or not isinstance(back, list)
             or len(back) > 5 or len(front) + len(back) < 4
             or not all(isinstance(name, str) and name for name in front + back)
-            or not isinstance(operation, str) or core not in front + back):
+            or not isinstance(operation, str) or not isinstance(core, str)):
+        return None
+    if EMPLOYEE_NAME_ALIASES.get(core, core) not in {EMPLOYEE_NAME_ALIASES.get(name, name) for name in front + back}:
         return None
     lineup = _build_lineup(expected_title, operation, front, back, (core,))
     return lineup if not any(name in SPECIAL for name in lineup.cores) else None

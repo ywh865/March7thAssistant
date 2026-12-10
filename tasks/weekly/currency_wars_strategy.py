@@ -28,6 +28,12 @@ A820_UNSAFE_HALOS = frozenset(("闭关", "意志传承", "替罪羊", "风眼骑
 CORE = "那刻夏"
 BACK_LEAD = "刻律德菈"
 EVERNIGHT = "长夜月"
+# 头像图鉴包含时装，货币战争仍按员工本名买牌、合成和出战。
+EMPLOYEE_NAME_ALIASES = {
+    "风堇·云边拾暖": "风堇",
+    "绯英·月待花时": "绯英",
+    "干冶·刃": "千冶·刃",
+}
 # 只校验已核对的固定价格。其它角色和可变价格以当前商店的显示为准。
 COSTS = {CORE: 1, "刻律德菈": 1, "火花": 1, "瓦尔特": 1, "灵砂": 1,
          "花火": 2, "星期日": 2, "白露": 2, "知更鸟": 2, "飞霄": 3,
@@ -2696,6 +2702,10 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         targets = tuple(adjusted.items())
     for name, stars in targets:
         if name in SPECIAL:
+            continue
+        if (board.rank_climb and not final and board.level is not None and board.level <= 6
+                and name == "阿格莱雅"):
+            # 六人口商店实机五费概率为 0%。保留可见招募及低费过渡牌的决策。
             continue
         copies = _owned(board, name)
         can_buy = (open_bench >= 2 or _merge_ready(copies) or not copies and board.used < board.capacity

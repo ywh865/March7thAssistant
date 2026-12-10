@@ -16,7 +16,9 @@ from tasks.weekly.currency_wars_equipment import (
     BLUE_DIAMOND, DREAM_EMBLEM, EXTRA_EQUIPMENT, PRIVILEGED_PROPELLER, RED_DIAMOND, ROASTED_SWEET_POTATO,
     A820_RECIPES, Equipment, ITEMS, RECIPES,
 )
-from tasks.weekly.currency_wars_strategy import A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, Offer, Point, Slot
+from tasks.weekly.currency_wars_strategy import (
+    A820_COSTS, A820_ENDGAME, A820_ENVIRONMENT_SCORES, A820_GUIDE_COMBO, EMPLOYEE_NAME_ALIASES, Offer, Point, Slot,
+)
 from utils.image_utils import ImageUtils
 
 Area = tuple[int, int, int, int]
@@ -248,7 +250,7 @@ class AdvantageState:
 
 
 def _employee_name(text: str) -> str:
-    return "千冶·刃" if text == "干冶·刃" else text
+    return EMPLOYEE_NAME_ALIASES.get(text, text)
 
 
 class Page(Enum):

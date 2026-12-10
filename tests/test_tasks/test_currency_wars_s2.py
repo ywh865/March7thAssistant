@@ -9108,6 +9108,38 @@ def test_dynamic_guide_prioritizes_a_carry_explicitly_named_in_the_description()
     assert _guide_carry(front, title, "核心是克拉拉，核心是大黑塔") == (None, None)
 
 
+@pytest.mark.parametrize("saved_core", ("风堇·云边拾暖", "风堇"))
+def test_aglaea_guide_repairs_the_live_costume_target_and_preserves_early_gold(tmp_path, monkeypatch, saved_core):
+    import json
+    import dynamic_guide
+
+    title = dynamic_guide.AGLAEA_LATE_GUIDE
+    monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
+    (tmp_path / "auto_guide.json").write_text(json.dumps({
+        "title": title, "operation": "", "core": saved_core,
+        "front": ["阿格莱雅", "风堇·云边拾暖", "星期日", "那刻夏"],
+        "back": ["刻律德菈", "藿藿", "寒鸦", "镜流"],
+    }), encoding="utf-8")
+
+    lineup = dynamic_guide.restore_confirmed_lineup(title)
+
+    assert lineup.core == "阿格莱雅"
+    assert lineup.stars == (("阿格莱雅", 2),)
+    assert lineup.shop_search_level == 9
+    assert "风堇" in lineup.front and "风堇·云边拾暖" not in lineup.preferences
+    team = board(slot("front", 0, CORE), slot("back", 0, replace(CER, stars=2)),
+                 slot("bench", 0), slot("bench", 1), stage="2-4", final_node="3-7", lineup=lineup,
+                 rank_climb=True, level=6, exp=(14, 40), gold=15, hp=27, recent_damage=21, used=2, capacity=2)
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_refresh(replace(team, level=9, exp=(10, 58)), 2, 0, experience_price=4)
+
+
+def test_currency_wars_employee_names_normalize_costumes_without_aliasing_different_forms():
+    assert ui._employee_name("风堇·云边拾暖") == "风堇"
+    assert ui._employee_name("绯英·月待花时") == "绯英"
+    assert ui._employee_name("知更鸟·晴歌") == "知更鸟·晴歌"
+
+
 def test_dynamic_guide_follows_live_jingliu_two_star_population_plan():
     from dynamic_guide import _build_lineup, _guide_carry, _parse_operation
 
