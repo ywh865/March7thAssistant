@@ -34,12 +34,15 @@ BACK_LIST = (1825, 38, 1875, 85)        # 列表右上返回
 # 头像框（详情页截图坐标）
 FRONT_BOXES = [(815 + i * 135, 325, 815 + i * 135 + 130, 495) for i in range(4)]
 BACK_BOXES = [(500 + i * 118, 570, 500 + i * 118 + 112, 740) for i in range(5)]
+# 已核对的景元攻略详情有六张后台卡，最后一张是星期日。
+JINGYUAN_BACK_BOXES = [(507 + i * 127, 582, 625 + i * 127, 720) for i in range(6)]
 
 # SIFT 阈值
 MIN_MATCHES = 10   # 实测 front_0 瓦尔特=13分/top2=7分，旧阈值15+2倍会漏掉主C
 RATIO = 1.5
 GUIDE_CARRY_ALIASES = {"银狼LV.999": ("欢愉狼尊",)}
 GUIDE_RECRUIT_ALIASES = {"阿格莱雅": ("阿雅",)}
+JINGYUAN_CLIMB_GUIDE = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
 JINGLIU_CLIMB_GUIDE = "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"
 AGLAEA_LATE_GUIDE = "【6连击3奇兽花园】我的天哪，阿格莱雅大人！"
 
@@ -87,7 +90,8 @@ def _guide_title_matches(observed, known):
     known = _guide_title_key(known)
     if observed == known:
         return True
-    truncation = re.search(r"(?:\.{2,}|。{2,}|…+)$", observed)
+    # OCR 有时把列表省略号拆成多种标点，例如「人口.….」。
+    truncation = re.search(r"(?:[.。…⋯]{2,}|[…⋯])$", observed)
     if truncation is None or truncation.start() == 0:
         return False
     return known.startswith(observed[:truncation.start()])
@@ -97,7 +101,8 @@ def _climb_guide_priority(title, inventory):
     """只排序游戏已经推荐的攻略。同分保留游戏推荐顺序。"""
     title = _guide_title_key(title)
     if title.startswith("【1巡海游侠4召唤】") and ("景元" in title or "神君的大刀长达5万米" in title):
-        if _parse_operation("", title)["shop_search_checkpoint"] == (6, "景元"):
+        confirmed_variant = "直奔9人口" in title and _guide_title_matches(title, JINGYUAN_CLIMB_GUIDE)
+        if confirmed_variant or _parse_operation("", title)["shop_search_checkpoint"] == (6, "景元"):
             return 5, "优先本机已胜的六级二星、九级成型景元"
         return 3, "优先召唤景元"
     if "连击镜流" in title and _guide_title_matches(title, JINGLIU_CLIMB_GUIDE):
@@ -119,7 +124,7 @@ def _climb_guide_priority(title, inventory):
     return 0, "沿用游戏推荐顺序"
 
 
-def _read_detail(auto, logger, excluded, *, climb_inventory=None):
+def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title=None):
     """打开一项当前可见的推荐攻略详情。失败返回 (None, None)。"""
     if not _dismiss_overlays(auto, logger):
         logger.warning("动态攻略：备战页弹窗未关掉，跳过")
@@ -160,7 +165,12 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None):
     else:
         logger.warning("动态攻略：未识别到「推荐攻略」tab，沿用默认选中项")
     candidates = [(t, b) for t, b in texts if t.startswith("【") and "】" in t
-                  and not any(_guide_title_matches(t, lost) for lost in excluded)]
+                  and not any(_guide_title_matches(t, lost) for lost in excluded)
+                  and (required_title is None or _guide_title_matches(t, required_title))]
+    if required_title is not None and len(candidates) != 1:
+        logger.warning(f"动态攻略：未能在推荐列表唯一核对「{required_title}」")
+        _back_to_battle(auto)
+        return None, None
     selected = candidates[0] if candidates else None
     if selected and climb_inventory is not None:
         selected = max(candidates, key=lambda item: _climb_guide_priority(item[0], climb_inventory)[0])
@@ -187,6 +197,9 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None):
         auto.take_screenshot()
         detail_texts = _texts(auto)
         if any("攻略详情" in t or "运营思路" in t or "阵容详情" in t for t, _ in detail_texts):
+            if required_title is not None and not any(
+                    _guide_title_key(t) == _guide_title_key(required_title) for t, _ in detail_texts):
+                continue
             if selected and selected is not candidates[0]:
                 # 列表长标题可能被截断，只在详情里的标题可以复核所选条目时采用。
                 if not any(_guide_title_matches(title, t) for t, _ in detail_texts):
@@ -217,8 +230,8 @@ def _back_to_battle(auto, texts=None):
     return False
 
 
-def _match_avatars(image):
-    """详情页 9 张卡面 → SIFT 配对角色名。返回 (front, back, details)。"""
+def _match_avatars(image, *, back_boxes=BACK_BOXES):
+    """用 SIFT 配对攻略详情的角色卡面。"""
     import cv2
     import numpy as np
     from PIL import Image
@@ -265,7 +278,7 @@ def _match_avatars(image):
         return name
 
     front = [n for i, b in enumerate(FRONT_BOXES) if (n := one(b, "front", i))]
-    back = [n for i, b in enumerate(BACK_BOXES) if (n := one(b, "back", i))]
+    back = [n for i, b in enumerate(back_boxes) if (n := one(b, "back", i))]
     return front, back, details, c_cards
 
 
@@ -432,8 +445,9 @@ def restore_confirmed_lineup(expected_title):
     if not isinstance(guide, dict) or guide.get("title") != expected_title:
         return None
     front, back, operation, core = (guide.get(key) for key in ("front", "back", "operation", "core"))
+    back_limit = len(JINGYUAN_BACK_BOXES) if _guide_title_key(expected_title) == JINGYUAN_CLIMB_GUIDE else len(BACK_BOXES)
     if (not isinstance(front, list) or not 2 <= len(front) <= 4 or not isinstance(back, list)
-            or len(back) > 5 or len(front) + len(back) < 4
+            or len(back) > back_limit or len(front) + len(back) < 4
             or not all(isinstance(name, str) and name for name in front + back)
             or not isinstance(operation, str) or not isinstance(core, str)):
         return None
@@ -443,18 +457,27 @@ def restore_confirmed_lineup(expected_title):
     return lineup if not any(name in SPECIAL for name in lineup.cores) else None
 
 
-def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_inventory=None):
+def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_inventory=None, required_title=None):
     """读取一份可用的推荐攻略并生成阵容。"""
     excluded = {_guide_title_key(title) for title in excluded_titles}
     options = {} if climb_inventory is None else {"climb_inventory": climb_inventory}
+    if required_title is not None:
+        options["required_title"] = required_title
     texts, image = _read_detail(auto, logger, excluded, **options)
     if texts is None:
         return None, None
     try:
+        title = next((t for t, _ in texts if t.startswith("【") and "】" in t), "")
+        if (excluded or required_title is not None) and (not title
+                or any(_guide_title_matches(title, lost) for lost in excluded)
+                or (required_title is not None and _guide_title_key(title) != _guide_title_key(required_title))):
+            logger.warning("动态攻略详情未能核对为目标攻略，沿用配置阵容")
+            return None, None
+        options = {"back_boxes": JINGYUAN_BACK_BOXES} if _guide_title_key(title) == JINGYUAN_CLIMB_GUIDE else {}
         # 头像图片异步加载：文字("攻略详情")先渲染，头像可能还是占位色块。
         # 用识别结果本身当就绪判据，不完整就在当前详情页重截重试，不重新导航。
         # 识别必须在 try 内：OpenCV/SIFT 异常时 finally 仍会关闭攻略面板返回棋盘。
-        front, back, details, c_cards = _match_avatars(image)
+        front, back, details, c_cards = _match_avatars(image, **options)
         for attempt in range(3):
             if len(front) >= 2 and len(front) + len(back) >= 4:
                 break
@@ -462,11 +485,7 @@ def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_
             time.sleep(0.8)
             auto.take_screenshot()
             image = auto.screenshot.copy()
-            front, back, details, c_cards = _match_avatars(image)
-        title = next((t for t, _ in texts if t.startswith("【") and "】" in t), "")
-        if excluded and (not title or any(_guide_title_matches(title, lost) for lost in excluded)):
-            logger.warning("动态攻略详情未能核对为新攻略，沿用配置阵容")
-            return None, None
+            front, back, details, c_cards = _match_avatars(image, **options)
         title_targets = dict(re.findall(r"(\d+)\s*([\u4e00-\u9fa5]{2,6})", title))
         bonds = []
         for i, (t, b) in enumerate(texts):
@@ -482,7 +501,7 @@ def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_
 
         # 识别不完整时宁可回退旧阵容，不能拿残缺阵容覆盖：
         # 漏识别的角色会被 off_roster_bench() 当成阵容外卡卖掉。
-        # 详情页共有 4 前台 + 5 后台框，正常攻略至少识别出 2 前台、合计 4 个。
+        # 正常攻略至少识别出 2 前台、合计 4 个。
         if len(front) < 2 or len(front) + len(back) < 4:
             tops = {k: (v[0]["cn"], v[0]["score"]) for k, v in details.items()}
             logger.warning(f"动态攻略：头像配对不完整 front={front} back={back} top1={tops} 图尺寸={image.size}")

@@ -2664,16 +2664,17 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
     if board.gold is None or price < 0:
         return False
     plane, node, final = _progress(board)
-    if (board.rank_climb and plane == 3 and not final and board.hp is not None
-            and 0 < board.hp <= min(25, board.recent_damage)
-            and refreshes < CLIMB_LAST_CHANCE_REFRESH_LIMIT):
-        # 再承受上一场的掉血量就会出局。免费次数用完后，仍可以为差一张的在阵对子搜牌。
+    last_chance_limit = 6 if plane == 2 else CLIMB_LAST_CHANCE_REFRESH_LIMIT
+    if (board.rank_climb and plane >= 2 and not final and board.hp is not None
+            and 0 < board.hp <= max(5, min(25, board.recent_damage)) and refreshes < last_chance_limit):
+        # 棋盘已接近出局。只为差一张且能在当前商店搜到的在阵对子花钱。
         for slot in board.field:
             unit = slot.unit
             if not unit or slot.blocked or unit.name not in board.lineup.preferences:
                 continue
             cost = COSTS.get(unit.name, unit.cost)
             if (cost is None or not 1 <= cost <= 5 or board.gold < price + cost
+                    or cost == 5 and board.level is not None and board.level <= 6
                     or not _field_merge_ready(_owned(board, unit.name))):
                 continue
             offer = Offer(unit.name, cost, (0, 0), 0, unit.front, unit.back)

@@ -1204,15 +1204,17 @@ class CurrencyWars:
         if self.rank_climb and mode == "normal" and self.climb_handoff_title:
             from dynamic_guide import restore_confirmed_lineup
 
-            title, self.climb_handoff_title = self.climb_handoff_title, None
+            title = self.climb_handoff_title
             if lineup := restore_confirmed_lineup(title):
+                self.climb_handoff_title = None
                 self.lineup = lineup
                 self.default_strategy = False
                 self.equipment_focus = None
                 self.climb_plan_title = title
                 log.info(f"冲阶已恢复续局攻略「{title}」，核心 {lineup.core}")
             else:
-                log.warning("冲阶续局攻略记录无法核对，沿用配置阵容")
+                # 续局确认可能先读到商店或弹层。等 _prepare 核对稳定棋盘和节点后再决定。
+                log.info(f"冲阶续局攻略记录缺失，返回稳定棋盘后核对「{title}」")
         return resumed
 
     def _recovery_input_wait(self):
@@ -5104,6 +5106,15 @@ class CurrencyWars:
             frame, board = (self._read_default_board(frame) if self.default_strategy
                             else self._read_board(frame, front_only=True))
             return self._enter_halo(frame, board) if board is not None else frame
+        if stage and self.mode_confirmed and self.mode == "normal" and self.climb_handoff_title:
+            title, self.climb_handoff_title = self.climb_handoff_title, None
+            if stage in ("1-1", "1-2", "1-3"):
+                log.info(f"{stage} 冲阶重新核对当前对局的「{title}」")
+                frame = self._apply_inmatch_guide(frame, required_title=title)
+                if frame.page != Page.BOARD or frame.stage != stage:
+                    return frame
+            else:
+                log.warning(f"{stage} 已过开局换阵窗口，沿用当前阵容")
         frame, ready = self._collect_preparation_rewards(frame)
         if not ready:
             return frame
@@ -8024,7 +8035,7 @@ class CurrencyWars:
             return env != "0"
         return self.rank_climb or bool(cfg.get_value("currencywars_inmatch_guide", False))
 
-    def _apply_inmatch_guide(self, frame):
+    def _apply_inmatch_guide(self, frame, *, required_title=None):
         """从局内推荐攻略更新阵容；冲阶没有新推荐时轮换内置阵容。"""
         excluded = self.climb_defeated_guides.copy() if self.rank_climb else set()
         recent_loss = self.climb_pending_loss or self.climb_latest_loss
@@ -8035,7 +8046,9 @@ class CurrencyWars:
         try:
             from dynamic_guide import read_and_build_lineup
             inventory = tuple(name for _, name in frame.inventory_equipment() if name is not None) if self.rank_climb else None
-            fresh, info = read_and_build_lineup(auto, log, excluded_titles=excluded, climb_inventory=inventory)
+            selection = {} if required_title is None else {"required_title": required_title}
+            fresh, info = read_and_build_lineup(auto, log, excluded_titles=excluded, climb_inventory=inventory,
+                                                **selection)
             if fresh is not None:
                 self.lineup = fresh
                 self.default_strategy = False
@@ -8062,7 +8075,8 @@ class CurrencyWars:
                 raise
             except Exception:
                 pass
-        if fresh is None and self.rank_climb and frame.page == Page.BOARD and frame.stage == "1-1":
+        if (fresh is None and required_title is None and self.rank_climb
+                and frame.page == Page.BOARD and frame.stage == "1-1"):
             self._apply_climb_fallback(excluded, recent_loss)
         return frame
 

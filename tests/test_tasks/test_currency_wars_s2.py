@@ -9040,7 +9040,7 @@ def test_dynamic_guide_uses_title_carry_and_explicit_two_star_checkpoint(monkeyp
     title = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
     front = ("景元" if carry_present else "万敌", "知更鸟·晴歌")
     monkeypatch.setattr(dynamic_guide, "_read_detail", lambda *_: ([(title, None)], CANVAS))
-    monkeypatch.setattr(dynamic_guide, "_match_avatars", lambda _: (
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", lambda _, **__: (
         list(front), ["缇宝", "寒鸦"], {}, ("知更鸟·晴歌",),
     ))
     monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock())
@@ -9288,6 +9288,34 @@ def test_rank_last_chance_search_reserves_purchase_gold_for_a_field_pair():
     assert not policy.should_refresh(endangered, 2, policy.CLIMB_LAST_CHANCE_REFRESH_LIMIT)
 
 
+def test_rank_second_plane_last_chance_only_chases_an_affordable_field_pair():
+    core = replace(CORE, stars=2)
+    support = policy.Unit("星期日", False, True, 1, cost=2)
+    lineup = policy.Lineup((core.name,), (core.name,), (support.name,), ((core.name, 2),),
+                          frozenset((core.name,)))
+    field = (slot("front", 0, core), slot("back", 0, support))
+    endangered = board(*field, slot("bench", 0, support), lineup=lineup,
+                       stage="2-5", final_node="3-7", hp=1, used=2, capacity=2,
+                       level=6, exp=(16, 40), gold=14, rank_climb=True)
+    offer = policy.Offer(support.name, 2, (200, 260), 0, front=False, back=True)
+
+    assert policy.should_refresh(endangered, 2, 5, experience_price=4)
+    assert policy.shop_purchase(replace(endangered, gold=12), (offer,), experience_price=4) == offer
+    assert policy.merge_purchase(endangered, offer)
+    assert not policy.should_refresh(replace(endangered, gold=3), 2, 5, experience_price=4)
+    assert not policy.should_refresh(replace(endangered, hp=40), 2, 5, experience_price=4)
+    assert not policy.should_refresh(replace(endangered, slots=(*field, slot("bench", 0))),
+                                     2, 5, experience_price=4)
+    assert not policy.should_refresh(endangered, 2, 6, experience_price=4)
+
+    unavailable = policy.Unit("阿格莱雅", True, False, 1, cost=5)
+    late_lineup = replace(lineup, front=(core.name, unavailable.name), back=())
+    late_pair = replace(endangered, lineup=late_lineup,
+                        slots=(field[0], slot("front", 1, unavailable), slot("bench", 0, unavailable)))
+    assert not policy.should_refresh(late_pair, 2, 5, experience_price=4)
+    assert policy.should_refresh(replace(late_pair, level=7), 2, 5, experience_price=4)
+
+
 def test_rank_final_upgrades_use_board_costs_and_recheck_shop_prices():
     wolf = policy.Unit("银狼LV.999", True, False, 3, output=True)
     pearl = policy.Unit("真珠", False, True, 1, cost=2)
@@ -9503,20 +9531,24 @@ def test_climb_guide_requires_two_observed_emblems_to_prefer_seven_followup(inve
 
 
 def test_climb_prioritizes_verified_jingliu_and_playable_serval_transition():
-    from dynamic_guide import JINGLIU_CLIMB_GUIDE, _climb_guide_priority
+    from dynamic_guide import JINGLIU_CLIMB_GUIDE, JINGYUAN_CLIMB_GUIDE, _climb_guide_priority
 
     garden = "【7奇兽花园4连击】奇美拉出击！"
     serval = "【4少女乐队4连击】加大电量往里电"
-    jingyuan = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
+    jingyuan = JINGYUAN_CLIMB_GUIDE
     choices = (garden, serval, JINGLIU_CLIMB_GUIDE, jingyuan)
     assert max(choices, key=lambda title: _climb_guide_priority(title, ())[0]) == jingyuan
     assert max(choices[:-1], key=lambda title: _climb_guide_priority(title, ())[0]) == JINGLIU_CLIMB_GUIDE
     assert max(choices[:2], key=lambda title: _climb_guide_priority(title, ())[0]) == serval
     assert _climb_guide_priority("【2双龙吟5云上五骁】…", ())[0] == 0
+    truncated = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口.…."
+    assert _climb_guide_priority(truncated, ()) == _climb_guide_priority(jingyuan, ())
 
 
 @pytest.mark.parametrize("confirmed", (True, False))
-def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch, confirmed):
+@pytest.mark.parametrize("truncated", ("景元…", "景元后直奔9人口.…."))
+@pytest.mark.parametrize("handoff", (False, True))
+def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch, confirmed, truncated, handoff):
     import dynamic_guide
 
     def box(y):
@@ -9524,7 +9556,7 @@ def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch
 
     tab = [("推荐攻略", box(150))]
     first = ("【1巡海游侠7追击】希露瓦|速升9级", box(250))
-    faster = ("【1巡海游侠4召唤】景元C，升6二星景元…", box(370))
+    faster = (f"【1巡海游侠4召唤】景元C，升6二星{truncated}", box(370))
     title = ("【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级", box(270))
     detail = [("攻略详情", box(55)), title if confirmed else first]
     monkeypatch.setattr(dynamic_guide, "_dismiss_overlays", Mock(return_value=True))
@@ -9534,7 +9566,8 @@ def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch
     click = Mock(return_value=True)
     monkeypatch.setattr(dynamic_guide, "_click", click)
 
-    texts, _ = dynamic_guide._read_detail(Mock(), Mock(), set(), climb_inventory=())
+    texts, _ = dynamic_guide._read_detail(Mock(), Mock(), set(), climb_inventory=(),
+                                        required_title=title[0] if handoff else None)
 
     assert texts == (detail if confirmed else None)
     assert click.call_args_list[1].args[1] == (70, 365, 180, 395)
@@ -9551,6 +9584,27 @@ def test_canvas_compositions_keep_requirements_from_the_observed_guide():
     assert {"花火": 2, "知更鸟·晴歌": 2}.items() <= dict(summon.stars).items()
     assert {"花火", "知更鸟·晴歌"} <= set(summon.key_supports)
     assert pursuit.emblems == ("追击星徽", "连击星徽")
+
+
+def test_canvas_jingyuan_guide_reads_and_restores_the_sixth_backline_slot(monkeypatch, tmp_path):
+    import dynamic_guide
+
+    title = dynamic_guide.JINGYUAN_CLIMB_GUIDE
+    front = ["景元", "知更鸟·晴歌", "知更鸟", "昔涟"]
+    back = ["千冶·刃", "缇宝", "风堇·云边拾暖", "寒鸦", "不死途", "星期日"]
+    match = Mock(return_value=(front, back, {}, ["景元"]))
+    monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(dynamic_guide, "_read_detail", Mock(return_value=([(title, None)], CANVAS)))
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", match)
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock())
+
+    lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), required_title=title)
+
+    match.assert_called_once_with(CANVAS, back_boxes=dynamic_guide.JINGYUAN_BACK_BOXES)
+    assert lineup.back[-1] == "星期日"
+    assert lineup.shop_search_checkpoint == (6, "景元")
+    assert lineup.shop_search_level == 9
+    assert dynamic_guide.restore_confirmed_lineup(title) == lineup
 
 
 def test_dynamic_guide_defers_paid_refresh_until_search_level_or_immediate_need():
@@ -10249,6 +10303,40 @@ def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world):
     assert state.clicks[1:] == [(Page.CHOICE, (1082, 984)), (Page.REVEAL, (960, 705)),
                                (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
     assert state.keys == [(Page.BOARD, "esc")]
+
+
+@pytest.mark.parametrize("stage, reread", (("1-3", True), ("1-4", False)))
+def test_climb_uncached_handoff_waits_for_board_after_resume_overlay(monkeypatch, world, stage, reread):
+    import dynamic_guide
+
+    title = dynamic_guide.JINGYUAN_CLIMB_GUIDE
+    world.war.rank_climb = True
+    world.war.climb_handoff_title = title
+    ongoing = mode(("继续对局", 1692, 961))
+    ongoing.__dict__.update(menu_mode="normal", unfinished_match=True)
+    shop = page(Page.SHOP)
+    ready = page(Page.BOARD, stage=stage, capacity=(4, 4))
+    state = drive(monkeypatch, world, ongoing, lambda s, _: setattr(s, "frame", shop))
+    restore = Mock(return_value=None)
+    monkeypatch.setattr(dynamic_guide, "restore_confirmed_lineup", restore)
+    apply = Mock(return_value=ready)
+    monkeypatch.setattr(world.war, "_apply_inmatch_guide", apply)
+    monkeypatch.setattr(world.war, "_park_pointer", Mock())
+    monkeypatch.setattr(world.war, "_collect_preparation_rewards", lambda f: (f, False))
+
+    assert world.war._resume_saved_match(ongoing, expected_mode="normal") is shop
+    restore.assert_called_once_with(title)
+    assert world.war.climb_handoff_title == title
+    apply.assert_not_called()
+
+    state.frame = ready
+    assert world.war._prepare(ready) is ready
+    assert world.war.climb_handoff_title is None
+    assert world.war._prepare(ready) is ready
+    if reread:
+        apply.assert_called_once_with(ready, required_title=title)
+    else:
+        apply.assert_not_called()
 
 
 @pytest.mark.parametrize("start_page", (Page.CHOICE, Page.NODE_RESULT, Page.BATTLE))
