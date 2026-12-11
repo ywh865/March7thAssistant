@@ -4153,7 +4153,7 @@ class CurrencyWars:
             elapsed = perf_counter() - started
             write = log.info if board.rank_climb and (reused or elapsed >= 20) else log.debug
             cached_summary = f"，沿用已核对推荐 {reused} 人次" if reused else ""
-            write(f"货币战争 {mode_name} {board.stage} 全队配装扫描 {rounds} 轮（打开推荐页 {opened_menus} 次"
+            write(f"货币战争 {mode_name} {board.stage} 配装扫描 {rounds} 轮（打开推荐页 {opened_menus} 次"
                   f"{cached_summary}），重开核对尝试 {reopens} 次，确认装备更新或扣料 {confirmed} 次，用时 {elapsed:.2f} 秒")
             if board.rank_climb and elapsed >= 20 and opened_menus:
                 log.info(f"{board.stage} 配装耗时：首扫开页 {open_seconds:.2f} 秒，首扫返回 {return_seconds:.2f} 秒")
@@ -4206,17 +4206,31 @@ class CurrencyWars:
         # 续局后没有上一场血量，只在确认满血时按稳定阵容处理。
         healthy = board.hp is not None and (board.hp == 100 if previous_hp is None
                                            else board.hp >= max(previous_hp, strategy.EQUIPMENT_SPREAD_HP))
-        if (not board.rank_climb or self.equipment_focus is not None or board.stage in BOSS_STAGES[self.mode]
+        if (not board.rank_climb or self.equipment_focus is not None or board.stage == board.final_node
                 or not healthy or board.used < board.capacity or frame.spare_inventory_items()):
             return candidates
-        # 血量未下降且满编时，只查主C、现有前台输出和一名治疗。
-        # 克拉拉一类后期核心未到时，前台过渡输出仍可换装。
-        focus = {slot for slot in candidates if board.is_core(slot.unit.name)}
-        for accepts in (lambda slot: slot.zone == "front" and slot.unit.is_output,
-                        lambda slot: slot.unit.name in board.healers):
+        is_boss = board.stage in BOSS_STAGES[self.mode]
+        cores = {slot for slot in candidates if board.is_core(slot.unit.name)}
+        if is_boss:
+            # 途中首领需要核对上一场血量和核心首件装备，续局或掉血时仍逐人查。
+            if (self.mode != "normal" or board.stage not in BOSS_STAGES["normal"][:-1] or previous_hp is None
+                    or previous.stage == board.stage or board.recent_damage or board.deployment_deferred
+                    or {slot.unit.name for slot in cores} != set(board.cores)
+                    or any(not frame.card_equipment(slot) for slot in cores)):
+                return candidates
+        # 血量未下降且满编时，优先核心、前台输出和治疗。途中首领也检查一名后台输出。
+        focus = set(cores)
+        roles = [lambda slot: slot.zone == "front" and slot.unit.is_output,
+                 lambda slot: slot.unit.name in board.healers]
+        if is_boss:
+            roles.append(lambda slot: slot.zone == "back" and slot.unit.is_output)
+        for accepts in roles:
             if slot := next((slot for slot in candidates if accepts(slot)), None):
                 focus.add(slot)
-        return [slot for slot in candidates if slot in focus] if focus else candidates
+        selected = [slot for slot in candidates if slot in focus] if focus else candidates
+        if is_boss and len(selected) < len(candidates):
+            log.info(f"{board.stage} 满编且血量稳定，优先检查 {len(selected)}/{len(candidates)} 名角色的配装")
+        return selected
 
     def _a820_equip_team(self, frame, board):
         attempted_reforge = False
@@ -8961,7 +8975,7 @@ class CurrencyWars:
         self.deadline = None if limit is None else started + limit
         log.info("货币战争总时限：不限" if limit is None else f"货币战争总时限：{limit // 60} 分钟")
         if climb and cfg.currencywars_fast_mode:
-            log.info("冲阶已启用速通配装：普通节点补关键装备，首领节点检查全队配装")
+            log.info("冲阶已启用速通配装：普通节点补关键装备，途中首领按战况配装，终战核对全队")
         self.weekly_score = None
         self.result = None
         self.screenshot = None

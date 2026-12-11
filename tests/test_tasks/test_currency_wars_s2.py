@@ -5108,8 +5108,8 @@ def test_high_equipment_summary_counts_rescans_and_confirmed_updates(monkeypatch
     ]
     messages = [call.args[0] for call in debug.call_args_list]
     assert "2-4那刻夏的推荐页正是本轮首选，就地配装" in messages
-    assert [message for message in messages if "全队配装" in message] == [
-        "货币战争 标准博弈 2-4 全队配装扫描 2 轮（打开推荐页 2 次），重开核对尝试 0 次，确认装备更新或扣料 1 次，用时 2.50 秒",
+    assert [message for message in messages if "配装扫描" in message] == [
+        "货币战争 标准博弈 2-4 配装扫描 2 轮（打开推荐页 2 次），重开核对尝试 0 次，确认装备更新或扣料 1 次，用时 2.50 秒",
     ]
 
 
@@ -10103,6 +10103,28 @@ def test_critical_late_team_can_search_for_an_immediate_upgrade_before_populatio
     assert not policy.should_refresh(replace(b, stage="2-4"), 2, 0, experience_price=4)
 
 
+def test_rank_climb_late_damage_does_not_spend_recruiting_gold_on_an_empty_ninth_seat():
+    # 复现标准博弈 3-2：从 86 掉到 66 血，希露瓦差一张二星，59 金中有 56 金可用于升级。
+    carry = policy.Unit("希露瓦", True, False, 1, output=True, equipment=2)
+    lineup = policy.Lineup((carry.name,), (carry.name,), (BAILU.name, CER.name),
+                          ((carry.name, 2),), frozenset((carry.name,)), shop_search_level=9)
+    team = board(slot("front", 0, carry), slot("back", 0, BAILU), slot("back", 1),
+                 slot("bench", 0, carry), slot("bench", 1), slot("bench", 2),
+                 lineup=lineup, stage="3-2", final_node="3-7", level=8, used=8, capacity=8,
+                 exp=(16, 72), gold=59, hp=66, recent_damage=20, rank_climb=True)
+
+    assert not policy.should_buy_exp(team, 4)
+    assert policy.should_refresh(team, 2, 4, experience_price=4)
+    assert policy.should_refresh(team, 2, 5, experience_price=4)
+    assert not policy.should_refresh(team, 2, 6, experience_price=4)
+    assert not policy.should_refresh(replace(team, slots=(*team.slots[:3], slot("bench", 0), *team.slots[4:])),
+                                     2, 4, experience_price=4)
+    deployable = replace(team, slots=(*team.slots[:-1], slot("bench", 2, CER)))
+    assert policy.should_buy_exp(deployable, 4)
+    assert policy.should_buy_exp(replace(team, gold=68), 4)
+    assert policy.should_buy_exp(replace(team, recent_damage=0), 4)
+
+
 @pytest.mark.parametrize("stage,level,experience", [("2-4", 5, (2, 20)), ("3-1", 6, (14, 40))])
 def test_rank_climb_saves_for_population_with_a_transition_carry(stage, level, experience):
     missing = "风堇·云边拾暖"
@@ -12408,6 +12430,39 @@ def test_rank_climb_limits_equipment_scans_only_for_healthy_full_boards(
     frame = page(Page.BOARD, spare_inventory_items=lambda: [(1700, 345)] if overflow else ())
     candidates = set(war._ranked_equipment_candidates(frame, team))
     assert candidates == (set(team.field) if check_all else {damage, healer})
+
+
+@pytest.mark.parametrize("stage,hp,gear,core_deployed,overflow,damage,check_all", (
+    ("1-9", 84, 1, True, False, 0, False),
+    ("2-7", 84, 1, True, False, 0, False),
+    ("2-7", 81, 1, True, False, 0, True),
+    ("2-7", 84, 1, True, False, 8, True),
+    ("2-7", 84, 0, True, False, 0, True),
+    ("2-7", 84, None, True, False, 0, True),
+    ("2-7", 84, 1, False, False, 0, True),
+    ("2-7", 84, 1, True, True, 0, True),
+    ("3-7", 84, 1, True, False, 0, True),
+))
+def test_rank_climb_limits_midboss_equipment_only_with_verified_core(
+        world, stage, hp, gear, core_deployed, overflow, damage, check_all):
+    war = world.war
+    war.mode = "normal"
+    previous = {"1-9": "1-8", "2-7": "2-6", "3-7": "3-6"}[stage]
+    war.climb_last_fight = task.ClimbFight(previous, 82, (5, 5), 5, None, None, 0, 0, None, None)
+    carry = slot("front", 0, policy.Unit("希露瓦", True, False, 1, output=True))
+    temporary = slot("front", 0, policy.Unit("大黑塔", True, False, 2, output=True))
+    healer = slot("back", 0, BAILU)
+    back_damage = slot("back", 1, policy.Unit("托帕&账账", False, True, 2, output=True))
+    fillers = (slot("front", 1, FILLER), slot("back", 2, CER))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("希露瓦",))
+    team = board(carry if core_deployed else temporary, healer, back_damage, *fillers, stage=stage, hp=hp,
+                 used=5, capacity=5, lineup=lineup, rank_climb=True, recent_damage=damage, final_node="3-7")
+    frame = page(Page.BOARD, card_equipment=lambda member: gear if member == carry else 0,
+                 spare_inventory_items=lambda: ((1700, 345),) if overflow else ())
+
+    candidates = set(war._ranked_equipment_candidates(frame, team))
+
+    assert candidates == (set(team.field) if check_all else {carry, healer, back_damage})
 
 
 def test_rank_climb_records_an_empty_team_scan_before_the_core_is_deployed(monkeypatch, world):

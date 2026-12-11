@@ -1350,7 +1350,8 @@ def _late_expansion_can_recruit(board: Board, price: int | None) -> bool:
 
 def _can_expand(board: Board, price: int | None) -> bool:
     if not board.a820:
-        if board.lineup and _progress(board)[:2] < board.lineup.level_from:
+        progress = _progress(board)
+        if board.lineup and progress[:2] < board.lineup.level_from:
             return False
         if not (price == 4 and board.level is not None and board.level < 10
                 and board.front_count > 0 and board.used == board.capacity):
@@ -1365,6 +1366,9 @@ def _can_expand(board: Board, price: int | None) -> bool:
         search_level = board.lineup.shop_search_level if board.lineup else None
         if search_level is not None and board.level < search_level:
             if any(s.zone != "bench" and not s.occupied and not s.blocked for s in board.slots):
+                if board.rank_climb and board.level == 8 and progress[0] == 3 and not progress[2] and board.recent_damage >= 8:
+                    # 近期掉血时，升九级必须能立即补人，或至少留下刷新和招募的预算。
+                    return _open_field_count(board) > 0 or _late_expansion_can_recruit(board, price)
                 return True
         return (_open_field_count(board) > 0 or search_settled(board)
                 or board.lineup is not None and _late_expansion_can_recruit(board, price))
@@ -2777,6 +2781,8 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
             needed = viable
     core_missing_quality = any(board.is_core(name) for name, _ in needed)
     late_critical = plane == 3 and urgent and pressure >= 2
+    late_core_pair = (board.rank_climb and plane == 3 and board.recent_damage >= 8
+                      and any(board.is_core(name) and _field_merge_ready(copies) for name, copies in needed))
     limit = 4 if plane >= 2 or node >= 5 else 3
     if final:
         # 终战没有后续利息。在阵升星目标的搜索预算由下方的购买预留决定。
@@ -2784,7 +2790,7 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         limit = CLIMB_FINAL_REFRESH_LIMIT if final_upgrades else 8
     elif late_critical:
         limit = 8
-    elif urgent or core_missing_quality and node >= 5:
+    elif urgent or late_core_pair or core_missing_quality and node >= 5:
         limit = 6
     if board.lineup.combo_goal and not urgent and not _owned(board, board.core) and not final_upgrades:
         # 一张核心都没有时搜牌命中率低，每节点最多刷两次，省下的钱先升人口。
