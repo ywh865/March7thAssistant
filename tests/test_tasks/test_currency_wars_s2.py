@@ -9812,6 +9812,41 @@ def test_climb_guide_checks_the_ranked_title_before_using_the_detail(monkeypatch
     assert click.call_args_list[1].args[1] == (70, 365, 180, 395)
 
 
+@pytest.mark.parametrize(("board_recovered", "backup_readable"), ((True, True), (True, False), (False, False)))
+def test_climb_guide_tries_one_backup_after_returning_to_board(monkeypatch, board_recovered, backup_readable):
+    import dynamic_guide
+
+    def box(y):
+        return (75, y), (175, y), (175, y + 20), (75, y + 20)
+
+    tab = [("推荐攻略", box(150))]
+    primary = dynamic_guide.JINGYUAN_CLIMB_GUIDE
+    backup = dynamic_guide.JINGLIU_CLIMB_GUIDE
+    incomplete = [("攻略详情", box(55))]
+    backup_detail = [("攻略详情", box(55)), (backup, box(270))]
+    truncated = primary.partition("D成型")[0] + "…"
+    frames = [tab, [(truncated, box(250)), (backup, box(370))], *([incomplete] * 5)]
+    if board_recovered:
+        frames.extend([tab, [(primary, box(250)), (backup, box(475))]])
+        frames.extend([backup_detail] if backup_readable else [incomplete] * 5)
+    monkeypatch.setattr(dynamic_guide, "_dismiss_overlays", Mock(return_value=True))
+    monkeypatch.setattr(dynamic_guide, "_texts", Mock(side_effect=frames))
+    monkeypatch.setattr(dynamic_guide.time, "sleep", Mock())
+    returned = Mock(return_value=board_recovered)
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", returned)
+    click = Mock(return_value=True)
+    monkeypatch.setattr(dynamic_guide, "_click", click)
+
+    texts, _ = dynamic_guide._read_detail(Mock(), Mock(), set(), climb_inventory=())
+
+    assert texts == (backup_detail if backup_readable else None)
+    assert click.call_args_list[1].args[1] == (70, 245, 180, 275)
+    assert click.call_count == (4 if board_recovered else 2)
+    if board_recovered:
+        assert click.call_args_list[3].args[1] == (70, 470, 180, 500)
+    assert returned.call_count == (2 if board_recovered and not backup_readable else 1)
+
+
 def test_canvas_compositions_keep_requirements_from_the_observed_guide():
     from dynamic_guide import _build_lineup
 

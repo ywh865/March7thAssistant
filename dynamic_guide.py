@@ -171,7 +171,7 @@ def _climb_guide_priority(title, inventory, *, employees=(), environment=None):
 
 
 def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title=None,
-                 climb_employees=(), climb_environment=None):
+                 climb_employees=(), climb_environment=None, unreadable_opening_title=None):
     """打开一项当前可见的推荐攻略详情。失败返回 (None, None)。"""
     if not _dismiss_overlays(auto, logger):
         logger.warning("动态攻略：备战页弹窗未关掉，跳过")
@@ -214,6 +214,10 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title
     candidates = [(t, b) for t, b in texts if t.startswith("【") and "】" in t
                   and not any(_guide_title_matches(t, lost) for lost in excluded)
                   and (required_title is None or _guide_title_matches(t, required_title))]
+    if unreadable_opening_title is not None:
+        candidates = [(t, b) for t, b in candidates
+                      if not (_guide_title_matches(t, unreadable_opening_title)
+                              or _guide_title_matches(unreadable_opening_title, t))]
     if required_title is not None and len(candidates) != 1:
         logger.warning(f"动态攻略：未能在推荐列表唯一核对「{required_title}」")
         _back_to_battle(auto)
@@ -239,22 +243,19 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title
         # recognize_multi_lines 的 box 是四个 [x,y] 顶点，不是 (x1,y1,x2,y2)，
         # 必须像 rec 那样逐点解包，否则 first_box[0]-5 会 TypeError。
         opened = _click(auto, (max(box[0][0] - 5, 0), max(box[0][1] - 5, 0), box[2][0] + 5, box[2][1] + 5))
-    elif not excluded:
+    elif not excluded and unreadable_opening_title is None:
         opened = _click(auto, FIRST_TITLE)
     else:
         logger.info("当前推荐列表没有可确认的未试败攻略，沿用配置阵容")
         _back_to_battle(auto)
         return None, None
-    if not opened:
-        logger.warning("动态攻略：无法打开选定攻略，跳过")
-        _back_to_battle(auto)
-        return None, None
-    # 轮询等详情页出现（"攻略详情"或"运营思路"），确保截图是完整详情页
-    for _ in range(5):
-        time.sleep(0.6)
-        auto.take_screenshot()
-        detail_texts = _texts(auto)
-        if any("攻略详情" in t or "运营思路" in t or "阵容详情" in t for t, _ in detail_texts):
+    if opened:
+        for _ in range(5):
+            time.sleep(0.6)
+            auto.take_screenshot()
+            detail_texts = _texts(auto)
+            if not any("攻略详情" in t or "运营思路" in t or "阵容详情" in t for t, _ in detail_texts):
+                continue
             if required_title is not None and not any(
                     _guide_title_key(t) == _guide_title_key(required_title) for t, _ in detail_texts):
                 continue
@@ -264,9 +265,17 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title
                 if not _guide_title_matches(title, actual):
                     continue
             return detail_texts, auto.screenshot.copy()
-    logger.warning("动态攻略：详情页未加载完成，跳过")
-    auto.screenshot.save(OUT_DIR / "reread_detail_fail.png")
-    _back_to_battle(auto)
+        logger.warning("动态攻略：详情页未加载完成，跳过")
+        auto.screenshot.save(OUT_DIR / "reread_detail_fail.png")
+    else:
+        logger.warning("动态攻略：无法打开选定攻略，跳过")
+    returned = _back_to_battle(auto)
+    if returned and ranked_opening and unreadable_opening_title is None and len(eligible) > 1:
+        # 本局最多再试一条。重新打开推荐列表，避免使用首选出错前的条目坐标。
+        logger.info(f"冲阶未能读取「{title}」，已回到棋盘，按本局来牌和投资重选一条攻略")
+        return _read_detail(auto, logger, excluded, climb_inventory=climb_inventory,
+                            climb_employees=climb_employees, climb_environment=climb_environment,
+                            unreadable_opening_title=title)
     return None, None
 
 
