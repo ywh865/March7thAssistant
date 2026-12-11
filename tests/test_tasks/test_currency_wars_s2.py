@@ -2873,21 +2873,22 @@ def test_shop_refresh_checks_the_displayed_price_again_before_input(monkeypatch,
     assert stage not in world.war.stage_refreshes
 
 
+@pytest.mark.parametrize("price", (0, 2))
 @pytest.mark.parametrize("second_refresh", ("fresh", "stale", "changed_quote", "changing_receipt", "unknown_node"))
-def test_climb_consecutive_paid_refreshes_require_a_confirmed_recent_shop_view(monkeypatch, world, second_refresh):
+def test_climb_consecutive_refreshes_require_a_confirmed_recent_shop_view(monkeypatch, world, price, second_refresh):
     stage = "3-7"
     button = (1618, 488)
-    controls = ("刷新", *button)
-
-    def shop(gold, quote=2, *, node=stage, captured=10):
+    def shop(catalogue, quote=price, *, node=stage, captured=10):
+        controls = ("免费刷新" if quote == 0 else "刷新", *button)
+        gold = 14 - catalogue * price
         return page(Page.SHOP, controls, stage=node, gold=gold, shop_refresh_price=quote, captured_at=captured,
-                    shop_catalog_changed=lambda previous: gold != previous.gold)
+                    shop_catalog_changed=lambda previous: catalogue != previous.catalogue, catalogue=catalogue)
 
-    opening = shop(14, captured=9.5)
-    first_pair = (shop(12, 3 if second_refresh == "changing_receipt" else 2,
-                       node=None if second_refresh == "unknown_node" else stage), shop(12))
-    live = shop(12, 3 if second_refresh == "changed_quote" else 2)
-    second_pair = (shop(10), shop(10))
+    opening = shop(0, captured=9.5)
+    first_pair = (shop(1, 3 if second_refresh == "changing_receipt" else price,
+                       node=None if second_refresh == "unknown_node" else stage), shop(1))
+    live = shop(1, 3 if second_refresh == "changed_quote" else price)
+    second_pair = (shop(2), shop(2))
     war = world.war
     war.rank_climb = True
     now = [10.5]
@@ -2908,7 +2909,7 @@ def test_climb_consecutive_paid_refreshes_require_a_confirmed_recent_shop_view(m
         receipts = iter(first_pair if len(state.clicks) == 1 else second_pair)
 
     state = drive(monkeypatch, world, opening, click, read)
-    assert war._refresh_shop(opening, 2, 0, stage) == (first_pair[1], True)
+    assert war._refresh_shop(opening, price, 0, stage) == (first_pair[1], True)
     assert war.shop_refresh_receipt == first_pair
 
     reads.clear()
@@ -2916,13 +2917,13 @@ def test_climb_consecutive_paid_refreshes_require_a_confirmed_recent_shop_view(m
         now[0] = 13
     if second_refresh == "changed_quote":
         with pytest.raises(task.CurrencyWarsActionUnready, match="已尝试 0 次"):
-            war._refresh_shop(first_pair[1], 2, 1, stage)
+            war._refresh_shop(first_pair[1], price, 1, stage)
         assert state.clicks == [(Page.SHOP, button)]
         assert war.stage_refreshes[stage] == 1
         assert war.shop_refresh_receipt is None
         return
 
-    assert war._refresh_shop(first_pair[1], 2, 1, stage) == (second_pair[1], True)
+    assert war._refresh_shop(first_pair[1], price, 1, stage) == (second_pair[1], True)
     assert state.clicks == [(Page.SHOP, button), (Page.SHOP, button)]
     assert reads == ([live] if second_refresh != "fresh" else []) + list(second_pair)
 
@@ -12748,7 +12749,7 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
     assert drags == [(first, second)] + ([(first, wearer.point)] if valid else [])
     assert state.clicks == [(Page.INVENTORY_CRAFT, confirm if valid else cancel)]
     if valid:
-        open_detail.assert_called_once_with(equipped, wearer, check_portrait=True)
+        open_detail.assert_called_once_with(equipped, wearer, check_portrait=True, reuse_verified_board=True)
         open_menu.assert_not_called()
     else:
         open_detail.assert_not_called()
@@ -13041,7 +13042,7 @@ def test_rank_climb_equips_the_confirmed_equivalent_expanded_recipe(monkeypatch,
     assert world.war._equip_climb_inventory(before, team, plan) == (equipped, True)
     assert simulated.clicks == [(Page.INVENTORY_CRAFT, confirm)]
     assert drags == [((1766, 248), (1844, 248)), ((1844, 633), core.point)]
-    verify_wearer.assert_called_once_with(equipped, core, check_portrait=True)
+    verify_wearer.assert_called_once_with(equipped, core, check_portrait=True, reuse_verified_board=True)
 
 
 @pytest.mark.parametrize("case", ("worn", "changed_unread_icon", "unknown_product", "missing_expanded_cell"))
@@ -13117,7 +13118,7 @@ def test_rank_climb_dual_core_crafts_with_two_stable_unread_items(monkeypatch, w
     if case == "worn":
         assert result == (equipped, True)
         assert drags[1:] == [((1844, 633), hysilens.point)]
-        verify_wearer.assert_called_once_with(equipped, hysilens, check_portrait=True)
+        verify_wearer.assert_called_once_with(equipped, hysilens, check_portrait=True, reuse_verified_board=True)
     else:
         assert result[1] is False
         assert len(drags) == 1

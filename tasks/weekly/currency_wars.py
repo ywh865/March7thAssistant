@@ -2824,7 +2824,7 @@ class CurrencyWars:
         labels = ("免费刷新",) if self.default_strategy else ui.SHOP_REFRESH_LABELS
         prior_receipt, self.shop_refresh_receipt = self.shop_refresh_receipt, None
         previous_shop_frame = None
-        if self.rank_climb and price > 0 and prior_receipt is not None:
+        if self.rank_climb and prior_receipt is not None:
             first, last = prior_receipt
             if last is before and first.stage == last.stage == stage:
                 previous_shop_frame = first
@@ -4602,7 +4602,9 @@ class CurrencyWars:
 
                 verified = False
                 try:
-                    detail = self._open_detail(frame, slot, check_portrait=True)
+                    # 扣料后仍按角色姓名和实穿装备复核，刚核对的同一棋盘可直接打开详情。
+                    detail = self._open_detail(frame, slot, check_portrait=True,
+                                               reuse_verified_board=board.rank_climb and not board.a820)
                     if detail.page == Page.DETAIL:
                         if not confirmed(detail):
                             fresh = self._wait(lambda f: confirmed(f) or f.page in PREP_OVERLAYS, 3)
