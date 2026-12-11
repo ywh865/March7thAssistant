@@ -12917,6 +12917,50 @@ def test_rank_climb_uses_exact_startup_gear_for_the_confirmed_jingyuan_support(m
         open_menu.assert_not_called()
 
 
+@pytest.mark.parametrize("case", (
+    "clear", "tied", "worn", "unknown_count", "unread_inventory", "unknown_item", "missing_slot",
+    "stale_identity", "failed_drag", "pending_receipt", "nonfinal",
+))
+def test_rank_climb_final_ready_gear_uses_the_board_only_for_a_clear_first_item(monkeypatch, world, case):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    healer = slot("back", 0, policy.Unit("白露", False, True, 2))
+    teammate = slot("back", 1, policy.Unit("灵砂" if case == "tied" else "真珠", False, True, 2))
+    stage = "2-2" if case == "nonfinal" else "3-7"
+    team = board(healer, teammate, stage=stage, final_node="3-7", rank_climb=True)
+    item = "掩体生成枪"
+    stock = (((1844, 248), item),)
+    if case == "unknown_item":
+        stock += (((1844, 325), None),)
+    frame = page(Page.BOARD, stage=stage, capacity=(team.used, team.capacity),
+                 card_equipment=lambda member: {"worn": 1, "unknown_count": None}.get(case, 0)
+                 if member == healer else 0,
+                 inventory_equipment=lambda: stock,
+                 climb_inventory_fully_read=lambda: case != "unread_inventory",
+                 slot_occupied=lambda point: case != "missing_slot" or point != teammate.point)
+    after = page(Page.BOARD, stage=stage, inventory_equipment=lambda: ())
+
+    def try_equip(*_):
+        if case == "pending_receipt":
+            world.war.equipment_deferred_stage = stage
+        return (frame, False) if case in ("failed_drag", "pending_receipt") else (after, True)
+
+    equip = Mock(side_effect=try_equip)
+    open_menu = Mock(side_effect=lambda current, _: current)
+    monkeypatch.setattr(world.war, "_ranked_equipment_candidates", lambda *_: (healer, teammate))
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, member: teammate.unit if case == "stale_identity"
+                        else member.unit)
+    monkeypatch.setattr(world.war, "_equip_climb_inventory", equip)
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+
+    assert world.war._equip_team(frame, team) is (after if case == "clear" else frame)
+    if case in ("clear", "failed_drag", "pending_receipt"):
+        equip.assert_called_once_with(frame, team, EquipmentOption(healer, Equipment(item), ()))
+    else:
+        equip.assert_not_called()
+    assert open_menu.called is (case not in ("clear", "pending_receipt"))
+
+
 @pytest.mark.parametrize("case", ("carry", "support", "critical", "safe", "lone_component", "stale_board"))
 def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkeypatch, world, case):
     from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption

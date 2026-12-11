@@ -28,9 +28,9 @@ from tasks.base.list_drag import drag_list
 from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
-    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, CLIMB_CRAFT_PRODUCTS, DAMAGE, DREAM_EMBLEM,
+    A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, CLIMB_CRAFT_PRODUCTS, DAMAGE, DEFENSE, DREAM_EMBLEM,
     OPENING, RECIPES, SPEED, Equipment, EquipmentOption, LIFE_RING, LIFE_RING_PARTS, LIGHT_SHIELD,
-    LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS, equipment_score,
+    LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS, SUPPORT, equipment_score,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3922,11 +3922,35 @@ class CurrencyWars:
         except OSError as error:
             log.debug(f"冲阶配装诊断截图未保存：{error}")
 
+    def _climb_final_ready_equipment(self, board, frame, inventory, candidates):
+        """终战背包只剩已识别的常规成装时，优先尝试有明确最优归属的首件装备。"""
+        ready_items = (DAMAGE | DEFENSE | SPEED | OPENING | SUPPORT) - BASIC
+        names = {name for _, name in inventory}
+        if (not board.rank_climb or board.stage != board.final_node or frame.page != Page.BOARD
+                or frame.stage != board.stage or frame.capacity != (board.used, board.capacity)
+                or len(board.field) != board.used
+                or any(slot.unit is None or slot.blocked or not frame.slot_occupied(slot.point) for slot in board.field)
+                or not names or not names <= ready_items or not frame.climb_inventory_fully_read()):
+            return None
+        counts = {slot: frame.card_equipment(slot) for slot in candidates}
+        # 这些成装的评分在角色已有装备时只会持平或降低。先按无装备算其他角色的最高可能评分。
+        options = tuple(EquipmentOption(slot, Equipment(name), ()) for slot, count in counts.items() if count != 3
+                        for name in sorted(names))
+        ranked = equipment_order(board, options)
+        if not ranked:
+            return None
+        best = ranked[0]
+        score = equipment_score(board, best)
+        if counts[best.slot] != 0 or score < 70 or (len(ranked) > 1 and score <= equipment_score(board, ranked[1])):
+            return None
+        identity = self._cached_identity(frame, best.slot)
+        return best if identity and identity.name == best.slot.unit.name else None
+
     def _equip_team(self, frame, board):
         if board.a820:
             return self._a820_equip_team(frame, board)
         started = perf_counter()
-        rounds = opened_menus = reopens = confirmed = reused = 0
+        rounds = opened_menus = reopens = confirmed = reused = direct_equips = 0
         open_seconds = return_seconds = 0.0
         skipped = {}
         reusable = {}
@@ -3935,6 +3959,7 @@ class CurrencyWars:
         empty_sample = None
         inventory_core_attempted = False
         exact_recipe_attempted = False
+        final_inventory_available = board.rank_climb and board.stage == board.final_node
 
         def return_from_menu(menu):
             nonlocal return_seconds
@@ -3999,6 +4024,24 @@ class CurrencyWars:
                                 return frame
                             # 拖放后的背包和卡位以新画面为准。
                             continue
+                if final_inventory_available:
+                    option = self._climb_final_ready_equipment(board, frame, inventory, candidates)
+                    if option:
+                        frame, equipped = self._equip_climb_inventory(frame, board, option)
+                        confirmed += int(equipped)
+                        direct_equips += int(equipped)
+                        if (frame.page != Page.BOARD or frame.stage != board.stage
+                                or self.equipment_deferred_stage == board.stage):
+                            return frame
+                        if equipped:
+                            reusable = self._equipment_reusable_options(board, inventory_frame, frame, option, reusable)
+                            continue
+                        # 回执无变化时，本轮改走推荐页，避免反复拖同一件装备。
+                        final_inventory_available = False
+                        reusable = {}
+                        inventory = frame.inventory_equipment()
+                        if not inventory:
+                            break
                 # 一件材料无法组成配方。若其余物品疑似星徽，先查看阵容优先级最高的三个有效推荐页。
                 sparse_inventory = (board.rank_climb and board.stage != board.final_node
                                     and not frame.spare_inventory_items()
@@ -4151,10 +4194,12 @@ class CurrencyWars:
                 self._save_climb_equipment_sample(*empty_sample)
             mode_name = ui.MODE_NAMES.get(self.mode, "模式未确认")
             elapsed = perf_counter() - started
-            write = log.info if board.rank_climb and (reused or elapsed >= 20) else log.debug
+            write = log.info if board.rank_climb and (direct_equips or reused or elapsed >= 20) else log.debug
             cached_summary = f"，沿用已核对推荐 {reused} 人次" if reused else ""
+            direct_summary = f"，背包直接穿戴 {direct_equips} 件" if direct_equips else ""
             write(f"货币战争 {mode_name} {board.stage} 配装扫描 {rounds} 轮（打开推荐页 {opened_menus} 次"
-                  f"{cached_summary}），重开核对尝试 {reopens} 次，确认装备更新或扣料 {confirmed} 次，用时 {elapsed:.2f} 秒")
+                  f"{cached_summary}），重开核对尝试 {reopens} 次，确认装备更新或扣料 {confirmed} 次"
+                  f"{direct_summary}，用时 {elapsed:.2f} 秒")
             if board.rank_climb and elapsed >= 20 and opened_menus:
                 log.info(f"{board.stage} 配装耗时：首扫开页 {open_seconds:.2f} 秒，首扫返回 {return_seconds:.2f} 秒")
             if board.rank_climb and elapsed >= 20 and menus_seen and not confirmed:
@@ -4175,6 +4220,9 @@ class CurrencyWars:
             option = replace(option, action=Equipment(crafted))
         frame, equipped = self._inventory_equipment_action(frame, board, option)
         if equipped:
+            if board.rank_climb and board.stage == board.final_node and not option.worn:
+                log.info(f"{board.stage} 冲阶已从背包为{option.slot.unit.name}确认首件成装「{action.name}」")
+                return frame, True
             if action.name in (LIGHT_SHIELD, LIFE_RING):
                 role, kind = "前排", "首件生存成装"
             elif action.name in ("电磁弹射器", "星航履") and not option.slot.unit.is_output:
