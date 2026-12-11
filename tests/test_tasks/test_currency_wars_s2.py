@@ -9702,7 +9702,8 @@ def test_canvas_compositions_keep_requirements_from_the_observed_guide():
     assert pursuit.emblems == ("追击星徽", "连击星徽")
 
 
-def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_path):
+@pytest.mark.parametrize("old_cache", (False, True))
+def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_path, old_cache):
     import dynamic_guide
 
     title = "【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的dot队，全试用可玩丨速升9级"
@@ -9716,9 +9717,16 @@ def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_pat
     lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), required_title=title)
 
     dynamic_guide._match_avatars.assert_called_once_with(CANVAS, back_boxes=dynamic_guide.EXTENDED_BACK_BOXES)
-    assert lineup.cores == ("卡芙卡", "海瑟音")
+    assert lineup.cores == ("海瑟音", "卡芙卡")
+    assert dict(lineup.stars) == {"海瑟音": 2, "卡芙卡": 2}
+    assert lineup.complete_guide_formation
     assert lineup.back[-1] == "千冶·刃"
     assert lineup.shop_search_level == 9
+    if old_cache:
+        cache = tmp_path / "auto_guide.json"
+        saved = dynamic_guide.json.loads(cache.read_text(encoding="utf-8"))
+        saved.update(core="卡芙卡", cores=["卡芙卡", "海瑟音"])
+        cache.write_text(dynamic_guide.json.dumps(saved), encoding="utf-8")
     assert dynamic_guide.restore_confirmed_lineup(title) == lineup
 
 
@@ -12708,7 +12716,8 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
 @pytest.mark.parametrize("case,expected", (
     ("finished", True), ("recipe", True), ("other_core_bench", True), ("boss_mixed", True),
     ("expanded_unread", False),
-    ("two_cores", False), ("unknown_card", False), ("unaccounted_card", False),
+    ("two_cores", False), ("late_two_cores", True), ("late_two_upgraded", False),
+    ("late_unknown_stars", False), ("unknown_card", False), ("unaccounted_card", False),
     ("one_star", False), ("wrong_row", False), ("already_worn", False),
     ("late", True), ("final", True), ("stale_identity", False),
 ))
@@ -12720,10 +12729,11 @@ def test_rank_climb_fast_gives_first_damage_item_to_the_only_deployed_two_star_c
     hysilens = slot("back" if case == "wrong_row" else "front", 0,
                     policy.Unit("海瑟音", True, False, 1 if case == "one_star" else 2,
                                 output=True, equipment=int(case == "already_worn")))
-    kafka = policy.Unit("卡芙卡", True, False, 1, output=True, equipment=0)
+    kafka_stars = {"late_two_upgraded": 2, "late_unknown_stars": None}.get(case, 1)
+    kafka = policy.Unit("卡芙卡", True, False, kafka_stars, output=True, equipment=0)
     support = slot("back", 1, policy.Unit("黑天鹅", False, True, 1, equipment=0))
     team_slots = [hysilens, support]
-    if case == "two_cores":
+    if case in ("two_cores", "late_two_cores", "late_two_upgraded", "late_unknown_stars"):
         team_slots.append(slot("front", 1, kafka))
     elif case == "other_core_bench":
         team_slots.append(slot("bench", 0, kafka))
@@ -12732,7 +12742,7 @@ def test_rank_climb_fast_gives_first_damage_item_to_the_only_deployed_two_star_c
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(kafka.name, hysilens.unit.name),
                      front=(kafka.name, hysilens.unit.name), back=(support.unit.name,))
     used = sum(s.zone != "bench" for s in team_slots) + int(case == "unaccounted_card")
-    stage = {"late": "3-6", "final": "3-7", "boss_mixed": "1-9"}.get(case, "1-6")
+    stage = "3-6" if case.startswith("late") else {"final": "3-7", "boss_mixed": "1-9"}.get(case, "1-6")
     team = board(*team_slots, stage=stage, used=used, capacity=5,
                  lineup=lineup, rank_climb=True, final_node="3-7")
     materials = ("折叠小刀", "轮滑鞋") if case == "recipe" else ()
@@ -14280,6 +14290,39 @@ def test_rank_climb_recovers_only_a_unique_unreadable_core_portrait(monkeypatch,
         assert team.slots[0].unit.name == FILLER.name
     else:
         assert all(s.unit is None for s in team.field)
+
+
+@pytest.mark.parametrize("actual", (None, 1, 2))
+def test_rank_climb_compares_same_name_stars_after_board_scan(monkeypatch, world, actual):
+    name = "海瑟音"
+    front = slot("front", 0, occupied=True)
+    reserve = slot("bench", 0, occupied=True)
+    spare = slot("bench", 1)
+    slots = (front, reserve, spare)
+    image = portraits((front.point, 41), (reserve.point, 42))
+    initial, final = (board_screen(image, slots, stage="3-4") for _ in range(2))
+    initial.card_stars = lambda card, **_: 1 if card.zone == "front" else 2
+    final.card_stars = lambda card, **_: actual if card.zone == "front" else 2
+    initial.card_equipment = final.card_equipment = lambda _: 0
+    world.war.rank_climb = True
+    world.war.lineup = policy.Lineup((name,), (name,), (), ((name, 2),), frozenset((name,)))
+    detail = employee(name, stage="3-4")
+
+    def navigate(state, point):
+        if point in (front.point, reserve.point):
+            state.frame = detail
+        else:
+            state.frame = final if len(state.clicks) > 2 else initial
+
+    state = drive(monkeypatch, world, initial, navigate)
+    after, loaded = world.war._read_board(state.frame)
+
+    assert after is final
+    assert loaded.slots[0].unit.stars == actual
+    moves = policy.deployment(loaded)
+    assert bool(moves) is (actual == 1)
+    if moves:
+        assert moves[0][0].point == front.point and moves[0][1].point == spare.point
 
 
 def test_board_scan_reuses_a_known_card_after_a_brightness_shift_without_waiting(monkeypatch, world):

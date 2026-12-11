@@ -460,7 +460,13 @@ def _build_lineup(title, operation, front, back, c_cards):
         if op["shop_search_level"] is None:
             op["shop_search_level"] = 9
     detected = [name for name in dict.fromkeys(c_cards) if name in front + back]
-    if main_core is not None:
+    known_dot = _guide_title_key(title) == DOT_CLIMB_GUIDE and {"海瑟音", "卡芙卡"} <= set(front)
+    if known_dot:
+        # 「海瑟音核心主C」攻略的第一张前台卡是卡芙卡。两人均保留在目标里，先凑齐，再补二星。
+        cores = ("海瑟音", "卡芙卡")
+        stars = tuple((name, 2) for name in cores)
+        stop_stars = 2
+    elif main_core is not None:
         cores = (main_core,)
         stars = ((main_core, stop_stars or 3),)
     else:

@@ -2068,6 +2068,16 @@ class CurrencyWars:
         if (self.rank_climb and self.lineup and not a820 and not (front_only or bench_only or opening_guide)
                 and frame.page == Page.BOARD):
             scanned = self._recover_climb_core_identity(frame, scanned)
+            # 同名换星须在同一张棋盘画面比较。读其他卡的详情期间，原星标动画可能已经结束。
+            if (frame.capacity == (occupied, capacity) and not frame.shop_open and not frame.preparation_banner):
+                copies = Counter(slot.unit.name for slot in scanned if slot.unit and not slot.blocked)
+                for index, slot in enumerate(scanned):
+                    if not slot.unit or slot.blocked or copies[slot.unit.name] < 2:
+                        continue
+                    identity = self._cached_identity(frame, slot) if frame.slot_occupied(slot.point) else None
+                    if identity and identity.name == slot.unit.name:
+                        stars = self._card_stars(frame, slots[index])
+                        scanned[index] = replace(slot, unit=replace(slot.unit, stars=stars))
         # 读详情会多次切换画面，统一从返回棋盘后的同一帧确认光环。
         scanned = [replace(slot, unit=replace(slot.unit, has_halo=True))
                    if slot.zone == "front" and slot.unit and frame.assigned_halo(slot.point) else slot
@@ -3618,6 +3628,11 @@ class CurrencyWars:
             if len(field) != board.used or any(slot.blocked or slot.unit is None for slot in field):
                 return None
             deployed = [slot for slot in field if board.is_core(slot.unit.name)]
+            if len(deployed) == 2 and not early:
+                # 后段双核已到齐时，角色星级须全部读清，才优先把输出装给唯一的二星以上核心。
+                if any(slot.unit.stars is None for slot in deployed):
+                    return None
+                deployed = [slot for slot in deployed if slot.unit.stars >= 2]
             if len(deployed) != 1:
                 return None
             carry = deployed[0]
@@ -3869,7 +3884,7 @@ class CurrencyWars:
             carry = self._climb_damage_recipient(board)
             if carry not in candidates:
                 carry = None
-            sole_dual_core = len(board.cores) == 2 and carry is not None
+            verified_dual_carry = len(board.cores) == 2 and carry is not None
             stable_carry = (
                 board.rank_climb and board.stage != board.final_node and board.hp == 100
                 and not board.recent_damage and len(board.cores) == 1
@@ -3898,12 +3913,12 @@ class CurrencyWars:
                                 or self.equipment_deferred_stage == board.stage):
                             return frame
                         continue
-                if carry is not None and not inventory_core_attempted and (sole_dual_core or len(inventory) in (1, 2)):
-                    # 唯一上阵的二星核心可从混合背包直接补一件输出装。单核保留原有的完整配方限制。
+                if carry is not None and not inventory_core_attempted and (verified_dual_carry or len(inventory) in (1, 2)):
+                    # 双核中唯一确认的二星输出可从混合背包补首件成装。单核沿用完整配方限制。
                     option = self._climb_inventory_option(board, frame, carry, (), inventory)
                     recipe_uses_stock = option and self._equipment_requirements(option.action) == Counter(
                         name for _, name in inventory)
-                    if option and (sole_dual_core or recipe_uses_stock):
+                    if option and (verified_dual_carry or recipe_uses_stock):
                         identity = self._cached_identity(frame, carry)
                         if identity and identity.name == carry.unit.name:
                             inventory_core_attempted = True
