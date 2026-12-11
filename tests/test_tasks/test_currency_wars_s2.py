@@ -3339,6 +3339,30 @@ def test_currency_wars_speed_is_only_clicked_once_even_without_a_receipt(monkeyp
     assert state.clicks == [(Page.BATTLE, single.battle_speed_control[1])]
 
 
+def test_climb_battle_keeps_elapsed_time_and_speed_across_watch_windows(monkeypatch, world):
+    world.war.rank_climb = True
+    world.war.last_result_stage = "3-7"
+    double, no_controls = battle_with_speed(2), battle_with_speed(2, pause=False)
+    end = page(Page.NODE_RESULT)
+    info = Mock()
+    monkeypatch.setattr(task.log, "info", info)
+    monkeypatch.setattr(task, "BATTLE_SECONDS", 6)
+    monkeypatch.setattr(task, "BATTLE_PROGRESS_SECONDS", 4)
+    started = world.now[0]
+
+    def show_settlement(state):
+        elapsed = world.now[0] - started
+        state.frame = end if elapsed >= 12 else no_controls if elapsed >= 6 else double
+
+    state = drive(monkeypatch, world, double, after_capture=show_settlement)
+    assert world.war._watch_battle(double) is no_controls
+    assert world.war._watch_battle(no_controls) is end
+    info.assert_any_call("3-7 战斗已到结算，观测耗时 12 秒，已核对 2 倍速")
+    assert any("战斗已进行 8 秒" in call.args[0] for call in info.call_args_list)
+    assert world.war.climb_battle_watch is None
+    assert not state.clicks and not state.keys
+
+
 def test_currency_wars_speed_needs_two_confirmed_single_speed_observations(monkeypatch, world):
     world.war.rank_climb = True
     world.war.last_result_stage = "3-5"

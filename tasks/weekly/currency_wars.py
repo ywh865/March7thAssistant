@@ -331,6 +331,14 @@ class ClimbFight:
         return f"前台 {describe(self.front)}，后台 {describe(self.back)}{gaps}"
 
 
+@dataclass
+class ClimbBattleWatch:
+    started: float
+    last_report: float
+    stage: str | None
+    speed_confirmed: bool = False
+
+
 @dataclass(frozen=True)
 class HaloSelection:
     stage: str
@@ -441,6 +449,7 @@ class CurrencyWars:
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         self.battle_speed_requested = False
+        self.climb_battle_watch: ClimbBattleWatch | None = None
         self.deferred_operations = set()
         self.weekly_score = None
         self._start_match_sent = False
@@ -5912,14 +5921,17 @@ class CurrencyWars:
             log.debug(f"冲阶战斗诊断截图未保存：{error}")
 
     def _watch_battle(self, frame):
-        started = time.monotonic()
-        last_report = started
+        window_started = time.monotonic()
         auto_enabled = game_option_enabled(cfg, "auto_battle_detect_enable")
         stage = frame.stage or (self.climb_last_fight.stage if self.climb_last_fight else self.last_result_stage)
+        watch = self.climb_battle_watch or ClimbBattleWatch(window_started, window_started, stage)
+        if self.rank_climb:
+            self.climb_battle_watch = watch
+            if not watch.stage:
+                watch.stage = stage
         off_frames = 0
         next_context = None
         previous_speed = None
-        speed_confirmed = False
 
         def mark_auto():
             self.battle_auto_attempts += 1
@@ -5929,19 +5941,23 @@ class CurrencyWars:
             self.battle_speed_requested = True
 
         # 游戏开着自动且战斗 HUD 始终存活时，仍有整局和单场的有界超时。
-        while (now := time.monotonic()) - started < BATTLE_SECONDS:
+        while True:
             if frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
                 break
-            if self.rank_climb and frame.page == Page.BATTLE and now - last_report >= BATTLE_PROGRESS_SECONDS:
+            now = time.monotonic()
+            if now - window_started >= BATTLE_SECONDS:
+                log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
+                return frame
+            if self.rank_climb and frame.page == Page.BATTLE and now - watch.last_report >= BATTLE_PROGRESS_SECONDS:
                 state = "游戏显示自动战斗关闭" if frame.auto_off else "等待游戏结算"
-                if stage:
-                    current_stage, percent = stage, frame.combat_percent(stage)
+                if watch.stage:
+                    percent = frame.combat_percent(watch.stage)
                 else:
-                    current_stage, percent = frame.combat_readout(CLIMB_COMBAT_STAGES) or (None, None)
+                    watch.stage, percent = frame.combat_readout(CLIMB_COMBAT_STAGES) or (None, None)
                 meter = f"，节点显示 {percent}%" if percent is not None else ""
-                speed = "，已核对 2 倍速" if speed_confirmed else ""
-                log.info(f"{current_stage or '货币战争'} 战斗已进行 {int(now - started)} 秒{meter}{speed}，{state}")
-                last_report = now
+                speed = "，已核对 2 倍速" if watch.speed_confirmed else ""
+                log.info(f"{watch.stage or '货币战争'} 战斗已进行 {int(now - watch.started)} 秒{meter}{speed}，{state}")
+                watch.last_report = now
             if frame.page != Page.BATTLE:
                 off_frames = 0
                 previous_speed = None
@@ -5966,35 +5982,37 @@ class CurrencyWars:
             else:
                 next_context = None
                 off_frames = 0
-                if self.rank_climb and auto_enabled and not speed_confirmed:
+                if self.rank_climb and auto_enabled and not watch.speed_confirmed:
                     control = frame.battle_speed_control
                     if (control is not None and previous_speed is not None and control[0] == previous_speed[0]
                             and max(abs(control[1][0] - previous_speed[1][0]),
                                     abs(control[1][1] - previous_speed[1][1])) <= 4):
                         speed, target = control
                         if speed == 2:
-                            speed_confirmed = True
-                            log.info(f"{stage or '货币战争'} 战斗已确认 2 倍速")
+                            watch.speed_confirmed = True
+                            log.info(f"{watch.stage or '货币战争'} 战斗已确认 2 倍速")
                         elif not self.battle_speed_requested:
                             try:
                                 self._tap(frame, target, enable_speed=True, before_click=mark_speed_requested)
                             except CurrencyWarsActionUnready as error:
                                 log.debug(f"倍速输入尚未发出：{error}")
                     previous_speed = control
-                    if not speed_confirmed and not self.climb_battle_sampled and now - started >= 15:
-                        self._save_climb_battle_sample(frame, stage)
+                    if not watch.speed_confirmed and not self.climb_battle_sampled and now - watch.started >= 15:
+                        self._save_climb_battle_sample(frame, watch.stage)
             time.sleep(1)
             frame = self._observe()
-        else:
-            log.warning("当前战斗耗时较长，重新读取战斗与结算画面")
-            return frame
-        if self.rank_climb and stage and frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
-            multiplier = "，已核对 2 倍速" if speed_confirmed else ""
-            log.info(f"{stage} 战斗已到结算，观测耗时 {time.monotonic() - started:.0f} 秒{multiplier}")
+        if self.rank_climb and frame.page in (Page.NODE_RESULT, Page.MATCH_RESULT):
+            multiplier = "，已核对 2 倍速" if watch.speed_confirmed else ""
+            log.info(f"{watch.stage or '货币战争'} 战斗已到结算，观测耗时 "
+                     f"{time.monotonic() - watch.started:.0f} 秒{multiplier}")
+        self._reset_battle_watch()
+        return frame
+
+    def _reset_battle_watch(self):
         self.battle_auto_attempts = 0
         self.battle_auto_retry_at = None
         self.battle_speed_requested = False
-        return frame
+        self.climb_battle_watch = None
 
     def _investment_value(self, effect):
         """衡量能在后续战斗生效的收益，并给高难启动和保命留出优先级。"""
@@ -8405,9 +8423,7 @@ class CurrencyWars:
         self.climb_pending_merges.clear()
         self.climb_first_hp_drop = None
         self.climb_last_fight = None
-        self.battle_auto_attempts = 0
-        self.battle_auto_retry_at = None
-        self.battle_speed_requested = False
+        self._reset_battle_watch()
         self._reset_supply()
         self.deferred_operations.clear()
         self.halo_excluded.clear()
@@ -8549,9 +8565,7 @@ class CurrencyWars:
                     prepare_failures = 0
                     preparation_fallbacks = 0
                     if frame.page in BOARD_PAGES:
-                        self.battle_auto_attempts = 0
-                        self.battle_auto_retry_at = None
-                        self.battle_speed_requested = False
+                        self._reset_battle_watch()
                     log.info(f"货币战争节点 {stage}")
                 if frame.page in (Page.BATTLE, Page.NODE_RESULT, Page.MATCH_RESULT, Page.TIMED_SHOP):
                     # 游戏内倒计时、战斗和结算有各自的时限，仍受任务总预算约束。
