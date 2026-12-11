@@ -9440,6 +9440,43 @@ def test_rank_guide_final_shop_converts_unspent_gold_into_a_field_upgrade():
         assert policy.shop_purchase(unchanged, (offer,)) is None
 
 
+def test_rank_final_shop_strengthens_a_deployed_unit_missing_from_guide():
+    carry = policy.Unit("希露瓦", True, False, 2, output=True, equipment=3)
+    bridge = replace(CORE, stars=1, equipment=1)
+    lineup = policy.Lineup((carry.name,), (carry.name,), ("乱破",), ((carry.name, 2),),
+                           frozenset((carry.name,)))
+    field = (slot("front", 0, carry), slot("back", 0, bridge))
+    reserve = (slot("bench", 0), slot("bench", 1))
+    final = board(*field, *reserve, lineup=lineup, rank_climb=True, stage="3-7", final_node="3-7",
+                  hp=48, level=9, gold=25, used=2, capacity=2)
+    offer = policy.Offer(bridge.name, 1, (100, 100), 0, back=True)
+
+    assert policy.should_refresh(final, 2, 0, experience_price=4)
+    assert policy.shop_purchase(replace(final, gold=23), (offer,)) == offer
+    assert not policy.should_refresh(replace(final, gold=3), 2, 0)
+    assert policy.shop_purchase(replace(final, gold=1), (offer,)) is None
+    assert not policy.should_refresh(replace(final, slots=(*field, reserve[0])), 2, 0)
+
+    duplicate = slot("bench", 0, replace(bridge, equipment=0))
+    surplus = slot("bench", 1, replace(FILLER, equipment=0))
+    pair = replace(final, slots=(*field, duplicate, surplus))
+    assert policy.has_merge_pair(pair)
+    assert policy.should_refresh(pair, 2, 0)
+    assert policy.shop_purchase(replace(pair, deployment_deferred=True), (offer,)) == offer
+    assert policy.merge_purchase(pair, offer)
+    assert policy.off_roster_bench(pair) == (surplus,)
+    assert policy.disposable_bench(pair) == (surplus,)
+    assert policy.overflow_reserves(pair) == (surplus,)
+
+    for unchanged in (replace(final, stage="3-6"), replace(final, rank_climb=False),
+                      replace(final, slots=(field[0], replace(field[1], unit=replace(bridge, stars=2)), *reserve)),
+                      replace(final, slots=(field[0], replace(field[1], unit=replace(bridge, stars=None)), *reserve)),
+                      replace(final, slots=(field[0], replace(field[1], blocked=True), *reserve)),
+                      replace(final, slots=(field[0], *reserve, slot("bench", 2, bridge)))):
+        assert not policy.should_refresh(unchanged, 2, 0)
+        assert policy.shop_purchase(unchanged, (offer,)) is None
+
+
 def test_rank_last_chance_search_reserves_purchase_gold_for_a_field_pair():
     core = replace(CORE, stars=2)
     aglaea = policy.Unit("阿格莱雅", True, False, 1, cost=5)

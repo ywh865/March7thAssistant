@@ -2144,17 +2144,18 @@ def _high_purchase(board: Board, offers: tuple[Offer, ...], experience_price: in
             continue
         preferred = name in preferences
         stabilizing = stabilize is not None and name == stabilize[0]
-        if not preferred and not stabilizing and name in board.sold_reserves:
+        upgrades_final_field = name in final_upgrades and offer.stars == 1
+        if not (preferred or stabilizing or upgrades_final_field) and name in board.sold_reserves:
             skip(offer, "本节点已出售此过渡角色")
             continue
-        if board.rank_climb and board.deployment_deferred and not preferred and not stabilizing:
+        if board.rank_climb and board.deployment_deferred and not (preferred or stabilizing or upgrades_final_field):
             skip(offer, "本节点部署暂缓，跳过无法立即上阵的过渡角色")
             continue
         unit = _potential_offer(board, offer)
         if offer.stars > 1 and offer.stars > best_star and can_deploy and (board.is_core(name) or preferred):
             value = 139 if board.is_core(name) else 105
         elif copies:
-            if name in final_upgrades:
+            if upgrades_final_field:
                 target = max(2, targets.get(name, 2))
             elif stabilizing:
                 target = 2
@@ -2664,16 +2665,15 @@ def _climb_checkpoint_pair(board: Board) -> Offer | None:
 
 def _climb_final_upgrade_costs(board: Board, offers: tuple[Offer, ...] | None = None, *,
                                open_bench: int | None = None) -> dict[str, int]:
-    """冲阶终战的额外搜牌目标：给已上阵的一星攻略角色补二星。"""
+    """冲阶终战为实际在阵的一星角色预留补二星的买牌预算。"""
     if not board.rank_climb or board.stage != board.final_node or board.a820 or board.lineup is None:
         return {}
     if open_bench is None:
         open_bench = len(board.empty_bench)
-    preferences = board.lineup.preferences
     budgets = {}
     for slot in board.field:
         unit = slot.unit
-        if not unit or slot.blocked or unit.stars != 1 or unit.name not in preferences:
+        if not unit or slot.blocked or unit.stars != 1:
             continue
         name = unit.name
         if name in SPECIAL:
@@ -2984,6 +2984,7 @@ def off_roster_bench(board: Board) -> tuple[Slot, ...]:
     if board.rank_climb and board.deployment_deferred and board.has_bench_space:
         return ()  # 有备战位时保留过渡牌，下一节点可重新尝试部署。
     roster = set(board.lineup.preferences)
+    roster.update(_climb_final_upgrade_costs(board))
     if stabilize := _climb_early_upgrade(board):
         roster.add(stabilize[0])
     outsiders = [slot for slot in board.slots
@@ -3013,6 +3014,7 @@ def disposable_bench(board: Board, *, kept: dict[Slot, str] | None = None) -> tu
     if board.lineup is None:
         return ()
     preferred = set(board.lineup.preferences)
+    final_upgrades = _climb_final_upgrade_costs(board)
     if stabilize := _climb_early_upgrade(board):
         preferred.add(stabilize[0])
     special = SPECIAL | {"昔涟", "砂金·戏浪"}
@@ -3031,6 +3033,8 @@ def disposable_bench(board: Board, *, kept: dict[Slot, str] | None = None) -> tu
             reason = "星级未确认" if unit.stars is None else "常规清理仅考虑一星卡"
         elif unit.name in preferred:
             reason = "阵容偏好保护"
+        elif unit.name in final_upgrades:
+            reason = "终战在阵对子保护"
         elif unit.name in special:
             reason = "特殊角色保护"
         else:
@@ -3213,6 +3217,7 @@ def overflow_reserves(board: Board) -> tuple[Slot, ...]:
                       or _needs_copy(board, name, target, _owned(board, name))}
     if stabilize := _climb_early_upgrade(board):
         protected |= {stabilize[0]}
+    protected |= _climb_final_upgrade_costs(board).keys()
     choices = [
         slot for slot in board.slots
         if (slot.zone == "bench" and not slot.blocked and slot.unit
