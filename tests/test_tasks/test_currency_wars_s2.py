@@ -13401,7 +13401,8 @@ def test_rank_climb_checks_equipment_only_for_roles_allowed_in_their_row(world):
                                       "same_unknown_icon", "shifted_unknown_icon", "changed_unknown_icon",
                                       "unknown_craft_name", "unknown_craft_material", "unknown_worn_name",
                                       "known_recipe", "conflicting_recipe", "unconfirmed_spend",
-                                      "expanded_known", "expanded_to_single_column", "expanded_unread"))
+                                      "expanded_known", "expanded_to_single_column", "expanded_unread",
+                                      "expanded_unread_changed"))
 def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, change):
     from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
 
@@ -13440,13 +13441,13 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
     if change and change.startswith("expanded_"):
         extras = ("幸运星", "以太钻头", "量产型装甲", "生命之花", "反重力皮靴")
         if change != "expanded_to_single_column":
-            extras += (None if change == "expanded_unread" else "生命之花",)
+            extras += (None if change.startswith("expanded_unread") else "生命之花",)
         initial += extras
         remaining += extras
     before = frame((*initial, None) if unknown_stock else initial, False)
     after = frame((*remaining, None) if unknown_stock else remaining, change != "no_receipt",
                   stage="1-4" if change == "new_stage" else team.stage,
-                  icon_color=175 if change == "changed_unknown_icon" else 90)
+                  icon_color=175 if change in ("changed_unknown_icon", "expanded_unread_changed") else 90)
     if change == "overflow":
         after.spare_inventory_items = lambda: ((1767, 248),)
     if change == "portrait":
@@ -13457,7 +13458,7 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
         after.crop = lambda box: np.roll(icon + 3, shift=(2, -3), axis=(0, 1))
 
     kept = (None, "same_unknown_icon", "shifted_unknown_icon", "unknown_craft_name", "unknown_worn_name",
-            "known_recipe", "expanded_known", "expanded_to_single_column")
+            "known_recipe", "expanded_known", "expanded_to_single_column", "expanded_unread")
     expected = {healer: (weapon,)} if change in kept else {}
     assert world.war._equipment_reusable_options(team, before, after, crafted, scanned) == expected
 

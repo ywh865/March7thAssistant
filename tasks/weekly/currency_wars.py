@@ -3615,13 +3615,14 @@ class CurrencyWars:
                 or after.stage != board.stage or before.capacity != (board.used, board.capacity)
                 or after.capacity != before.capacity):
             return {}
-        # 扩列全部识别后也可以按扣料前后的库存核对，格子移动不影响材料计数。
-        if any(frame.spare_inventory_items() and not frame.climb_inventory_fully_read() for frame in (before, after)):
-            return {}
         spent = CurrencyWars._equipment_requirements(equipped.action)
         if not spent:
             return {}
         before_items, after_items = before.inventory_equipment(), after.inventory_equipment()
+        # 扩列的每个物品都必须纳入核对。未知名称的物品由下方逐件比对图像。
+        if (not CurrencyWars._climb_inventory_layout_read(before, before_items)
+                or not CurrencyWars._climb_inventory_layout_read(after, after_items)):
+            return {}
         prior = Counter(name for _, name in before_items if name is not None)
         remaining = Counter(name for _, name in after_items if name is not None)
         if spent - prior or prior - spent != remaining:
