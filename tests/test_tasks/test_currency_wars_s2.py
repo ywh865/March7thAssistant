@@ -9712,18 +9712,25 @@ def test_dynamic_guide_skips_defeated_title_in_the_recommendation_list(monkeypat
     assert click.call_args_list[1].args[1] == (70, 365, 160, 395)
 
 
-@pytest.mark.parametrize(("inventory", "expected"), (
-    ((), "景元"),
-    (("追击星徽",), "景元"),
-    (("追击星徽", "追击星徽"), "希露瓦"),
+@pytest.mark.parametrize(("inventory", "employees", "environment", "score", "expected"), (
+    ((), (), "追击邀请", None, "景元"),
+    (("追击星徽",), (), None, None, "景元"),
+    (("追击星徽",), (), "追击邀请", -1, "景元"),
+    (("追击星徽",), ("希露瓦",), None, -1, "景元"),
+    (("追击星徽", "追击星徽"), (), None, 6, "希露瓦"),
 ))
-def test_climb_guide_requires_two_observed_emblems_to_prefer_seven_followup(inventory, expected):
+def test_climb_guide_requires_two_observed_emblems_to_prefer_seven_followup(
+    inventory, employees, environment, score, expected,
+):
     from dynamic_guide import _climb_guide_priority
 
     choices = ("【1巡海游侠7追击】希露瓦|速升9级", "【6欢愉3星核猎手】欢愉狼尊主C",
                "【1巡海游侠4召唤】景元|速升9级")
+    ranked = {title: _climb_guide_priority(title, inventory, employees=employees, environment=environment)[0]
+              for title in choices}
 
-    assert expected in max(choices, key=lambda title: _climb_guide_priority(title, inventory)[0])
+    assert ranked[choices[0]] == score
+    assert expected in max((title for title in choices if ranked[title] is not None), key=ranked.__getitem__)
 
 
 def test_climb_prioritizes_verified_jingliu_and_playable_serval_transition():

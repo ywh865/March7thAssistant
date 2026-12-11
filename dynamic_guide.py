@@ -143,10 +143,11 @@ def _climb_guide_priority(title, inventory, *, employees=(), environment=None):
         if _guide_title_matches(title, DOT_CLIMB_GUIDE):
             return 3, "本机已有海瑟音与卡芙卡胜局"
     if title.startswith("【1巡海游侠7追击】希露瓦"):
-        # 这套攻略的 7 追击需要两枚星徽。未确认时保留为备选，允许按攻略过渡。
         if inventory.count("追击星徽") >= 2:
             return 6, "已识别两枚追击星徽"
-        return -1, "尚未确认两枚追击星徽，按过渡阵容评估"
+        if "追击星徽" in inventory and (environment == "追击邀请" or "希露瓦" in employees):
+            return -1, "已确认一枚追击星徽和适配开局，七追击留作过渡备选"
+        return None, "追击星徽和开局条件不足，切换其他可用阵容"
     if title.startswith("【4少女乐队4连击】") and ("希露瓦" in title or "加大电量往里电" in title):
         if "希露瓦" in employees and "连击星徽" in inventory:
             return 7, "已有希露瓦和连击星徽，优先用少女乐队过渡"
