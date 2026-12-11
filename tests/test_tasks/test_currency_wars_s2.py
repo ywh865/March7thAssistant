@@ -10666,6 +10666,41 @@ def test_climb_handoff_resumes_across_board_overlays(monkeypatch, world, start_p
     assert state.keys == [(Page.BOARD, "esc")]
 
 
+def test_climb_handoff_resolves_a_confirmed_weapon_box_before_resuming(monkeypatch, world):
+    import dynamic_guide
+
+    title = dynamic_guide.JINGYUAN_CLIMB_GUIDE
+    lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    monkeypatch.setattr(dynamic_guide, "restore_confirmed_lineup", lambda _: lineup)
+    pistol = (590, 332)
+    weapon_box = Frame(CANVAS, labels(("简易武装箱", 1028, 64), ("请选择1个", 1027, 102),
+                                     ("1-9", 300, 110), ("和平手枪", *pistol), ("查看详情", 590, 392)))
+    blurred = page(Page.CHOICE, ("请选择1个", 1027, 102), stage="1-9", choice="简易武装箱")
+    assert world.war._climb_live_handoff_ready(weapon_box)
+    assert not world.war._climb_live_handoff_ready(blurred)
+    ready = page(Page.BOARD, stage="1-9", capacity=(5, 5))
+    prompt = active_match_exit_dialog()
+    menu = mode(("继续对局", 1692, 961))
+    menu.__dict__.update(menu_mode="normal", unfinished_match=True)
+    routes = {(weapon_box, pistol): ready, (prompt, (1188, 744)): menu, (menu, (1692, 961)): ready}
+    state = drive(monkeypatch, world, weapon_box, lambda s, p: setattr(s, "frame", routes[s.frame, p]))
+
+    def escape(key):
+        assert state.frame is ready and key == "esc"
+        state.frame = prompt
+
+    def play(current):
+        assert current is ready and world.war.mode_confirmed and world.war.mode == "normal"
+        assert world.war.lineup is lineup and world.war.climb_plan_title == title
+        raise task._CurrencyWarsRankReached
+
+    world.auto.press_key.side_effect = escape
+    monkeypatch.setattr(world.war, "_play_with_restarts", play)
+
+    assert world.war.start(climb=True, handoff_guide=title)
+    assert state.clicks == [(Page.CHOICE, pistol), (prompt.page, (1188, 744)), (Page.MODES, (1692, 961))]
+
+
 @pytest.mark.parametrize("has_guide", (True, False))
 @pytest.mark.parametrize("start_at_notice", (False, True))
 def test_climb_opening_handoff_handles_late_partner_reveal(monkeypatch, world, has_guide, start_at_notice):

@@ -1455,6 +1455,10 @@ class CurrencyWars:
                 # 开局投资环境没有返回棋盘按钮，选牌后再核对原对局的标准博弈存档。
                 log.info("冲阶接管已确认开局投资环境，选择后核对原对局存档")
                 frame = self._choose_investment(frame)
+            elif (self.rank_climb and expected_mode == "normal" and self.climb_handoff_title
+                  and self._climb_live_weapon_box(frame)):
+                log.info(f"{frame.stage} 冲阶接管已确认「{frame.choice}」，完成奖励选择后核对存档")
+                frame = self._choose(frame)
             elif frame.page == Page.INVENTORY_CRAFT:
                 frame = self._close_inventory_craft(frame)
             elif frame.page == Page.HALO:
@@ -1599,9 +1603,15 @@ class CurrencyWars:
         return (frame.page in (Page.BOARD, Page.INVENTORY_CRAFT, Page.HALO, Page.SHOP, Page.PREP_COLLAPSED)
                 or (frame.page in (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT) and frame.stage and frame.capacity)
                 or self._climb_opening_ready(frame)
+                or self._climb_live_weapon_box(frame)
                 or self._a820_choice_board_return(frame) is not None
                 or self._a820_saved_reveal_ready(frame) or self._native_exit_prompt(frame)
                 or self._a820_node_result_ready(frame))
+
+    @staticmethod
+    def _climb_live_weapon_box(frame):
+        return bool(frame.page == Page.CHOICE and frame.stage and frame.choice in ui.WEAPON_BOXES
+                    and frame.has("请选择1个", "请选择一个", area=ui.ITEM_SELECTION) and frame.item_cards())
 
     def _check_climb_advantages(self, frame):
         def entry(f):
