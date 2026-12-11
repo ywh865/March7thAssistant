@@ -4733,13 +4733,14 @@ def test_climb_dismissal_reuses_only_a_fresh_menu_frame_and_reads_the_receipt(mo
     assert observations == ([Page.BOARD] if fresh else [kind])
 
 
+@pytest.mark.parametrize("kind", (Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT))
 @pytest.mark.parametrize(("initial_stage", "current_stage", "can_dismiss"), (
     ("2-7", "2-7", True), ("2-7", None, True), (None, "2-7", True), ("2-7", "3-1", False),
 ))
-def test_climb_closes_detail_after_rechecking_page_with_animated_background(
-        monkeypatch, world, initial_stage, current_stage, can_dismiss):
-    old = page(Page.DETAIL, stage=initial_stage)
-    current = page(Page.DETAIL, stage=current_stage)
+def test_climb_dismissal_rechecks_menu_with_animated_background(
+        monkeypatch, world, kind, initial_stage, current_stage, can_dismiss):
+    old = page(kind, stage=initial_stage)
+    current = page(kind, stage=current_stage)
     current.image = CANVAS.copy()
     ImageDraw.Draw(current.image).rectangle((0, 0, 32, 30), fill=(223, 208, 244))
     after = page(Page.BOARD, stage=current_stage)
@@ -4747,14 +4748,15 @@ def test_climb_closes_detail_after_rechecking_page_with_animated_background(
     war.rank_climb = True
     state = drive(monkeypatch, world, old, lambda state, _: setattr(state, "frame", after))
     state.frame = current
+    close = war._close_equipment if kind == Page.EQUIPMENT else war._close_detail
 
     assert not current.same_control(task.POINTER_REST, old, task.POINTER_REST)
     if can_dismiss:
-        assert war._close_detail(old) is after
-        assert state.clicks == [(Page.DETAIL, task.POINTER_REST)]
+        assert close(old) is after
+        assert state.clicks == [(kind, task.POINTER_REST)]
     else:
         with pytest.raises(task.CurrencyWarsActionUnready, match="已尝试 0 次"):
-            war._close_detail(old)
+            close(old)
         assert not state.clicks
 
 

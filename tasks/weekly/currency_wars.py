@@ -4720,9 +4720,16 @@ class CurrencyWars:
         raise CurrencyWarsError("装备推荐层仍未关闭，已保留当前页面")
 
     def _close_equipment(self, frame):
-        return self._click_to(frame, lambda f: (12, 12),
+        def same_recommendation(f):
+            # 关闭时点击面板外；左上角的动画像素不是推荐面板的控件。
+            return (f.page == frame.page == Page.EQUIPMENT
+                    and (not frame.stage or not f.stage or f.stage == frame.stage))
+
+        return self._click_to(frame, lambda f: POINTER_REST,
                               lambda f: f.page in (Page.DETAIL, Page.BOARD) or f.page in PREP_OVERLAYS,
-                              "未退出装备推荐", seconds=8, reuse_navigation_frame=self.rank_climb)
+                              "未退出装备推荐", seconds=8, reuse_navigation_frame=self.rank_climb,
+                              track_control=not self.rank_climb,
+                              same_view=same_recommendation if self.rank_climb else None)
 
     def _open_equipment(self, frame, slot, *, keep_full_detail=False):
         stage = frame.stage
