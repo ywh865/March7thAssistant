@@ -26,10 +26,12 @@ LIGHT_SHIELD = "光能盾牌"
 LIGHT_SHIELD_PARTS = ("光能电池", "量产型装甲")
 LIFE_RING = "生命之环"
 LIFE_RING_PARTS = ("生命之花", "生命之花")
+PERPETUAL_MOTION = "永动机"
+PERPETUAL_MOTION_PARTS = ("光能电池", "光能电池")
 RED_EYE = "杀红眼"
 RED_EYE_PARTS = ("折叠小刀", "生命之花")
 # 这些成装在标准博弈背包里必须识别到成品，不能只靠材料猜结果。
-CLIMB_CRAFT_PRODUCTS = {ORBITAL_CANNON, LIGHT_SHIELD, RED_EYE}
+CLIMB_CRAFT_PRODUCTS = {ORBITAL_CANNON, LIGHT_SHIELD, PERPETUAL_MOTION, RED_EYE}
 A820_EMBLEMS = {
     "连击星徽": (COMBO_MEMBERS, (2, 4, 6, 8)),
     "奇兽花园星徽": (A820_GARDEN, (3,)),
@@ -48,6 +50,7 @@ RECIPES = {frozenset(parts): name for parts, name in {
     ("和平手枪", "生命之花"): "掩体生成枪",
     ORBITAL_CANNON_PARTS: ORBITAL_CANNON,
     LIFE_RING_PARTS: LIFE_RING,
+    PERPETUAL_MOTION_PARTS: PERPETUAL_MOTION,
     ("生命之花", "量产型装甲"): "痛觉阻断芯片",
     ("折叠小刀", "量产型装甲"): "信心注入器",
     ("幸运星", "折叠小刀"): "高周波电锯",
@@ -56,7 +59,6 @@ RECIPES = {frozenset(parts): name for parts, name in {
 }.items()}
 A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("幸运星", "光能电池"): "冷笑话引擎",
-    ("光能电池", "光能电池"): "永动机",
     ("以太钻头", "以太钻头"): "虫洞掘进钻头",
     ("以太钻头", "光能电池"): "行星钻地弹",
     ("以太钻头", "和平手枪"): "斩首行动",

@@ -166,6 +166,7 @@ LINEUPS = {
 EQUIPMENT_FOCUS = {HIGH_ANAXA: frozenset((CORE, "昔涟", BACK_LEAD))}
 EQUIPMENT_SPREAD_HP = 80
 CLIMB_EARLY_REFRESH_LIMIT = 2
+CLIMB_POPULATION_RECRUIT_RESERVE = 8
 CLIMB_LAST_CHANCE_REFRESH_LIMIT = 12
 CLIMB_FINAL_REFRESH_LIMIT = 32
 CLIMB_LATE_CARRY_COSTS = {"阿格莱雅": 5}
@@ -1343,9 +1344,35 @@ def _late_expansion_can_recruit(board: Board, price: int | None) -> bool:
         return False
     if not (plane == 3 and board.level in (6, 7, 8) or board.level < _climb_population_floor(board)):
         return False
-    recruit_reserve = 8  # 给升人口后的刷新和招募留出费用。
-    return (board.gold >= purchases * price + _experience_reserve(board) + recruit_reserve
+    return (board.gold >= purchases * price + _experience_reserve(board) + CLIMB_POPULATION_RECRUIT_RESERVE
             and any(s.zone != "bench" and not s.occupied and not s.blocked for s in board.slots))
+
+
+def climb_midgame_population_reserve(board: Board, experience_price: int | None) -> int | None:
+    """第二位面六人口掉血时，判断升七能否补人，并返回额外招募预算。"""
+    lineup = board.lineup
+    plane, node, final = _progress(board)
+    if (not board.rank_climb or lineup is None or board.a820 or plane != 2 or final
+            or (plane, node) < lineup.level_from or board.level != 6 or experience_price != 4
+            or not board.purchases_to_level or board.used != board.capacity or not board.front_count
+            or board.deployment_deferred or board.hp is None or board.recent_damage < 8
+            or _climb_under_lethal_pressure(board) or not board.core_ready
+            or _guide_search_checkpoint(board) is not None):
+        return None
+    if _open_field_count(board):
+        return 0
+    if not board.has_bench_space:
+        return None
+    open_rows = {slot.zone for slot in board.slots
+                 if slot.zone != "bench" and not slot.occupied and not slot.blocked}
+    owned = {slot.unit.name for slot in board.slots if slot.occupied and not slot.blocked and slot.unit}
+    for name in lineup.preferences:
+        if name in owned or name in SPECIAL or name in board.rejected_recruits:
+            continue
+        offer = Offer(name, COSTS.get(name, 5), (0, 0), 0, name in lineup.front, name in lineup.back)
+        if any(_can_deploy_to(board, _potential_offer(board, offer), zone) for zone in open_rows):
+            return CLIMB_POPULATION_RECRUIT_RESERVE
+    return None
 
 
 def _can_expand(board: Board, price: int | None) -> bool:
@@ -1362,6 +1389,8 @@ def _can_expand(board: Board, price: int | None) -> bool:
             return False
         if _guide_search_checkpoint(board) is not None:
             return False
+        if climb_midgame_population_reserve(board, price) is not None:
+            return True
         # 攻略要求先升级商店时，满编后也可以先升级，再补新打开的位置。
         search_level = board.lineup.shop_search_level if board.lineup else None
         if search_level is not None and board.level < search_level:
@@ -1490,6 +1519,9 @@ def _experience_reserve(board: Board) -> int:
         return 0
     if board.level == 8 and (carry_cost := _climb_late_carry_cost(board)) is not None:
         return carry_cost + CLIMB_LATE_CARRY_SEARCH_RESERVE
+    population_reserve = climb_midgame_population_reserve(board, 4)
+    if population_reserve:
+        return population_reserve
     pressure = _quality_pressure(board)
     if board.hp is not None and board.hp <= 45:
         return 2 if pressure >= 3 else 0
@@ -2735,6 +2767,26 @@ def _high_refresh(board: Board, price: int, refreshes: int, experience_price: in
         if (board.gold >= price + budget + _climb_early_reserve(board)
                 and (_field_merge_ready(_owned(board, name)) or not should_buy_exp(board, experience_price))):
             return True
+    if price > 0 and climb_midgame_population_reserve(board, experience_price) is not None:
+        if refreshes >= CLIMB_EARLY_REFRESH_LIMIT:
+            return False
+        # 保留差一张即可补强的短搜。升级已经可支付时，短搜还要留得下升级及招募预算。
+        reserve = _upgrade_budget(board, experience_price)
+        available = board.gold - price
+        if reserve is not None and board.gold >= reserve:
+            available -= reserve
+        for slot in board.field:
+            unit = slot.unit
+            if slot.blocked or unit is None or unit.name in SPECIAL or unit.name in board.rejected_recruits:
+                continue
+            cost = COSTS.get(unit.name, unit.cost)
+            if (cost is None or not 1 <= cost < 5 or available < cost
+                    or not _field_merge_ready(_owned(board, unit.name))):
+                continue
+            offer = Offer(unit.name, cost, (0, 0), 0, unit.front, unit.back)
+            if _high_purchase(replace(board, gold=board.gold - price), (offer,), experience_price, None) == offer:
+                return True
+        return False
     if not board.has_bench_space and not final_upgrades:
         return False
     urgent = board.hp is not None and board.hp <= 55

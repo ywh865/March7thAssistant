@@ -30,7 +30,8 @@ from tasks.weekly import currency_wars_strategy as strategy
 from tasks.weekly.currency_wars_equipment import (
     A820_CORE_GEAR, A820_GUIDE_LOADOUT, BASIC, BLUE_DIAMOND, CLIMB_CRAFT_PRODUCTS, DAMAGE, DEFENSE, DREAM_EMBLEM,
     OPENING, RECIPES, SPEED, Equipment, EquipmentOption, LIFE_RING, LIFE_RING_PARTS, LIGHT_SHIELD,
-    LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS, RED_EYE, RED_EYE_PARTS, SUPPORT, equipment_score,
+    LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS, PERPETUAL_MOTION, PERPETUAL_MOTION_PARTS,
+    RED_EYE, RED_EYE_PARTS, SUPPORT, equipment_score,
     a820_inventory_options, a820_reforge_target,
     a820_reward_score, equipment_order,
 )
@@ -3885,6 +3886,20 @@ class CurrencyWars:
                 identity = self._cached_identity(frame, support)
                 if identity and identity.name == support.unit.name:
                     return EquipmentOption(support, startup_action, ())
+        if stock == Counter(PERPETUAL_MOTION_PARTS):
+            # 两枚电池是唯一配方。优先给攻略阵容中确认二星、空装备的充能辅助。
+            for name in ("昔涟", "爻光"):
+                if not board.lineup or name not in board.lineup.front + board.lineup.back:
+                    continue
+                for slot in candidates:
+                    if (slot.unit.name != name or (slot.unit.stars or 0) < 2 or slot.zone == "bench"
+                            or slot.blocked or not strategy._zone_allowed(board, slot.unit, slot.zone)
+                            or not frame.slot_occupied(slot.point) or frame.card_equipment(slot) != 0):
+                        continue
+                    identity = self._cached_identity(frame, slot)
+                    if identity and identity.name == name:
+                        return EquipmentOption(slot, Equipment(PERPETUAL_MOTION, PERPETUAL_MOTION_PARTS), ())
+            return None
         under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
                           or board.hp is not None and board.hp <= 60)
         shield_pressure = under_pressure or (board.hp is not None and board.hp <= 65 and board.recent_damage > 0)
@@ -4235,7 +4250,7 @@ class CurrencyWars:
                 return frame, True
             if action.name in (LIGHT_SHIELD, LIFE_RING):
                 role, kind = "前排", "首件生存成装"
-            elif action.name in ("电磁弹射器", "星航履") and not option.slot.unit.is_output:
+            elif action.name in ("电磁弹射器", "星航履", PERPETUAL_MOTION) and not option.slot.unit.is_output:
                 role, kind = "启动辅助", "首件启动装"
             else:
                 role = ("后台输出" if action.name == ORBITAL_CANNON else

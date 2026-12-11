@@ -9679,6 +9679,28 @@ def test_rank_fast_nine_stabilizes_one_cheap_output_after_observed_damage():
     assert not policy.should_refresh(replace(critical, hp=36, recent_damage=0), 2, 2, experience_price=4)
 
 
+def test_rank_climb_saves_second_plane_population_budget_after_damage():
+    lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    field = (
+        slot("front", 0, CORE),
+        slot("front", 1, replace(FILLER, stars=2)),
+        slot("front", 2, replace(SPARKLE, stars=1)),
+        slot("back", 0, BAILU),
+        slot("back", 1, CER),
+        slot("back", 2, replace(SUNDAY, stars=1)),
+    )
+    extra = slot("back", 3)
+    team = board(*field, extra, slot("bench", 0), slot("bench", 1), slot("bench", 2),
+                 lineup=lineup, stage="2-2", final_node="3-7", used=6, capacity=6,
+                 level=6, exp=(12, 40), gold=23, hp=52, recent_damage=15, rank_climb=True)
+
+    assert policy.climb_midgame_population_reserve(team, 4) == 8
+    assert not policy.should_buy_exp(team, 4)
+    assert not policy.should_refresh(team, 2, 0, experience_price=4)
+    assert policy.should_buy_exp(replace(team, gold=36), 4)
+    assert not policy.should_refresh(replace(team, gold=36), 2, 0, experience_price=4)
+
+
 def test_wolf_carry_alias_recovers_the_saved_lineup(monkeypatch, tmp_path):
     import json
 
@@ -12823,12 +12845,16 @@ def test_rank_climb_falls_back_to_verified_inventory_recipe(monkeypatch, world, 
 
 
 def test_climb_craft_products_are_recognized_from_the_equipment_atlas():
-    from tasks.weekly.currency_wars_equipment import CLIMB_CRAFT_PRODUCTS, EXTRA_EQUIPMENT
+    from tasks.weekly.currency_wars_equipment import CLIMB_CRAFT_PRODUCTS, EXTRA_EQUIPMENT, PERPETUAL_MOTION
 
     atlas = ui.template("screen/currency_wars/s2_extra_equipment.png")
     for name in CLIMB_CRAFT_PRODUCTS:
-        column = EXTRA_EQUIPMENT.index(name)
-        assert ui.equipment_name(atlas[:, column * 64:(column + 1) * 64], climb=True) == name
+        if name == PERPETUAL_MOTION:
+            art = ui.template("screen/currency_wars/s2_perpetual_motion.png")
+        else:
+            column = EXTRA_EQUIPMENT.index(name)
+            art = atlas[:, column * 64:(column + 1) * 64]
+        assert ui.equipment_name(art, climb=True) == name
 
 
 def test_standard_climb_inventory_recognizes_the_supported_garden_emblem(monkeypatch):
@@ -12842,16 +12868,20 @@ def test_standard_climb_inventory_recognizes_the_supported_garden_emblem(monkeyp
     assert frame.inventory_equipment() == ((point, "奇兽花园星徽"),)
 
 
-@pytest.mark.parametrize("recipe", ("cannon", "shield", "ring", "ring_with_leftover"))
+@pytest.mark.parametrize("recipe", ("cannon", "shield", "ring", "ring_with_leftover", "cyrene", "yao_guang"))
 @pytest.mark.parametrize("preview_status", ("matches", "wrong", "unread"))
 def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, world, recipe, preview_status):
     from tasks.weekly.currency_wars_equipment import (
         Equipment, LIFE_RING, LIFE_RING_PARTS, LIGHT_SHIELD, LIGHT_SHIELD_PARTS, ORBITAL_CANNON, ORBITAL_CANNON_PARTS,
+        PERPETUAL_MOTION, PERPETUAL_MOTION_PARTS,
     )
 
-    defensive = recipe != "cannon"
-    wearer = (slot("front", 1, policy.Unit("风堇", True, True, 2, equipment=0)) if defensive else
-              slot("back", 0, policy.Unit("千冶·刃", True, True, 2, output=True, equipment=0)))
+    defensive = recipe in ("shield", "ring", "ring_with_leftover")
+    if defensive:
+        wearer = slot("front", 1, policy.Unit("风堇", True, True, 2, equipment=0))
+    else:
+        name = {"cannon": "千冶·刃", "cyrene": "昔涟", "yao_guang": "爻光"}[recipe]
+        wearer = slot("back", 0, policy.Unit(name, True, True, 2, output=recipe == "cannon", equipment=0))
     front = slot("front", 0, CORE)
     team = board(front, wearer, stage="2-4", final_node="3-7", rank_climb=True, hp=59,
                  lineup=replace(policy.LINEUPS[policy.HIGH_ANAXA], back=() if defensive else (wearer.unit.name,)))
@@ -12859,8 +12889,10 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
         product, parts = ORBITAL_CANNON, ORBITAL_CANNON_PARTS
     elif recipe == "shield":
         product, parts = LIGHT_SHIELD, LIGHT_SHIELD_PARTS
-    else:
+    elif defensive:
         product, parts = LIFE_RING, LIFE_RING_PARTS
+    else:
+        product, parts = PERPETUAL_MOTION, PERPETUAL_MOTION_PARTS
     preview_name = {"matches": product, "wrong": "蓄能帆", "unread": None}[preview_status]
     first, second = (1844, 248), (1844, 325)
     cancel, confirm = (1635, 560), (1750, 560)
@@ -12905,6 +12937,12 @@ def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, 
         option = world.war._climb_exact_recipe_option(replace(team, hp=62, recent_damage=4), before, materials, (wearer,))
         assert option is not None and option.action.name == LIGHT_SHIELD
         assert world.war._climb_exact_recipe_option(replace(team, hp=62), before, materials, (wearer,)) is None
+    if recipe in ("cyrene", "yao_guang"):
+        assert world.war._climb_exact_recipe_option(team, ready(materials, 1), materials, (wearer,)) is None
+        one_star = replace(wearer, unit=replace(wearer.unit, stars=1))
+        assert world.war._climb_exact_recipe_option(team, before, materials, (one_star,)) is None
+        off_guide = replace(team, lineup=replace(team.lineup, front=(front.unit.name,), back=()))
+        assert world.war._climb_exact_recipe_option(off_guide, before, materials, (wearer,)) is None
     assert world.war._climb_exact_recipe_option(team, before, materials + (((1690, 401), None),), (wearer,)) is None
     valid = preview_status == "matches"
     assert world.war._equip_team(before, team) is (equipped if valid else before)
@@ -13670,7 +13708,7 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
     if change == "unknown_craft_name":
         crafted = replace(crafted, action=replace(crafted.action, name=None))
     if change == "unknown_craft_material":
-        crafted = replace(crafted, action=replace(crafted.action, ingredients=("光能电池", None)))
+        crafted = replace(crafted, action=Equipment("冷笑话引擎", ("光能电池", None)))
     if change in ("known_recipe", "conflicting_recipe", "unconfirmed_spend"):
         visible = "折叠小刀" if change == "conflicting_recipe" else "光能电池"
         crafted = replace(crafted, action=Equipment("星航履", (visible, None)))
