@@ -2189,9 +2189,16 @@ class CurrencyWars:
         )
 
     def _close_detail(self, frame):
-        return self._click_to(frame, lambda f: (12, 12),
+        def same_detail(f):
+            # 左上角是关闭详情用的空白处。详情本身仍在时，背景动画和节点号漏读都不代表已换页。
+            return (f.page == frame.page and f.page in (Page.DETAIL, Page.PARTNER_DETAIL)
+                    and (not frame.stage or not f.stage or f.stage == frame.stage))
+
+        return self._click_to(frame, lambda f: POINTER_REST,
                               lambda f: f.page in (Page.BOARD, Page.BENCH_FULL) or f.page in PREP_OVERLAYS,
-                              "未退出角色详情", seconds=7, reuse_navigation_frame=self.rank_climb)
+                              "未退出角色详情", seconds=7, reuse_navigation_frame=self.rank_climb,
+                              track_control=not self.rank_climb,
+                              same_view=same_detail if self.rank_climb else None)
 
     def _landed_card(self, frame, slot):
         """本节点刚拖到这一格的卡可能还在落位动画中。读盘那帧取作拖动基准时，之后每帧都对不上而一直不拖，
