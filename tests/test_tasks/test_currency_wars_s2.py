@@ -12880,6 +12880,82 @@ def test_rank_climb_equips_the_confirmed_equivalent_expanded_recipe(monkeypatch,
     verify_wearer.assert_called_once_with(equipped, core, check_portrait=True)
 
 
+@pytest.mark.parametrize("case", ("worn", "changed_unread_icon", "unknown_product", "missing_expanded_cell"))
+def test_rank_climb_late_dual_core_crafts_with_two_stable_unread_items(monkeypatch, world, case):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    hysilens = slot("front", 0, policy.Unit("海瑟音", True, False, 2, output=True, equipment=0))
+    kafka = slot("front", 1, policy.Unit("卡芙卡", True, False, 1, output=True, equipment=0))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(hysilens.unit.name, kafka.unit.name),
+                     front=(hysilens.unit.name, kafka.unit.name))
+    team = board(hysilens, kafka, stage="3-7", rank_climb=True, final_node="3-7", lineup=lineup)
+    items = ("量产型装甲", "和平手枪", "和平手枪", "生命之花", "幸运星", None, None)
+    product = "反卫星狙击枪"
+    parts = ("和平手枪", "幸运星")
+
+    def stable(stock, worn, *, changed_icon=False, missing_cell=False):
+        inventory = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), item)
+                          for i, item in enumerate(stock))
+        snapshot = page(
+            Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+            slot_occupied=lambda point: point == hysilens.point, card_equipment=lambda _: worn,
+            inventory_equipment=lambda: inventory, slot_portrait_matches=lambda *_: True,
+            spare_inventory_items=lambda: ((ui.INVENTORY_COLUMNS[1], 248),) if missing_cell else
+            tuple(point for point, _ in inventory[6:]),
+        )
+        snapshot.image = CANVAS.copy()
+        draw = ImageDraw.Draw(snapshot.image)
+        colors = iter(((30, 230, 193) if changed_icon else (31, 73, 177), (188, 42, 91)))
+        for (x, y), item in inventory:
+            if item is None:
+                draw.rectangle((x - 23, y - 23, x + 23, y + 23), fill=next(colors))
+        return snapshot
+
+    before = stable(items[:-1] if case == "missing_expanded_cell" else items, 0,
+                    missing_cell=case == "missing_expanded_cell")
+    plan = world.war._climb_inventory_option(team, before, hysilens, (), before.inventory_equipment())
+    if case == "missing_expanded_cell":
+        assert plan is None
+        return
+    assert plan == EquipmentOption(hysilens, Equipment(product, parts), ())
+    remaining = ("量产型装甲", "和平手枪", "生命之花", None, None)
+    crafted = stable((*remaining, product), 0, changed_icon=case == "changed_unread_icon")
+    equipped = stable(remaining, 1)
+    cancel, confirm = (1635, 560), (1750, 560)
+    preview = page(Page.INVENTORY_CRAFT, stage=team.stage, inventory_craft_prompt=(
+        cancel, confirm, Equipment(None if case == "unknown_product" else product, parts),
+    ))
+    detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: hysilens.unit.name,
+                  equipped_names=lambda: (product,))
+    simulated = drive(monkeypatch, world, before,
+                      lambda simulator, point: setattr(simulator, "frame", crafted if point == confirm else before))
+    drags = []
+
+    def drop(frame, start, end, *, page, mark_sent):
+        mark_sent()
+        drags.append((start, end))
+        simulated.frame = preview if frame is before else equipped
+        return True
+
+    monkeypatch.setattr(world.war, "_drag", drop)
+    verify_wearer = Mock(return_value=detail)
+    monkeypatch.setattr(world.war, "_open_detail", verify_wearer)
+    monkeypatch.setattr(world.war, "_close_detail", lambda _: equipped)
+
+    result = world.war._equip_climb_inventory(before, team, plan)
+
+    assert drags[0] == ((1844, 325), (1844, 556))
+    if case == "worn":
+        assert result == (equipped, True)
+        assert drags[1:] == [((1844, 633), hysilens.point)]
+        verify_wearer.assert_called_once_with(equipped, hysilens, check_portrait=True)
+    else:
+        assert result[1] is False
+        assert len(drags) == 1
+        verify_wearer.assert_not_called()
+    assert simulated.clicks == [(Page.INVENTORY_CRAFT, cancel if case == "unknown_product" else confirm)]
+
+
 @pytest.mark.parametrize("case,expected", (
     ("damage", True), ("low_hp", True), ("no_damage", False), ("two_empty_cores", False),
     ("unread_loadout", False), ("only_materials", False),

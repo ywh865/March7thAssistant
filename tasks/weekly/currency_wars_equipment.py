@@ -52,6 +52,7 @@ RECIPES = {frozenset(parts): name for parts, name in {
     ("折叠小刀", "量产型装甲"): "信心注入器",
     ("幸运星", "折叠小刀"): "高周波电锯",
     ("和平手枪", "折叠小刀"): "武器大师",
+    ("和平手枪", "幸运星"): "反卫星狙击枪",
 }.items()}
 A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("幸运星", "光能电池"): "冷笑话引擎",
@@ -66,7 +67,6 @@ A820_RECIPES = RECIPES | {frozenset(parts): name for parts, name in {
     ("光能电池", "折叠小刀"): "战场进化手册",
     ("光能电池", "生命之花"): "绝对热量",
     LIGHT_SHIELD_PARTS: LIGHT_SHIELD,
-    ("和平手枪", "幸运星"): "反卫星狙击枪",
     ("和平手枪", "量产型装甲"): "未唱名面具",
     ("幸运星", "幸运星"): "随便骰子",
     ("幸运星", "生命之花"): "热血沸腾拳",

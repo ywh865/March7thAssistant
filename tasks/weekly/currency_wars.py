@@ -3763,6 +3763,16 @@ class CurrencyWars:
             return damage_gear.difference(worn)
         return set() if damage_gear.intersection(worn) else damage_gear
 
+    @classmethod
+    def _climb_can_use_unread_stock(cls, board, slot, worn):
+        # 第三位面给双核阵容的唯一二星输出补首件时，可用背包中已经认清的材料。
+        return (board.stage.startswith("3-") and len(board.cores) == 2 and not worn
+                and slot is not None and slot == cls._climb_damage_recipient(board))
+
+    @staticmethod
+    def _climb_inventory_layout_read(frame, inventory):
+        return {point for point, _ in inventory}.issuperset(frame.spare_inventory_items())
+
     @staticmethod
     def _climb_inventory_option(board, frame, slot, worn, inventory):
         """推荐页没有可用成装时，给已核对上阵的输出补装。"""
@@ -3770,8 +3780,11 @@ class CurrencyWars:
             return None
         if (frame.page != Page.BOARD or frame.stage != board.stage
                 or frame.capacity != (board.used, board.capacity) or not frame.slot_occupied(slot.point)
-                or len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn)
-                or not frame.climb_inventory_fully_read()):
+                or len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn)):
+            return None
+        if not frame.climb_inventory_fully_read() and not (
+                CurrencyWars._climb_can_use_unread_stock(board, slot, worn)
+                and CurrencyWars._climb_inventory_layout_read(frame, inventory)):
             return None
         stock = Counter(name for _, name in inventory if name is not None)
         under_pressure = (board.stage == board.final_node or board.recent_damage >= 8
@@ -4351,14 +4364,27 @@ class CurrencyWars:
 
     def _inventory_equipment_action(self, frame, board, option, *, reverse_recipe=False):
         slot, action = option.slot, option.action
+        original = frame
         stock = frame.inventory_equipment()
         before = Counter(name for _, name in stock)
         worn_count = frame.card_equipment(slot)
         portrait = frame.slot_mark(slot.point)
         spending = Counter(action.ingredients or (action.name,))
         mode = "A820" if board.a820 else "冲阶"
+        partial_stock = (None in before and action.name in DAMAGE - BASIC
+                         and self._climb_can_use_unread_stock(board, slot, option.worn))
+
+        def inventory_verified(f):
+            if board.a820:
+                return True
+            if not partial_stock:
+                return f.climb_inventory_fully_read()
+            items = f.inventory_equipment()
+            return (self._climb_inventory_layout_read(f, items)
+                    and (f is original or self._same_unread_equipment(original, f, stock, items)))
+
         if (spending - before or not board.a820 and (
-                worn_count != len(option.worn) or not frame.climb_inventory_fully_read())
+                worn_count != len(option.worn) or not inventory_verified(frame))
                 or not action.ingredients and (len(option.worn) >= 3
                 or action.name in BASIC and (option.worn or worn_count != 0))):
             log.debug(f"{board.stage} {mode} 当前装备位或材料有变化，重读前跳过{slot.unit.name}的{action.name}")
@@ -4398,7 +4424,7 @@ class CurrencyWars:
         def same_board(f):
             return (f.page == Page.BOARD and f.stage == board.stage and f.capacity == (board.used, board.capacity)
                     and f.slot_occupied(slot.point) and f.slot_portrait_matches(slot.point, portrait)
-                    and (board.a820 or f.climb_inventory_fully_read()))
+                    and inventory_verified(f))
 
         def locate(f):
             if (same_board(f) and f.inventory_equipment() == stock
@@ -4439,8 +4465,9 @@ class CurrencyWars:
                     visible_parts = Counter(part for part in recipe.ingredients if part)
                     recipes = ui.A820_RECIPES if board.a820 else RECIPES
                     result = recipe.name or recipes.get(frozenset(recipe.ingredients))
-                    if (not board.a820 and (action.name in CLIMB_CRAFT_PRODUCTS or action.name == LIFE_RING)
-                            and recipe.name != action.name):
+                    requires_product = partial_stock or (not board.a820 and (
+                        action.name in CLIMB_CRAFT_PRODUCTS or action.name == LIFE_RING))
+                    if requires_product and recipe.name != action.name:
                         return None
                     if result == action.name and not (visible_parts - spending) and (
                             visible_parts == spending or recipe.name == result and visible_parts):
