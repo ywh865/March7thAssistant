@@ -34,8 +34,8 @@ BACK_LIST = (1825, 38, 1875, 85)        # 列表右上返回
 # 头像框（详情页截图坐标）
 FRONT_BOXES = [(815 + i * 135, 325, 815 + i * 135 + 130, 495) for i in range(4)]
 BACK_BOXES = [(500 + i * 118, 570, 500 + i * 118 + 112, 740) for i in range(5)]
-# 已核对的景元攻略详情有六张后台卡，最后一张是星期日。
-JINGYUAN_BACK_BOXES = [(507 + i * 127, 582, 625 + i * 127, 720) for i in range(6)]
+# 实机核对过的六后台卡布局。
+EXTENDED_BACK_BOXES = [(507 + i * 127, 582, 625 + i * 127, 720) for i in range(6)]
 
 # SIFT 阈值
 MIN_MATCHES = 10   # 实测 front_0 瓦尔特=13分/top2=7分，旧阈值15+2倍会漏掉主C
@@ -44,7 +44,10 @@ GUIDE_CARRY_ALIASES = {"银狼LV.999": ("欢愉狼尊",)}
 GUIDE_RECRUIT_ALIASES = {"阿格莱雅": ("阿雅",)}
 JINGYUAN_CLIMB_GUIDE = "【1巡海游侠4召唤】景元C，升6二星景元后直奔9人口D成型|速升9级"
 JINGLIU_CLIMB_GUIDE = "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"
+DOT_CLIMB_GUIDE = "【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的dot队，全试用可玩|速升9级"
+WOLF_CLIMB_GUIDE = "【5幻月游戏4欢愉】三星狼尊，启动！|7级搜牌"
 AGLAEA_LATE_GUIDE = "【6连击3奇兽花园】我的天哪，阿格莱雅大人！"
+EXTENDED_BACKLINE_GUIDES = {JINGYUAN_CLIMB_GUIDE, DOT_CLIMB_GUIDE}
 
 
 def _click(auto, box, retries=3):
@@ -90,41 +93,84 @@ def _guide_title_matches(observed, known):
     known = _guide_title_key(known)
     if observed == known:
         return True
-    # OCR 有时把列表省略号拆成多种标点，例如「人口.….」。
-    truncation = re.search(r"(?:[.。…⋯]{2,}|[…⋯])$", observed)
-    if truncation is None or truncation.start() == 0:
-        return False
-    return known.startswith(observed[:truncation.start()])
+    # 推荐列表可能保留策略标签的竖线，例如「海瑟音核心主C的.|」。
+    body, separator, tag = observed.partition("|")
+    known_body, _, known_tag = known.partition("|")
+    ellipsis = r"(?:[.。…⋯]{2,}|[…⋯])$"
+    if tag and tag != known_tag:
+        truncation = re.search(ellipsis, tag)
+        return bool(truncation and truncation.start() > 0 and body == known_body
+                    and known_tag.startswith(tag[:truncation.start()]))
+    truncation = re.search(ellipsis, body)
+    if truncation is not None:
+        return truncation.start() > 0 and known_body.startswith(body[:truncation.start()])
+    if separator and body.endswith("."):
+        return len(body) > 1 and known_body.startswith(body[:-1])
+    return bool(separator and not tag and body and body == known_body)
 
 
-def _climb_guide_priority(title, inventory):
-    """只排序游戏已经推荐的攻略。同分保留游戏推荐顺序。"""
+def _climb_guide_priority(title, inventory, *, employees=(), environment=None):
+    """按本局已确认的开局资源排序。同分保留游戏顺序，None 表示缺少必需资源。"""
     title = _guide_title_key(title)
+    traits = title.partition("】")[0]
+    employees = set(employees)
+    if "6千星商会" in traits:
+        # BV12p1czLEEv 的高阶胜局以长线利好开局并取得商会徽章。两个条件齐备才选这条路线。
+        if environment == "长线利好" and "千星商会星徽" in inventory:
+            return 7, "已确认长线利好和千星商会星徽，采用六千星商会"
+        return None, "六千星商会需要长线利好和千星商会星徽"
     if title.startswith("【1巡海游侠4召唤】") and ("景元" in title or "神君的大刀长达5万米" in title):
         confirmed_variant = "直奔9人口" in title and _guide_title_matches(title, JINGYUAN_CLIMB_GUIDE)
         if confirmed_variant or _parse_operation("", title)["shop_search_checkpoint"] == (6, "景元"):
+            if "景元" in employees:
+                return 9, "开局已有景元，六级补二星再升九级"
             return 5, "优先本机已胜的六级二星、九级成型景元"
+        if "景元" in employees:
+            return 7, "开局已有景元，采用召唤队"
         return 3, "优先召唤景元"
     if "连击镜流" in title and _guide_title_matches(title, JINGLIU_CLIMB_GUIDE):
+        if "镜流" in employees:
+            return 8, "开局已有镜流，七人口补二星"
+        if environment == "连击概念股" and "连击星徽" in inventory:
+            return 6, "连击概念股和连击星徽均已确认，七人口搜镜流"
         return 4, "本机难度 51 胜局，七人口搜二星镜流"
+    if "持续伤害" in traits and any(name in title for name in ("海瑟音", "卡芙卡")):
+        carries = tuple(name for name in ("海瑟音", "卡芙卡") if name in employees)
+        if carries:
+            return 7 + len(carries), f"开局已有{'、'.join(carries)}，采用持续伤害队"
+        if len(employees.intersection(("桂乃芬", "桑博", "黑天鹅"))) >= 2:
+            return 6, "已有两名持续伤害过渡角色，保血后升人口补核心"
+        if _guide_title_matches(title, DOT_CLIMB_GUIDE):
+            return 3, "本机已有海瑟音与卡芙卡胜局"
     if title.startswith("【1巡海游侠7追击】希露瓦"):
         # 这套攻略的 7 追击需要两枚星徽。未确认时保留为备选，允许按攻略过渡。
         if inventory.count("追击星徽") >= 2:
             return 6, "已识别两枚追击星徽"
         return -1, "尚未确认两枚追击星徽，按过渡阵容评估"
     if title.startswith("【4少女乐队4连击】") and ("希露瓦" in title or "加大电量往里电" in title):
+        if "希露瓦" in employees and "连击星徽" in inventory:
+            return 7, "已有希露瓦和连击星徽，优先用少女乐队过渡"
         if "连击星徽" in inventory:
             return 3, "已识别连击星徽，优先评估少女乐队希露瓦"
         # BV1Ya1ezEEbY 的过渡阵容可在四乐队、二连击时启动。
         return 1, "可用四少女乐队、二连击过渡"
-    if title.startswith("【6欢愉3星核猎手】") and ("欢愉狼尊" in title or "银狼LV.999" in title):
-        return 2, "采用本机已有胜局的欢愉银狼"
+    canvas_wolf = "三星狼尊" in title and _guide_title_matches(title, WOLF_CLIMB_GUIDE)
+    if canvas_wolf or (title.startswith("【6欢愉3星核猎手】") and ("欢愉狼尊" in title or "银狼LV.999" in title)):
+        if "银狼LV.999" in employees:
+            return 8, "开局已有银狼LV.999，采用欢愉银狼"
+        if ("欢愉星徽" in inventory or (canvas_wolf and "幻月游戏星徽" in inventory)
+                or {"花火", "火花"} <= employees):
+            return 6, "已有欢愉过渡组合或适配星徽，采用欢愉银狼"
+        if canvas_wolf:
+            return 3, "幻月欢愉有本赛季高阶通关记录"
+        return 2, "本机已有欢愉银狼胜局"
     if (title.startswith("【7奇兽花园4连击】奇美拉出击") and "奇兽花园星徽" not in inventory):
         return -1, "尚未识别奇兽花园星徽，本机同攻略有败局"
     return 0, "沿用游戏推荐顺序"
 
 
-def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title=None):
+def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title=None,
+                 climb_employees=(), climb_environment=None):
     """打开一项当前可见的推荐攻略详情。失败返回 (None, None)。"""
     if not _dismiss_overlays(auto, logger):
         logger.warning("动态攻略：备战页弹窗未关掉，跳过")
@@ -172,10 +218,21 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title
         _back_to_battle(auto)
         return None, None
     selected = candidates[0] if candidates else None
-    if selected and climb_inventory is not None:
-        selected = max(candidates, key=lambda item: _climb_guide_priority(item[0], climb_inventory)[0])
-        logger.info(f"冲阶在 {len(candidates)} 条可用推荐中选择「{selected[0]}」，"
-                    f"{_climb_guide_priority(selected[0], climb_inventory)[1]}")
+    ranked_opening = selected is not None and climb_inventory is not None and required_title is None
+    if ranked_opening:
+        eligible = []
+        for item in candidates:
+            score, reason = _climb_guide_priority(item[0], climb_inventory, employees=climb_employees,
+                                                  environment=climb_environment)
+            if score is None:
+                logger.info(f"冲阶暂缓「{item[0]}」，{reason}")
+            else:
+                eligible.append((score, item, reason))
+        if not eligible:
+            _back_to_battle(auto)
+            return None, None
+        _, selected, reason = max(eligible, key=lambda entry: entry[0])
+        logger.info(f"冲阶在 {len(eligible)} 条可用推荐中选择「{selected[0]}」，{reason}")
     if selected:
         title, box = selected
         # recognize_multi_lines 的 box 是四个 [x,y] 顶点，不是 (x1,y1,x2,y2)，
@@ -200,9 +257,10 @@ def _read_detail(auto, logger, excluded, *, climb_inventory=None, required_title
             if required_title is not None and not any(
                     _guide_title_key(t) == _guide_title_key(required_title) for t, _ in detail_texts):
                 continue
-            if selected and selected is not candidates[0]:
+            if ranked_opening:
                 # 列表长标题可能被截断，只在详情里的标题可以复核所选条目时采用。
-                if not any(_guide_title_matches(title, t) for t, _ in detail_texts):
+                actual = next((t for t, _ in detail_texts if t.startswith("【") and "】" in t), "")
+                if not _guide_title_matches(title, actual):
                     continue
             return detail_texts, auto.screenshot.copy()
     logger.warning("动态攻略：详情页未加载完成，跳过")
@@ -358,6 +416,10 @@ def _guide_carry(front, title, operation):
         )]
         if len(described) == 1:
             named = described[0]
+    if (named is None and "银狼LV.999" in aliases
+            and re.match(r"三星狼尊(?=$|[\s，,。！!；;：:、|｜丨])", title_body)):
+        # 游戏推荐「三星狼尊，启动」的正文可能漏读，头像识别会把花火当成输出。
+        named = "银狼LV.999"
     two_star = {name for name, pattern in aliases.items() if re.search(
         rf"(?<![\u4e00-\u9fff·])(?:{pattern})\s*(?:先\s*)?搜\s*(?:到|出)\s*"
         r"(?:二|两|2)\s*星\s*(?:即|就)可",
@@ -419,6 +481,8 @@ def _build_lineup(title, operation, front, back, c_cards):
         emblems = ("连击星徽",)
     elif guide_key.startswith("【7奇兽花园4连击】"):
         emblems = ("奇兽花园星徽", "连击星徽")
+    elif "6千星商会" in guide_key.partition("】")[0]:
+        emblems = ("千星商会星徽",)
     if "景元" in cores and (guide_key == JINGYUAN_CLIMB_GUIDE
                             or guide_key.startswith("【1巡海游侠4召唤】神君的大刀长达5万米")):
         # BV15Bsb6TEoB 的启动轴依赖二星辅助。六升九的实机攻略只带晴歌时，只追晴歌。
@@ -447,7 +511,7 @@ def restore_confirmed_lineup(expected_title):
     if not isinstance(guide, dict) or guide.get("title") != expected_title:
         return None
     front, back, operation, core = (guide.get(key) for key in ("front", "back", "operation", "core"))
-    back_limit = len(JINGYUAN_BACK_BOXES) if _guide_title_key(expected_title) == JINGYUAN_CLIMB_GUIDE else len(BACK_BOXES)
+    back_limit = len(EXTENDED_BACK_BOXES) if _guide_title_key(expected_title) in EXTENDED_BACKLINE_GUIDES else len(BACK_BOXES)
     if (not isinstance(front, list) or not 2 <= len(front) <= 4 or not isinstance(back, list)
             or len(back) > back_limit or len(front) + len(back) < 4
             or not all(isinstance(name, str) and name for name in front + back)
@@ -463,12 +527,15 @@ def restore_confirmed_lineup(expected_title):
     return lineup if not any(name in SPECIAL for name in lineup.cores) else None
 
 
-def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_inventory=None, required_title=None):
+def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_inventory=None, required_title=None,
+                          climb_employees=(), climb_environment=None):
     """读取一份可用的推荐攻略并生成阵容。"""
     excluded = {_guide_title_key(title) for title in excluded_titles}
     options = {} if climb_inventory is None else {"climb_inventory": climb_inventory}
     if required_title is not None:
         options["required_title"] = required_title
+    elif climb_inventory is not None:
+        options.update(climb_employees=climb_employees, climb_environment=climb_environment)
     texts, image = _read_detail(auto, logger, excluded, **options)
     if texts is None:
         return None, None
@@ -479,7 +546,7 @@ def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_
                 or (required_title is not None and _guide_title_key(title) != _guide_title_key(required_title))):
             logger.warning("动态攻略详情未能核对为目标攻略，沿用配置阵容")
             return None, None
-        options = {"back_boxes": JINGYUAN_BACK_BOXES} if _guide_title_key(title) == JINGYUAN_CLIMB_GUIDE else {}
+        options = {"back_boxes": EXTENDED_BACK_BOXES} if _guide_title_key(title) in EXTENDED_BACKLINE_GUIDES else {}
         # 头像图片异步加载：文字("攻略详情")先渲染，头像可能还是占位色块。
         # 用识别结果本身当就绪判据，不完整就在当前详情页重截重试，不重新导航。
         # 识别必须在 try 内：OpenCV/SIFT 异常时 finally 仍会关闭攻略面板返回棋盘。

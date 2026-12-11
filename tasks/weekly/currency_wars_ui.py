@@ -357,7 +357,7 @@ def equipment_name(mark: np.ndarray, *, a820=False, climb=False) -> str | None:
         matches = sorted(((max(cv2.matchTemplate(sample, art, cv2.TM_CCOEFF_NORMED).max()
                                for art in patterns), name)
                           for name, patterns in _equipment_icon_patterns()
-                          if a820 or name in CLIMB_CRAFT_PRODUCTS), reverse=True)
+                          if a820 or name in CLIMB_CRAFT_PRODUCTS or name == "奇兽花园星徽"), reverse=True)
         score, name = matches[0]
         if (score >= 0.75 and (scores[0][1] == name or score - scores[0][0] >= 0.12)
                 and (len(matches) == 1 or score - matches[1][0] >= 0.08)):
@@ -1744,6 +1744,11 @@ class Frame:
                 if not self._inventory_cell(1767, y):
                     break
                 positions.append((1767, y))
+        elif self.climb_equipment and len(right) == 6:
+            expanded = self.spare_inventory_items()
+            rows = tuple((x, y) for x in INVENTORY_COLUMNS[1:] for _, y in right)
+            if expanded == rows[:len(expanded)] and all(self._inventory_cell(*point) for point in expanded):
+                positions.extend(expanded)
         return tuple((point, self._equipment_icon(*point)) for point in positions)
 
     def _equipment_icon(self, x, y) -> str | None:
@@ -1773,6 +1778,15 @@ class Frame:
     def spare_inventory_items(self) -> tuple[Point, ...]:
         """物品超过六件时向左扩出的列。只用于逐件比对配装记录：误认的底纹前后一致，不影响对照。"""
         return tuple(point for x in INVENTORY_COLUMNS[1:] for point in self._inventory_column(x))
+
+    def climb_inventory_fully_read(self) -> bool:
+        """出现扩列时，所有可见物品都须识别，才能核对合成与穿戴扣料。"""
+        expanded = self.spare_inventory_items()
+        if not expanded:
+            return True
+        items = self.inventory_equipment()
+        recognized = {point for point, name in items if name is not None}
+        return len(recognized) == len(items) and recognized.issuperset(expanded)
 
     def _inventory_column(self, x: int) -> tuple[Point, ...]:
         positions = []

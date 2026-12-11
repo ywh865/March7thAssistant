@@ -1259,6 +1259,62 @@ def test_default_opening_waits_for_free_supplies_and_never_clicks_fight_with_an_
     assert state.clicks == [(Page.EMPTY_FRONT, (977, 672))]
 
 
+def test_rank_opening_recognizes_late_employee_crystal_without_changing_gold(monkeypatch, world):
+    war = world.war
+    war.rank_climb = True
+    war.lineup = policy.LINEUPS[policy.HIGH_ANAXA]
+    war._inmatch_guide_pending = True
+    initial, landing, collected = (page(Page.BOARD, stage="1-1", capacity=(0, 3), gold=3) for _ in range(3))
+    for frame in (initial, landing, collected):
+        monkeypatch.setattr(frame, "reward_orbs", lambda: ())
+        monkeypatch.setattr(frame, "inventory_items", lambda: ())
+        monkeypatch.setattr(frame, "bench_slots", lambda frame=frame: (slot("bench", 0, CORE if frame is collected else None),))
+    monkeypatch.setattr(landing, "opening_orbs", lambda: ((1430, 481),))
+    monkeypatch.setattr(collected, "opening_orbs", lambda: ((1430, 481),))
+    checked = Mock()
+
+    def collect(frame, sweep, receipt, *args, **kwargs):
+        assert frame is landing and sweep(frame) == ((1344, 481), (1518, 481))
+        # 晶矿动画残留，金币与背包均未变化，只有新员工能作收取凭据。
+        checked(receipt(collected))
+        monkeypatch.setattr(collected, "opening_orbs", lambda: ())
+        return collected
+
+    drive(monkeypatch, world, landing)
+    monkeypatch.setattr(war, "_drag_to", collect)
+
+    assert war._gather(initial) is collected
+    checked.assert_called_once_with(True)
+
+
+def test_rank_opening_collects_rewards_before_using_recommendations(monkeypatch, world):
+    war = world.war
+    war.rank_climb = war._inmatch_guide_pending = True
+    war.pointer_parked_stage = "1-1"
+    before = page(Page.BOARD, stage="1-1")
+    loot = page(Page.CHOICE, stage="1-1")
+    ready = page(Page.BOARD, stage="1-1")
+    shop = page(Page.SHOP, stage="1-1")
+    rewards = Mock(side_effect=[(loot, False), (ready, True)])
+    employees = board(slot("bench", 0, replace(CORE, name="海瑟音")), stage="1-1", used=0)
+    reader = Mock(return_value=(ready, employees))
+    apply = Mock(return_value=shop)
+    monkeypatch.setattr(war, "_settle_board", lambda f: f)
+    monkeypatch.setattr(war, "_collect_preparation_rewards", rewards)
+    monkeypatch.setattr(war, "_read_board", reader)
+    monkeypatch.setattr(war, "_apply_inmatch_guide", apply)
+
+    assert war._prepare(before) is loot
+    assert war._inmatch_guide_pending
+    reader.assert_not_called()
+    apply.assert_not_called()
+
+    assert war._prepare(ready) is shop
+    assert not war._inmatch_guide_pending
+    reader.assert_called_once_with(ready, opening_guide=True)
+    apply.assert_called_once_with(ready, opening_employees=("海瑟音",))
+
+
 @pytest.mark.parametrize("outcome", (
     "gift", "purchase", "full_back", "full_bench", "free_refresh", "receipt_lost", "unavailable", "stopped", "timeout",
 ))
@@ -9491,6 +9547,30 @@ def test_wolf_carry_alias_recovers_the_saved_lineup(monkeypatch, tmp_path):
     assert dynamic_guide._guide_carry(front[1:], title, "") == (None, None)
 
 
+def test_three_star_wolf_title_corrects_the_misread_carry_on_start_and_resume(monkeypatch, tmp_path):
+    import json
+
+    import dynamic_guide
+
+    title = "【5幻月游戏4欢愉】三星狼尊，启动！|7级搜牌"
+    wolf, sparkle = "银狼LV.999", "花火"
+    front = [wolf, sparkle, "灵砂", "星期日"]
+    back = ["真珠", "爻光", "藿藿", "千冶·刃", "火花"]
+    monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
+    (tmp_path / "auto_guide.json").write_text(json.dumps({
+        "title": title, "front": front, "back": back, "operation": "", "core": sparkle, "cores": [sparkle],
+    }), encoding="utf-8")
+
+    lineup = dynamic_guide._build_lineup(title, "", front, back, [sparkle])
+
+    assert lineup.cores == (wolf,)
+    assert lineup.stars == ((wolf, 3),)
+    assert lineup.shop_search_level == 7
+    assert dynamic_guide.restore_confirmed_lineup(title) == lineup
+    assert dynamic_guide._guide_carry(front[1:], title, "") == (None, None)
+    assert dynamic_guide._guide_carry(front, title, "核心是花火。") == (sparkle, None)
+
+
 @pytest.mark.parametrize(("observed", "defeated"), (
     ("【连击】景元｜五级搜牌", "【连击】景元|五级搜牌"),
     ("【2双龙吟5云上五骁】连击镜流，最终再云上五骁集..", "【2双龙吟5云上五骁】连击镜流，最终再云上五骁集结！"),
@@ -9546,6 +9626,41 @@ def test_climb_prioritizes_verified_jingliu_and_playable_serval_transition():
     assert _climb_guide_priority(truncated, ()) == _climb_guide_priority(jingyuan, ())
 
 
+@pytest.mark.parametrize(("employees", "inventory", "environment", "winner"), (
+    ((), (), None, "景元"),
+    (("镜流",), (), None, "镜流"),
+    (("海瑟音",), (), None, "海瑟音"),
+    (("桂乃芬", "黑天鹅"), (), None, "海瑟音"),
+    (("花火", "火花"), (), None, "狼尊"),
+    ((), ("幻月游戏星徽",), None, "狼尊"),
+    ((), (), "长线利好", "景元"),
+    ((), ("千星商会星徽",), "增发货币", "景元"),
+    ((), ("千星商会星徽",), "长线利好", "千星商会"),
+))
+def test_climb_ranks_the_same_recommendations_by_confirmed_opening_resources(employees, inventory, environment, winner):
+    from dynamic_guide import JINGLIU_CLIMB_GUIDE, JINGYUAN_CLIMB_GUIDE, WOLF_CLIMB_GUIDE, _climb_guide_priority
+
+    dot = "【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的.|"
+    choices = (dot, "【6千星商会】长线利好", WOLF_CLIMB_GUIDE, JINGLIU_CLIMB_GUIDE, JINGYUAN_CLIMB_GUIDE)
+    ranked = {title: _climb_guide_priority(title, inventory, employees=employees, environment=environment)[0]
+              for title in choices}
+
+    assert winner in max((title for title in choices if ranked[title] is not None), key=ranked.__getitem__)
+
+
+@pytest.mark.parametrize(("observed", "matches"), (
+    ("【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的.|", True),
+    ("【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的…｜速升9级", True),
+    ("【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的.|7级搜牌", False),
+    ("【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的", False),
+    ("【7持续伤害3奇兽花园】上分轮椅，卡芙卡核心主C的.|", False),
+))
+def test_canvas_dot_list_truncation_matches_only_compatible_detail(observed, matches):
+    from dynamic_guide import DOT_CLIMB_GUIDE, _guide_title_matches
+
+    assert _guide_title_matches(observed, DOT_CLIMB_GUIDE) is matches
+
+
 @pytest.mark.parametrize("confirmed", (True, False))
 @pytest.mark.parametrize("truncated", ("景元…", "景元后直奔9人口.…."))
 @pytest.mark.parametrize("handoff", (False, True))
@@ -9592,7 +9707,7 @@ def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_pat
 
     title = "【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的dot队，全试用可玩丨速升9级"
     front = ["卡芙卡", "海瑟音", "希露瓦", "椒丘"]
-    back = ["桂乃芬", "黑天鹅", "娜塔莎", "赛飞儿", "风堇"]
+    back = ["桂乃芬", "黑天鹅", "娜塔莎", "赛飞儿", "风堇", "千冶·刃"]
     monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
     monkeypatch.setattr(dynamic_guide, "_read_detail", Mock(return_value=([(title, None)], CANVAS)))
     monkeypatch.setattr(dynamic_guide, "_match_avatars", Mock(return_value=(front, back, {}, front[:2])))
@@ -9600,7 +9715,9 @@ def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_pat
 
     lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), required_title=title)
 
+    dynamic_guide._match_avatars.assert_called_once_with(CANVAS, back_boxes=dynamic_guide.EXTENDED_BACK_BOXES)
     assert lineup.cores == ("卡芙卡", "海瑟音")
+    assert lineup.back[-1] == "千冶·刃"
     assert lineup.shop_search_level == 9
     assert dynamic_guide.restore_confirmed_lineup(title) == lineup
 
@@ -9619,7 +9736,7 @@ def test_canvas_jingyuan_guide_reads_and_restores_the_sixth_backline_slot(monkey
 
     lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), required_title=title)
 
-    match.assert_called_once_with(CANVAS, back_boxes=dynamic_guide.JINGYUAN_BACK_BOXES)
+    match.assert_called_once_with(CANVAS, back_boxes=dynamic_guide.EXTENDED_BACK_BOXES)
     assert lineup.back[-1] == "星期日"
     assert lineup.shop_search_checkpoint == (6, "景元")
     assert lineup.shop_search_level == 9
@@ -12421,6 +12538,17 @@ def test_climb_craft_products_are_recognized_from_the_equipment_atlas():
         assert ui.equipment_name(atlas[:, column * 64:(column + 1) * 64], climb=True) == name
 
 
+def test_standard_climb_inventory_recognizes_the_supported_garden_emblem(monkeypatch):
+    frame = Frame(CANVAS.copy(), ())
+    frame.climb_equipment = True
+    point = (1844, 248)
+    template = Image.open("assets/images/screen/currency_wars/s2_live_garden_emblem.png")
+    frame.image.paste(template.resize((43, 43)), (point[0] - 21, point[1] - 21))
+    monkeypatch.setattr(frame, "inventory_items", lambda: (point,))
+
+    assert frame.inventory_equipment() == ((point, "奇兽花园星徽"),)
+
+
 @pytest.mark.parametrize("recipe", ("cannon", "shield", "ring", "ring_with_leftover"))
 @pytest.mark.parametrize("preview_status", ("matches", "wrong", "unread"))
 def test_rank_climb_exact_recipe_checks_preview_and_wearer_receipt(monkeypatch, world, recipe, preview_status):
@@ -12575,6 +12703,171 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
         equip_menu.assert_called_once_with(frame, carry)
     else:
         equip_menu.assert_not_called()
+
+
+@pytest.mark.parametrize("case,expected", (
+    ("finished", True), ("recipe", True), ("other_core_bench", True), ("boss_mixed", True),
+    ("expanded_unread", False),
+    ("two_cores", False), ("unknown_card", False), ("unaccounted_card", False),
+    ("one_star", False), ("wrong_row", False), ("already_worn", False),
+    ("late", False), ("stale_identity", False),
+))
+def test_rank_climb_fast_gives_first_damage_item_to_the_only_deployed_two_star_core(monkeypatch, world, case, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    world.cfg.currencywars_fast_mode = True
+    world.war.mode_confirmed = True
+    hysilens = slot("back" if case == "wrong_row" else "front", 0,
+                    policy.Unit("海瑟音", True, False, 1 if case == "one_star" else 2,
+                                output=True, equipment=int(case == "already_worn")))
+    kafka = policy.Unit("卡芙卡", True, False, 1, output=True, equipment=0)
+    support = slot("back", 1, policy.Unit("黑天鹅", False, True, 1, equipment=0))
+    team_slots = [hysilens, support]
+    if case == "two_cores":
+        team_slots.append(slot("front", 1, kafka))
+    elif case == "other_core_bench":
+        team_slots.append(slot("bench", 0, kafka))
+    elif case == "unknown_card":
+        team_slots.append(slot("front", 1, occupied=True))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(kafka.name, hysilens.unit.name),
+                     front=(kafka.name, hysilens.unit.name), back=(support.unit.name,))
+    used = sum(s.zone != "bench" for s in team_slots) + int(case == "unaccounted_card")
+    stage = {"late": "3-6", "boss_mixed": "1-9"}.get(case, "1-6")
+    team = board(*team_slots, stage=stage, used=used, capacity=5,
+                 lineup=lineup, rank_climb=True, final_node="3-7")
+    materials = ("折叠小刀", "轮滑鞋") if case == "recipe" else ()
+    items = materials or ("火力风暴潮",)
+    if case in ("boss_mixed", "expanded_unread"):
+        items += ("和平手枪", "量产型装甲", "和平手枪", "幸运星", "量产型装甲",
+                  "生命之花" if case == "boss_mixed" else None)
+    inventory = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), name)
+                      for i, name in enumerate(items))
+    on_board = page(Page.BOARD, stage=team.stage, capacity=(used, 5), inventory_equipment=lambda: inventory,
+                    spare_inventory_items=lambda: tuple(point for point, _ in inventory[6:]),
+                    slot_occupied=lambda point: any(s.point == point for s in team_slots),
+                    card_equipment=lambda s: s.unit.equipment)
+    after = page(Page.BOARD, stage=team.stage, inventory_equipment=lambda: ())
+    equip = Mock(return_value=(after, True))
+    open_menu = Mock(side_effect=AssertionError("已确认背包装备时不必打开推荐页"))
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, s: kafka if case == "stale_identity" else s.unit)
+    monkeypatch.setattr(world.war, "_equip_climb_inventory", equip)
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+
+    assert world.war._equip(on_board, team) is (after if expected else on_board)
+    open_menu.assert_not_called()
+    if expected:
+        equip.assert_called_once_with(on_board, team, EquipmentOption(hysilens, Equipment("火力风暴潮", materials), ()))
+    else:
+        equip.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ("matching_recommendation", "no_recipe", "stock_changed", "identity_changed"))
+def test_rank_climb_rechecks_expanded_recipe_in_the_carry_menu_after_wrong_drop(monkeypatch, world, state):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    world.cfg.currencywars_fast_mode = True
+    world.war.mode_confirmed = True
+    core = slot("front", 0, policy.Unit("海瑟音", True, False, 2, output=True, equipment=0))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("卡芙卡", core.unit.name), front=(core.unit.name,))
+    team = board(core, stage="2-4", used=1, rank_climb=True, lineup=lineup, hp=80, final_node="3-7")
+    items = ("轮滑鞋", "量产型装甲", "幸运星", "和平手枪", "和平手枪", "幸运星", "折叠小刀")
+    inventory = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), name)
+                      for i, name in enumerate(items))
+
+    def stable(stock, *, matches=True):
+        return page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                    slot_occupied=lambda point: point == core.point, card_equipment=lambda _: 0,
+                    inventory_equipment=lambda: stock, spare_inventory_items=lambda: tuple(p for p, _ in stock[6:]),
+                    slot_portrait_matches=lambda *_: matches)
+
+    original = stable(inventory)
+    updated = stable(inventory if state != "stock_changed" else inventory[:-1],
+                     matches=state != "identity_changed")
+    confirm, cancel = (1750, 560), (1635, 560)
+    previews = tuple(page(Page.INVENTORY_CRAFT, stage=team.stage,
+                          inventory_craft_prompt=(cancel, confirm, Equipment(name, parts))) for name, parts in (
+        ("武器大师", ("折叠小刀", "和平手枪")), ("流星飞翼", ("轮滑鞋", "量产型装甲")),
+    ))
+    simulated = drive(monkeypatch, world, original, lambda simulator, _: setattr(simulator, "frame", updated))
+    outcomes = iter(previews)
+
+    def drop(*args, **kwargs):
+        simulated.frame = world.war.frame = next(outcomes)
+        return simulated.frame
+
+    drag = Mock(side_effect=drop)
+    monkeypatch.setattr(world.war, "_drag_to", drag)
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, target: target.unit)
+    recipe = Equipment("火力风暴潮", ("折叠小刀", "轮滑鞋"))
+    button = Label("合成", (1000, 588))
+    menu = page(Page.EQUIPMENT, stage=team.stage, equipment_actions=lambda: (
+        (button,) if state == "matching_recommendation" else ()), equipment_option=lambda _: recipe,
+        equipped_names=lambda: (), equipment_refused=lambda: False)
+    open_recommendation = Mock(return_value=menu)
+    wear = Mock(return_value=(updated, True))
+    monkeypatch.setattr(world.war, "_open_equipment", open_recommendation)
+    monkeypatch.setattr(world.war, "_equip_on_page", wear)
+    monkeypatch.setattr(world.war, "_return_from_equipment", lambda _: updated)
+
+    assert world.war._equip(original, team) is updated
+    matched = state in ("matching_recommendation", "no_recipe")
+    assert drag.call_count == (2 if matched else 1)
+    assert simulated.clicks == [(Page.INVENTORY_CRAFT, cancel)] * drag.call_count
+    assert open_recommendation.call_count == int(matched)
+    if state == "matching_recommendation":
+        wear.assert_called_once_with(menu, updated, core, preferred=recipe)
+    else:
+        wear.assert_not_called()
+    if matched:
+        drag.reset_mock()
+        world.war._equip(original, team)
+        drag.assert_not_called()
+
+
+def test_rank_climb_equips_the_confirmed_equivalent_expanded_recipe(monkeypatch, world):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    core = slot("front", 0, policy.Unit("海瑟音", True, False, 2, output=True, equipment=0))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=("卡芙卡", core.unit.name), front=(core.unit.name,))
+    team = board(core, stage="2-5", used=1, rank_climb=True, lineup=lineup, final_node="3-7")
+    items = ("轮滑鞋", "量产型装甲", "幸运星", "和平手枪", "和平手枪", "幸运星", "折叠小刀")
+
+    def stable(stock, worn):
+        inventory = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), item)
+                          for i, item in enumerate(stock))
+        return page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                    slot_occupied=lambda point: point == core.point, card_equipment=lambda _: worn,
+                    inventory_equipment=lambda: inventory, spare_inventory_items=lambda: tuple(p for p, _ in inventory[6:]),
+                    slot_portrait_matches=lambda *_: True)
+
+    product = "高周波电锯"
+    remaining = items[:2] + items[3:6]
+    before, crafted, equipped = stable(items, 0), stable((*remaining, product), 0), stable(remaining, 1)
+    confirm, cancel = (1750, 560), (1635, 560)
+    preview = page(Page.INVENTORY_CRAFT, stage=team.stage,
+                   inventory_craft_prompt=(cancel, confirm, Equipment(product, ("折叠小刀", "幸运星"))))
+    detail = page(Page.DETAIL, stage=team.stage, employee_name=lambda **_: core.unit.name,
+                  equipped_names=lambda: (product,))
+    simulated = drive(monkeypatch, world, before,
+                      lambda simulator, point: setattr(simulator, "frame", crafted if point == confirm else before))
+    drags = []
+
+    def drop(frame, start, end, *, page, mark_sent):
+        mark_sent()
+        drags.append((start, end))
+        simulated.frame = preview if frame is before else equipped
+        return True
+
+    monkeypatch.setattr(world.war, "_drag", drop)
+    verify_wearer = Mock(return_value=detail)
+    monkeypatch.setattr(world.war, "_open_detail", verify_wearer)
+    monkeypatch.setattr(world.war, "_close_detail", lambda _: equipped)
+    plan = EquipmentOption(core, Equipment("火力风暴潮", ("折叠小刀", "轮滑鞋")), ())
+
+    assert world.war._equip_climb_inventory(before, team, plan) == (equipped, True)
+    assert simulated.clicks == [(Page.INVENTORY_CRAFT, confirm)]
+    assert drags == [((1766, 248), (1844, 248)), ((1844, 633), core.point)]
+    verify_wearer.assert_called_once_with(equipped, core, check_portrait=True)
 
 
 @pytest.mark.parametrize("case,expected", (
@@ -14923,6 +15216,25 @@ def test_spare_inventory_column_is_read_with_the_same_item_frames():
     crowded = board_with(((1766, 248), (1766, 325)))
     assert crowded.inventory_items() == main
     assert crowded.spare_inventory_items() == ((1766, 248), (1766, 325))
+
+
+@pytest.mark.parametrize("state", ("complete", "gapped", "unknown", "main_not_full"))
+def test_rank_climb_checks_expanded_stock_before_using_inventory(monkeypatch, state):
+    image = CANVAS.copy()
+    draw = ImageDraw.Draw(image)
+    main = tuple((1844, 248 + 77 * row) for row in range(5 if state == "main_not_full" else 6))
+    spare = ((1766, 248), (1766, 402 if state == "gapped" else 325))
+    for x, y in (*main, *spare):
+        draw.rectangle((x - 34, y - 35, x + 34, y + 35), fill=(150, 140, 190))
+    frame = Frame(image, ())
+    frame.__dict__.update(page=Page.BOARD, a820=False, climb_equipment=True)
+    monkeypatch.setattr(frame, "_equipment_icon", lambda x, y: (
+        None if (x, y) == spare[1] and state == "unknown" else "轮滑鞋" if x == 1766 else "幸运星"))
+
+    assert set(spare) <= set(frame.spare_inventory_items())
+    expected = (*main, *spare) if state in ("complete", "unknown") else main
+    assert tuple(point for point, _ in frame.inventory_equipment()) == expected
+    assert frame.climb_inventory_fully_read() == (state == "complete")
 
 
 def test_shop_reads_a_price_whose_coin_icon_is_read_as_a_question_mark():
