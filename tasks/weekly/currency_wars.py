@@ -75,7 +75,7 @@ HALO_FOLLOWUP_SECONDS = 3
 IDENTITY_PORTRAIT_SCORE = 0.80
 IDENTITY_SETTLE_SECONDS = 1.2
 IDENTITY_STABLE_DIFF = 3
-# 只用于详情/推荐页的无消耗导航。复用这张画面发出首次输入，下一帧仍核对回执。
+# 无消耗导航可复用当前帧。连续刷新商店还需前一次双帧回执。
 NAVIGATION_FRAME_AGE = 2.0
 # 每次购买经验加 4 点。少到账的按键没有扣费时，再等这么久确认不是迟到的回执。
 EXPERIENCE_PER_PURCHASE = 4
@@ -404,6 +404,7 @@ class CurrencyWars:
         # 最近一次开始备战前移开指针的节点。
         self.pointer_parked_stage = None
         self.shop_catalog = None
+        self.shop_refresh_receipt = None
         # 刚买下的卡，以及本局读过详情的角色是否算输出。下次读盘只多出这一张时按商店的姓名记下，不再打开详情。
         self.purchased_card = None
         self.unit_outputs: dict[str, bool] = {}
@@ -672,7 +673,8 @@ class CurrencyWars:
         time.sleep(POINTER_SETTLE_SECONDS)
 
     def _action(self, frame, locate, send, after, message, *, seconds, attempts, retry_after=2.2,
-                track_control=True, same_view=None, until=None, reuse_navigation_frame=False, input_seconds=0):
+                track_control=True, same_view=None, until=None, reuse_navigation_frame=False,
+                previous_shop_frame=None, input_seconds=0):
         """用新画面确认控件稳定，按实际回执推进；只有原操作仍可确认时才重发。"""
         context = frame.action_context
         started = time.monotonic()
@@ -686,21 +688,24 @@ class CurrencyWars:
         stable_since = None
         sent = 0
         left_context = False
-        previous = frame
+        has_shop_pair = previous_shop_frame is not None and frame.page == previous_shop_frame.page == Page.SHOP
+        can_reuse = has_shop_pair or (
+            reuse_navigation_frame and frame.page in (Page.BOARD, Page.SHOP, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT)
+        )
+        reuse_current = False
+        if can_reuse:
+            self._check_budget()
+            age = perf_counter() - getattr(frame, "captured_at", float("-inf"))
+            reuse_current = frame is self.frame and 0 <= age <= NAVIGATION_FRAME_AGE
+        previous = previous_shop_frame if reuse_current and has_shop_pair else frame
         try:
-            previous_target = locate(frame)
+            previous_target = locate(previous)
         except Exception as error:
             log.debug(f"货币战争暂未读到操作目标：{error}")
             previous_target = None
-        if reuse_navigation_frame:
-            self._check_budget()
-            reuse_navigation_frame = (frame is self.frame
-                                      and frame.page in (Page.BOARD, Page.SHOP, Page.DETAIL, Page.PARTNER_DETAIL, Page.EQUIPMENT)
-                                      and perf_counter() - getattr(frame, "captured_at", float("-inf"))
-                                      <= NAVIGATION_FRAME_AGE)
         while time.monotonic() < deadline:
-            if reuse_navigation_frame:
-                reuse_navigation_frame = False
+            if reuse_current:
+                reuse_current = False
             elif until is None:
                 frame = self._observe()
             else:
@@ -777,7 +782,7 @@ class CurrencyWars:
 
     def _click_to(self, frame, button, after, message, seconds=12, attempts=3, *,
                   retry_after=2.2, hold=CLICK_HOLD, track_control=True, before_click=None, same_view=None, until=None,
-                  reuse_navigation_frame=False):
+                  reuse_navigation_frame=False, previous_shop_frame=None):
         def locate(f):
             return (target,) if (target := button(f)) is not None else None
 
@@ -786,7 +791,8 @@ class CurrencyWars:
 
         return self._action(frame, locate, send, after, message,
                             seconds=seconds, attempts=attempts, retry_after=retry_after, track_control=track_control,
-                            same_view=same_view, until=until, reuse_navigation_frame=reuse_navigation_frame)
+                            same_view=same_view, until=until, reuse_navigation_frame=reuse_navigation_frame,
+                            previous_shop_frame=previous_shop_frame)
 
     def _drag_to(self, frame, positions, after, message, *, seconds=8, attempts=3, track_control=True):
         page = frame.page
@@ -2811,15 +2817,23 @@ class CurrencyWars:
     def _refresh_shop(self, before, price, refreshes, stage):
         minimum_gold = before.gold - price
         previous = None
+        receipt_first = None
         pressed = False
         confirmed = False
         labels = ("免费刷新",) if self.default_strategy else ui.SHOP_REFRESH_LABELS
+        prior_receipt, self.shop_refresh_receipt = self.shop_refresh_receipt, None
+        previous_shop_frame = None
+        if self.rank_climb and price > 0 and prior_receipt is not None:
+            first, last = prior_receipt
+            if last is before and first.stage == last.stage == stage:
+                previous_shop_frame = first
 
         def current_shop(f):
             return f.page == Page.SHOP and f.stage in (None, stage)
 
         def refresh_button(f):
-            if f.gold == before.gold and f.shop_refresh_price == price and not f.shop_catalog_changed(before):
+            if (not f.shop_auto_refreshing and f.gold == before.gold and f.shop_refresh_price == price
+                    and not f.shop_catalog_changed(before)):
                 if label := f.find(*labels, area=ui.SHOP_REFRESH):
                     return label.point
             return None
@@ -2829,7 +2843,7 @@ class CurrencyWars:
             pressed = True
 
         def refreshed(f):
-            nonlocal previous
+            nonlocal previous, receipt_first
             if f.page in PREP_OVERLAYS - {Page.SHOP}:
                 return True
             # 稳定的新商品确认刷新，余额下限限制扣费，返还和额外收益随局内效果变化。
@@ -2838,6 +2852,8 @@ class CurrencyWars:
             settled = (changed and previous is not None and f.gold == previous.gold
                        and f.shop_auto_refreshing == previous.shop_auto_refreshing
                        and not f.shop_catalog_changed(previous))
+            if settled and previous is not f and not f.shop_auto_refreshing:
+                receipt_first = previous
             previous = f if changed else None
             return settled
 
@@ -2845,6 +2861,7 @@ class CurrencyWars:
             frame = self._click_to(
                 before, refresh_button, refreshed, "商店刷新后未确认金币及商品变化",
                 seconds=8, attempts=1, same_view=current_shop, before_click=mark_refresh,
+                previous_shop_frame=previous_shop_frame,
             )
             confirmed = frame.page == Page.SHOP
         finally:
@@ -2856,6 +2873,8 @@ class CurrencyWars:
                     self.a820_paid_refreshes[stage] = self.a820_paid_refreshes.get(stage, 0) + 1
         if confirmed:
             if self.rank_climb:
+                if receipt_first is not None:
+                    self.shop_refresh_receipt = (receipt_first, frame)
                 self.climb_paid_refresh_gold += price
             log.info(f"商店已刷新，报价 {price} 金，金币 {before.gold} → {frame.gold}")
         return frame, pressed
@@ -2918,6 +2937,7 @@ class CurrencyWars:
 
     def _shop(self, frame, board, refreshes, *, experience_price=None):
         self.shop_catalog = None
+        self.shop_refresh_receipt = None
         frame = self._open_shop(frame)
         if frame.page == Page.SHOP:
             frame = self._settle_shop(frame)
@@ -8412,6 +8432,7 @@ class CurrencyWars:
         self.climb_rejected_equipment_drops.clear()
         self.pointer_parked_stage = None
         self.shop_catalog = None
+        self.shop_refresh_receipt = None
         self.purchased_card = None
         self.unit_outputs.clear()
         self.stage_refreshes.clear()

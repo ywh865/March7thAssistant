@@ -2873,6 +2873,60 @@ def test_shop_refresh_checks_the_displayed_price_again_before_input(monkeypatch,
     assert stage not in world.war.stage_refreshes
 
 
+@pytest.mark.parametrize("second_refresh", ("fresh", "stale", "changed_quote", "changing_receipt", "unknown_node"))
+def test_climb_consecutive_paid_refreshes_require_a_confirmed_recent_shop_view(monkeypatch, world, second_refresh):
+    stage = "3-7"
+    button = (1618, 488)
+    controls = ("刷新", *button)
+
+    def shop(gold, quote=2, *, node=stage, captured=10):
+        return page(Page.SHOP, controls, stage=node, gold=gold, shop_refresh_price=quote, captured_at=captured,
+                    shop_catalog_changed=lambda previous: gold != previous.gold)
+
+    opening = shop(14, captured=9.5)
+    first_pair = (shop(12, 3 if second_refresh == "changing_receipt" else 2,
+                       node=None if second_refresh == "unknown_node" else stage), shop(12))
+    live = shop(12, 3 if second_refresh == "changed_quote" else 2)
+    second_pair = (shop(10), shop(10))
+    war = world.war
+    war.rank_climb = True
+    now = [10.5]
+    monkeypatch.setattr(task, "perf_counter", lambda: now[0])
+    reads = []
+    receipts = iter(())
+
+    def read(state):
+        if state.clicks:
+            state.frame = next(receipts, state.frame)
+            if len(state.clicks) == 1 and not reads:
+                state.frame = live
+        reads.append(state.frame)
+
+    def click(state, point):
+        nonlocal receipts
+        assert point == button
+        receipts = iter(first_pair if len(state.clicks) == 1 else second_pair)
+
+    state = drive(monkeypatch, world, opening, click, read)
+    assert war._refresh_shop(opening, 2, 0, stage) == (first_pair[1], True)
+    assert war.shop_refresh_receipt == first_pair
+
+    reads.clear()
+    if second_refresh in ("stale", "changed_quote"):
+        now[0] = 13
+    if second_refresh == "changed_quote":
+        with pytest.raises(task.CurrencyWarsActionUnready, match="已尝试 0 次"):
+            war._refresh_shop(first_pair[1], 2, 1, stage)
+        assert state.clicks == [(Page.SHOP, button)]
+        assert war.stage_refreshes[stage] == 1
+        assert war.shop_refresh_receipt is None
+        return
+
+    assert war._refresh_shop(first_pair[1], 2, 1, stage) == (second_pair[1], True)
+    assert state.clicks == [(Page.SHOP, button), (Page.SHOP, button)]
+    assert reads == ([live] if second_refresh != "fresh" else []) + list(second_pair)
+
+
 @pytest.mark.parametrize("forced", (False, True))
 def test_shop_reuses_manual_refresh_receipt_but_waits_out_forced_refresh(monkeypatch, world, forced):
     stage = "1-6"
