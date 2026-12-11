@@ -419,10 +419,10 @@ def _build_lineup(title, operation, front, back, c_cards):
         emblems = ("连击星徽",)
     elif guide_key.startswith("【7奇兽花园4连击】"):
         emblems = ("奇兽花园星徽", "连击星徽")
-    if (guide_key.startswith("【1巡海游侠4召唤】神君的大刀长达5万米") and "景元" in cores
-            and {"花火", "知更鸟·晴歌"} <= set(front + back)):
-        # BV15Bsb6TEoB 实测的启动轴取决于这两名辅助升二星。
-        supports = ("花火", "知更鸟·晴歌")
+    if "景元" in cores and (guide_key == JINGYUAN_CLIMB_GUIDE
+                            or guide_key.startswith("【1巡海游侠4召唤】神君的大刀长达5万米")):
+        # BV15Bsb6TEoB 的启动轴依赖二星辅助。六升九的实机攻略只带晴歌时，只追晴歌。
+        supports = tuple(name for name in ("花火", "知更鸟·晴歌") if name in front or name in back)
         stars += tuple((name, 2) for name in supports if name not in dict(stars))
         key_supports += supports
     return Lineup(
@@ -453,9 +453,13 @@ def restore_confirmed_lineup(expected_title):
             or not all(isinstance(name, str) and name for name in front + back)
             or not isinstance(operation, str) or not isinstance(core, str)):
         return None
-    if EMPLOYEE_NAME_ALIASES.get(core, core) not in {EMPLOYEE_NAME_ALIASES.get(name, name) for name in front + back}:
+    roster = {EMPLOYEE_NAME_ALIASES.get(name, name) for name in front + back}
+    cores = guide.get("cores", [core])
+    if (not isinstance(cores, list) or not cores
+            or not all(isinstance(name, str) and EMPLOYEE_NAME_ALIASES.get(name, name) in roster for name in cores)
+            or EMPLOYEE_NAME_ALIASES.get(cores[0], cores[0]) != EMPLOYEE_NAME_ALIASES.get(core, core)):
         return None
-    lineup = _build_lineup(expected_title, operation, front, back, (core,))
+    lineup = _build_lineup(expected_title, operation, front, back, cores)
     return lineup if not any(name in SPECIAL for name in lineup.cores) else None
 
 
@@ -518,7 +522,7 @@ def read_and_build_lineup(auto, logger, save=True, *, excluded_titles=(), climb_
             return None, None
         checkpoint, search_level = lineup.shop_search_checkpoint, lineup.shop_search_level
         info = {"title": title, "bonds": bonds, "operation": operation,
-                "front": front, "back": back, "core": core, "details": details,
+                "front": front, "back": back, "core": core, "cores": cores, "details": details,
                 "shop_search_level": search_level, "shop_search_checkpoint": checkpoint}
         # 完整诊断（含每个头像 top3 匹配分）只在 DEBUG 输出：普通用户日志里太长看不懂。
         # 事后追溯"当时用的哪份攻略"用 auto_guide.json（下面照常写），不必刷在普通日志。

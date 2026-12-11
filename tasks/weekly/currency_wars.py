@@ -834,7 +834,8 @@ class CurrencyWars:
 
     def _go_back(self, frame, expected):
         # 只有已确认的赛季菜单、积分窗口及旧局结算提示可用返回键。
-        if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.ADVANTAGE, Page.END_MATCH_CONFIRM):
+        if frame.page not in (Page.RANK, Page.MODES, Page.WEEKLY, Page.ADVANTAGE,
+                              Page.PROMOTION_LEVEL, Page.END_MATCH_CONFIRM):
             raise CurrencyWarsError("未识别可返回的货币战争菜单")
         def escape(_, *, mark_sent):
             return self._dispatch_input(auto.press_key, "esc", mark_sent=mark_sent)
@@ -904,7 +905,7 @@ class CurrencyWars:
             frame = self._go_back(frame, Page.MODES)
         if keep_weekly and frame.page == Page.WEEKLY:
             return frame
-        if frame.page in (Page.MODES, Page.WEEKLY, Page.ADVANTAGE):
+        if frame.page in (Page.MODES, Page.WEEKLY, Page.ADVANTAGE, Page.PROMOTION_LEVEL):
             frame = self._go_back(frame, Page.HOME)
         if frame.page == Page.HOME:
             return frame
@@ -1212,7 +1213,7 @@ class CurrencyWars:
                 self.default_strategy = False
                 self.equipment_focus = None
                 self.climb_plan_title = title
-                log.info(f"冲阶已恢复续局攻略「{title}」，核心 {lineup.core}")
+                log.info(f"冲阶已恢复续局攻略「{title}」，核心 {'、'.join(lineup.cores)}")
             else:
                 # 续局确认可能先读到商店或弹层。等 _prepare 核对稳定棋盘和节点后再决定。
                 log.info(f"冲阶续局攻略记录缺失，返回稳定棋盘后核对「{title}」")
@@ -1587,11 +1588,23 @@ class CurrencyWars:
             return None
 
         try:
-            if frame.page != Page.ADVANTAGE:
+            for attempt in range(2):
+                if frame.page == Page.ADVANTAGE:
+                    break
                 if entry(frame) is None:
+                    if attempt:
+                        raise CurrencyWarsReadTimeout("返回首页后未复核到优势布局入口")
                     return frame
-                frame = self._click_to(frame, entry, lambda f: f.page == Page.ADVANTAGE,
-                                       "未确认打开优势布局", seconds=7, attempts=2)
+                frame = self._click_to(
+                    frame, entry, lambda f: f.page in (Page.ADVANTAGE, Page.PROMOTION_LEVEL),
+                    "未确认打开优势布局", seconds=7, attempts=2,
+                )
+                if frame.page == Page.ADVANTAGE:
+                    break
+                if attempt:
+                    raise CurrencyWarsReadTimeout("两次打开优势布局均转到晋升等级页")
+                log.info("优势布局入口转到晋升等级页，返回首页后复核并重新进入")
+                frame = self._go_back(frame, Page.HOME)
             frame = self._expect(lambda f: f.advantage_state is not None, 7, "未读到优势布局的点数和进度")
             frame = self._upgrade_advantage_tab(frame)
             state = frame.advantage_state
@@ -3248,6 +3261,8 @@ class CurrencyWars:
             else:
                 boss = board.stage in BOSS_STAGES[self.mode]
             if not boss:
+                if board.rank_climb and board.lineup and not board.a820:
+                    return self._equip_priority_climb_items(frame, board)
                 return frame
         if board.lineup:
             return self._equip_team(frame, board)
@@ -3266,6 +3281,38 @@ class CurrencyWars:
             frame, _ = self._equip_once(frame, slot)
             if frame.page != Page.BOARD or frame.stage != board.stage or self.equipment_deferred_stage == board.stage:
                 return frame
+        return frame
+
+    def _equip_priority_climb_items(self, frame, board):
+        """快速模式在普通节点也能补关键装备，只复核一名空装主力的推荐页。"""
+        if frame.page != Page.BOARD or frame.stage != board.stage or frame.capacity != (board.used, board.capacity):
+            return frame
+        inventory = frame.inventory_equipment()
+        if not inventory:
+            return frame
+        carry = self._climb_damage_recipient(board)
+        empty_carry = (carry is not None and carry.unit.name == board.core and not carry.blocked
+                       and frame.slot_occupied(carry.point) and frame.card_equipment(carry) == 0)
+        if empty_carry:
+            identity = self._cached_identity(frame, carry)
+            if identity and identity.name == carry.unit.name:
+                option = self._climb_inventory_option(board, frame, carry, (), inventory)
+                if option is not None:
+                    return self._equip_climb_inventory(frame, board, option)[0]
+
+        # 快速模式只处理已确认配方、站位和身份的关键装备。
+        candidates = sorted((slot for slot in board.field if slot.unit and not slot.blocked
+                             and strategy._zone_allowed(board, slot.unit, slot.zone)),
+                            key=lambda slot: strategy.slot_priority(board, slot.unit, slot.zone), reverse=True)
+        option = self._climb_exact_recipe_option(board, frame, inventory, candidates)
+        if option is not None:
+            return self._equip_climb_inventory(frame, board, option)[0]
+
+        critical = board.recent_damage >= 8 or board.hp is not None and board.hp <= 35
+        if (empty_carry and critical and not (len(inventory) == 1 and inventory[0][1] in BASIC)
+                and not self._equipment_skip_reason(frame, carry)):
+            log.info(f"{board.stage} 快速配装：队伍掉血或血量告急，核对空装核心{carry.unit.name}的装备推荐")
+            return self._equip_once(frame, carry)[0]
         return frame
 
     def _equipment_waiting(self, frame, board, slot):
@@ -8616,6 +8663,8 @@ class CurrencyWars:
         limit = task_limit_seconds(cfg.get_value("currencywars_time_limit"))
         self.deadline = None if limit is None else started + limit
         log.info("货币战争总时限：不限" if limit is None else f"货币战争总时限：{limit // 60} 分钟")
+        if climb and cfg.currencywars_fast_mode:
+            log.info("冲阶已启用速通配装：普通节点补关键装备，首领节点检查全队配装")
         self.weekly_score = None
         self.result = None
         self.screenshot = None

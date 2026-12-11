@@ -27,6 +27,8 @@ SEASON = (35, 35, 290, 205)
 HOME_START = (1300, 905, 1895, 1030)
 HOME_POINTS = (30, 915, 430, 1025)
 HOME_ADVANTAGE = (35, 336, 285, 392)
+PROMOTION_LEVEL_TITLE = (85, 29, 225, 72)
+PROMOTION_LEVEL_BADGE = (785, 406, 1140, 457)
 ADVANTAGE_TITLE = (85, 58, 263, 103)
 ADVANTAGE_TABS = ("常驻优势", "赛季优势")
 ADVANTAGE_TAB_BAR = (582, 101, 1340, 149)
@@ -257,6 +259,7 @@ class Page(Enum):
     UNKNOWN = "未知页面"
     CONFLICT = "识别冲突"
     HOME = "入画奇航首页"
+    PROMOTION_LEVEL = "晋升等级"
     ADVANTAGE = "优势布局"
     MODES = "模式选择"
     RANK = "职级选择"
@@ -912,6 +915,9 @@ class Frame:
             return Page.WEEKLY
         if self.has("优势布局", area=ADVANTAGE_TITLE) and self.has(*ADVANTAGE_TABS, area=ADVANTAGE_TAB_BAR):
             return Page.ADVANTAGE
+        if (self.has("晋升等级", area=PROMOTION_LEVEL_TITLE)
+                and self.has("晋升等级", area=PROMOTION_LEVEL_BADGE)):
+            return Page.PROMOTION_LEVEL
 
         node_title = self.find("挑战成功", "挑战失败", "挑战结束", area=RESULT_TITLE)
         match_title = self.has(*MATCH_WIN_TITLES, *MATCH_LOSS_TITLES, area=RESULT_TITLE)

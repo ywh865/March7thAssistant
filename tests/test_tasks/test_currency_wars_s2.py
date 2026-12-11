@@ -9587,6 +9587,24 @@ def test_canvas_compositions_keep_requirements_from_the_observed_guide():
     assert pursuit.emblems == ("追击星徽", "连击星徽")
 
 
+def test_canvas_dot_guide_restores_both_cores_after_handoff(monkeypatch, tmp_path):
+    import dynamic_guide
+
+    title = "【7持续伤害3奇兽花园】上分轮椅，海瑟音核心主C的dot队，全试用可玩丨速升9级"
+    front = ["卡芙卡", "海瑟音", "希露瓦", "椒丘"]
+    back = ["桂乃芬", "黑天鹅", "娜塔莎", "赛飞儿", "风堇"]
+    monkeypatch.setattr(dynamic_guide, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(dynamic_guide, "_read_detail", Mock(return_value=([(title, None)], CANVAS)))
+    monkeypatch.setattr(dynamic_guide, "_match_avatars", Mock(return_value=(front, back, {}, front[:2])))
+    monkeypatch.setattr(dynamic_guide, "_back_to_battle", Mock())
+
+    lineup, _ = dynamic_guide.read_and_build_lineup(Mock(), Mock(), required_title=title)
+
+    assert lineup.cores == ("卡芙卡", "海瑟音")
+    assert lineup.shop_search_level == 9
+    assert dynamic_guide.restore_confirmed_lineup(title) == lineup
+
+
 def test_canvas_jingyuan_guide_reads_and_restores_the_sixth_backline_slot(monkeypatch, tmp_path):
     import dynamic_guide
 
@@ -9605,6 +9623,9 @@ def test_canvas_jingyuan_guide_reads_and_restores_the_sixth_backline_slot(monkey
     assert lineup.back[-1] == "星期日"
     assert lineup.shop_search_checkpoint == (6, "景元")
     assert lineup.shop_search_level == 9
+    assert dict(lineup.stars)["知更鸟·晴歌"] == 2
+    assert "知更鸟·晴歌" in lineup.key_supports
+    assert "花火" not in dict(lineup.stars)
     assert dynamic_guide.restore_confirmed_lineup(title) == lineup
 
 
@@ -12510,6 +12531,52 @@ def test_rank_climb_uses_exact_startup_gear_for_the_confirmed_jingyuan_support(m
         open_menu.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ("carry", "support", "critical", "safe", "lone_component", "stale_board"))
+def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkeypatch, world, case):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    world.cfg.currencywars_fast_mode = True
+    name = "景元" if case == "support" else "阿格莱雅"
+    worn = 1 if case == "support" else 0
+    carry = slot("front", 0, policy.Unit(name, True, False, 2, output=True, equipment=worn))
+    support = slot("back", 0, policy.Unit("花火", False, True, 2, equipment=0))
+    lineup = policy.Lineup((name,), (name,), (support.unit.name,), ((name, 2),), frozenset((name,)),
+                           key_supports=(support.unit.name,))
+    stage = "2-4" if case == "support" else "3-6"
+    team = board(carry, support, used=2, capacity=9, level=9, stage=stage, final_node="3-7",
+                 lineup=lineup, rank_climb=True, hp=3 if case in ("critical", "lone_component") else 75)
+    stock = {
+        "carry": ("光速螺旋桨",), "support": ("光能电池", "轮滑鞋"),
+        "lone_component": ("折叠小刀",), "stale_board": ("光速螺旋桨",),
+    }.get(case, (None,))
+    inventory = tuple(((1844, 248 + 77 * i), item) for i, item in enumerate(stock))
+    frame = page(Page.BOARD, stage=stage if case != "stale_board" else "3-5", capacity=(2, 9),
+                 inventory_equipment=lambda: inventory, spare_inventory_items=lambda: (),
+                 slot_occupied=lambda point: point in (carry.point, support.point),
+                 card_equipment=lambda slot: slot.unit.equipment)
+    after = page(Page.BOARD, stage=stage)
+    monkeypatch.setattr(world.war, "_cached_identity", lambda _, slot: slot.unit)
+    equip_local = Mock(return_value=(after, True))
+    equip_menu = Mock(return_value=(after, False))
+    equip_team = Mock()
+    monkeypatch.setattr(world.war, "_equip_climb_inventory", equip_local)
+    monkeypatch.setattr(world.war, "_equip_once", equip_menu)
+    monkeypatch.setattr(world.war, "_equip_team", equip_team)
+
+    assert world.war._equip(frame, team) is (after if case in ("carry", "support", "critical") else frame)
+    equip_team.assert_not_called()
+    if case == "carry":
+        equip_local.assert_called_once_with(frame, team, EquipmentOption(carry, Equipment(stock[0]), ()))
+    elif case == "support":
+        equip_local.assert_called_once_with(frame, team, EquipmentOption(support, Equipment("星航履", stock), ()))
+    else:
+        equip_local.assert_not_called()
+    if case == "critical":
+        equip_menu.assert_called_once_with(frame, carry)
+    else:
+        equip_menu.assert_not_called()
+
+
 def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
     core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=0))
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
@@ -12965,6 +13032,42 @@ def test_rank_climb_preserves_other_mode_saved_match_even_when_restart_configure
     state = drive(monkeypatch, world, frame)
     assert world.war.start(climb=True) is False
     assert not state.clicks and not state.keys
+
+
+def test_promotion_level_requires_both_title_and_badge():
+    title = ("晋升等级", 144, 52)
+    badge = ("晋升等级", 961, 431)
+    assert Frame(CANVAS, labels(title, badge)).page == Page.PROMOTION_LEVEL
+    assert Frame(CANVAS, labels(title)).page == Page.UNKNOWN
+    assert Frame(CANVAS, labels(badge)).page == Page.UNKNOWN
+
+
+@pytest.mark.parametrize("recovers", (True, False))
+def test_climb_advantage_recovers_from_promotion_level_once(monkeypatch, world, recovers):
+    entry = (158, 362)
+    home = page(Page.HOME, ("优势布局", *entry))
+    levels = page(Page.PROMOTION_LEVEL)
+    done = page(Page.ADVANTAGE, advantage_state=ui.AdvantageState("赛季优势", 0, 14, 40))
+
+    def click(state, _):
+        state.frame = done if recovers and len(state.clicks) == 2 else levels
+
+    state = drive(monkeypatch, world, home, on_click=click)
+
+    def escape(key):
+        state.keys.append((state.frame.page, key))
+        state.frame = home
+
+    world.auto.press_key.side_effect = escape
+    if recovers:
+        assert world.war._check_climb_advantages(home) is home
+        assert state.keys == [(Page.PROMOTION_LEVEL, "esc"), (Page.ADVANTAGE, "esc")]
+    else:
+        with pytest.raises(task.CurrencyWarsUnavailable, match="两次打开优势布局均转到晋升等级页"):
+            world.war._check_climb_advantages(home)
+        assert state.frame is levels
+        assert state.keys == [(Page.PROMOTION_LEVEL, "esc")]
+    assert state.clicks == [(Page.HOME, entry)] * 2
 
 
 def test_climb_advantage_leaves_points_when_no_offer_is_affordable(monkeypatch, world):

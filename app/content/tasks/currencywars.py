@@ -78,7 +78,7 @@ def build(host):
     host.currencywarsFastModeCard = SwitchSettingCard1(
         UiIcon.ROCKET,
         tr('启用速通模式'),
-        tr("仅在首领节点处理装备"),
+        tr("首领节点处理全队配装，标准博弈冲阶时普通节点也会补关键装备"),
         "currencywars_fast_mode",
         parent=host.card_parent,
     )
