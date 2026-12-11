@@ -3567,7 +3567,10 @@ class CurrencyWars:
         """扣料与穿戴一致时，仅沿用同一节点其他未变动角色的推荐选项。"""
         if (not board.rank_climb or after.page != Page.BOARD or before.stage != after.stage
                 or after.stage != board.stage or before.capacity != (board.used, board.capacity)
-                or after.capacity != before.capacity or before.spare_inventory_items() or after.spare_inventory_items()):
+                or after.capacity != before.capacity):
+            return {}
+        # 扩列全部识别后也可以按扣料前后的库存核对，格子移动不影响材料计数。
+        if any(frame.spare_inventory_items() and not frame.climb_inventory_fully_read() for frame in (before, after)):
             return {}
         spent = CurrencyWars._equipment_requirements(equipped.action)
         if not spent:
@@ -3612,7 +3615,7 @@ class CurrencyWars:
         if len(board.cores) == 2:
             # 另一名核心是否上阵必须可判定。先让独自作战的二星核心拿到首件输出装。
             field = board.field
-            if not early or len(field) != board.used or any(slot.blocked or slot.unit is None for slot in field):
+            if len(field) != board.used or any(slot.blocked or slot.unit is None for slot in field):
                 return None
             deployed = [slot for slot in field if board.is_core(slot.unit.name)]
             if len(deployed) != 1:

@@ -12710,7 +12710,7 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
     ("expanded_unread", False),
     ("two_cores", False), ("unknown_card", False), ("unaccounted_card", False),
     ("one_star", False), ("wrong_row", False), ("already_worn", False),
-    ("late", False), ("stale_identity", False),
+    ("late", True), ("final", True), ("stale_identity", False),
 ))
 def test_rank_climb_fast_gives_first_damage_item_to_the_only_deployed_two_star_core(monkeypatch, world, case, expected):
     from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
@@ -12732,7 +12732,7 @@ def test_rank_climb_fast_gives_first_damage_item_to_the_only_deployed_two_star_c
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(kafka.name, hysilens.unit.name),
                      front=(kafka.name, hysilens.unit.name), back=(support.unit.name,))
     used = sum(s.zone != "bench" for s in team_slots) + int(case == "unaccounted_card")
-    stage = {"late": "3-6", "boss_mixed": "1-9"}.get(case, "1-6")
+    stage = {"late": "3-6", "final": "3-7", "boss_mixed": "1-9"}.get(case, "1-6")
     team = board(*team_slots, stage=stage, used=used, capacity=5,
                  lineup=lineup, rank_climb=True, final_node="3-7")
     materials = ("折叠小刀", "轮滑鞋") if case == "recipe" else ()
@@ -13194,7 +13194,8 @@ def test_rank_climb_checks_equipment_only_for_roles_allowed_in_their_row(world):
 @pytest.mark.parametrize("change", (None, "inventory", "unreadable", "overflow", "new_stage", "no_receipt", "portrait",
                                       "same_unknown_icon", "shifted_unknown_icon", "changed_unknown_icon",
                                       "unknown_craft_name", "unknown_craft_material", "unknown_worn_name",
-                                      "known_recipe", "conflicting_recipe", "unconfirmed_spend"))
+                                      "known_recipe", "conflicting_recipe", "unconfirmed_spend",
+                                      "expanded_known", "expanded_to_single_column", "expanded_unread"))
 def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, change):
     from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
 
@@ -13217,9 +13218,11 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
     scanned = {main: (crafted,), healer: (used_battery, weapon), support: (unknown,)}
 
     def frame(inventory, equipped, *, stage=team.stage, icon_color=90):
+        items = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), item)
+                      for i, item in enumerate(inventory))
         return page(Page.BOARD, stage=stage, capacity=(3, 3),
-                    inventory_equipment=lambda: tuple(((1850, 248 + 77 * i), item) for i, item in enumerate(inventory)),
-                    spare_inventory_items=lambda: (),
+                    inventory_equipment=lambda: items,
+                    spare_inventory_items=lambda: tuple(point for point, _ in items[6:]),
                     card_equipment=lambda s: len(healer_worn) if s == healer else int(equipped and s == main),
                     crop=lambda box: np.full((48, 48, 3), icon_color, dtype=np.uint8),
                     slot_mark=lambda point: point, slot_portrait_matches=lambda point, mark: point == mark)
@@ -13227,8 +13230,14 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
     unknown_stock = change in ("same_unknown_icon", "shifted_unknown_icon", "changed_unknown_icon")
     second_material = "轮滑鞋" if change in ("known_recipe", "conflicting_recipe") else "光能电池"
     initial = ("光能电池", "和平手枪", second_material)
-    before = frame((*initial, None) if unknown_stock else initial, False)
     remaining = {"inventory": ("和平手枪", "折叠小刀"), "unreadable": (None,)}.get(change, ("和平手枪",))
+    if change and change.startswith("expanded_"):
+        extras = ("幸运星", "以太钻头", "量产型装甲", "生命之花", "反重力皮靴")
+        if change != "expanded_to_single_column":
+            extras += (None if change == "expanded_unread" else "生命之花",)
+        initial += extras
+        remaining += extras
+    before = frame((*initial, None) if unknown_stock else initial, False)
     after = frame((*remaining, None) if unknown_stock else remaining, change != "no_receipt",
                   stage="1-4" if change == "new_stage" else team.stage,
                   icon_color=175 if change == "changed_unknown_icon" else 90)
@@ -13241,7 +13250,8 @@ def test_climb_reuses_recipes_only_after_an_exact_equipment_receipt(world, chang
         before.crop = lambda box: icon
         after.crop = lambda box: np.roll(icon + 3, shift=(2, -3), axis=(0, 1))
 
-    kept = (None, "same_unknown_icon", "shifted_unknown_icon", "unknown_craft_name", "unknown_worn_name", "known_recipe")
+    kept = (None, "same_unknown_icon", "shifted_unknown_icon", "unknown_craft_name", "unknown_worn_name",
+            "known_recipe", "expanded_known", "expanded_to_single_column")
     expected = {healer: (weapon,)} if change in kept else {}
     assert world.war._equipment_reusable_options(team, before, after, crafted, scanned) == expected
 
