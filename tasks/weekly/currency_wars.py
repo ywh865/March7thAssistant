@@ -392,6 +392,7 @@ class CurrencyWars:
         self.blocked_orbs = {}
         self.equipment_checks = {}
         self.climb_rejected_equipment_drops = set()
+        self.climb_early_damage_probe_done = False
         self.climb_equipment_sampled = False
         self.climb_battle_sampled = False
         self.climb_deployment_sampled = False
@@ -3348,21 +3349,21 @@ class CurrencyWars:
         carry = self._climb_damage_recipient(board)
         empty_carry = (carry is not None and board.is_core(carry.unit.name) and not carry.blocked
                        and frame.slot_occupied(carry.point) and frame.card_equipment(carry) == 0)
-        if empty_carry:
-            identity = self._cached_identity(frame, carry)
-            if identity and identity.name == carry.unit.name:
-                option = self._climb_inventory_option(board, frame, carry, (), inventory)
-                if option is not None:
-                    updated, equipped = self._equip_climb_inventory(frame, board, option)
-                    if equipped or not option.action.ingredients or not frame.spare_inventory_items():
-                        return updated
-                    if (self.equipment_deferred_stage == board.stage or updated.page != Page.BOARD
-                            or updated.stage != board.stage or updated.capacity != frame.capacity
-                            or not updated.slot_occupied(carry.point) or updated.card_equipment(carry) != 0
-                            or not updated.slot_portrait_matches(carry.point, frame.slot_mark(carry.point))
-                            or updated.inventory_equipment() != inventory):
-                        return updated
-                    return self._climb_carry_equipment_menu(updated, board, carry, inventory)
+        identity = self._cached_identity(frame, carry) if empty_carry else None
+        confirmed_carry = bool(identity and identity.name == carry.unit.name)
+        if confirmed_carry:
+            option = self._climb_inventory_option(board, frame, carry, (), inventory)
+            if option is not None:
+                updated, equipped = self._equip_climb_inventory(frame, board, option)
+                if equipped or not option.action.ingredients or not frame.spare_inventory_items():
+                    return updated
+                if (self.equipment_deferred_stage == board.stage or updated.page != Page.BOARD
+                        or updated.stage != board.stage or updated.capacity != frame.capacity
+                        or not updated.slot_occupied(carry.point) or updated.card_equipment(carry) != 0
+                        or not updated.slot_portrait_matches(carry.point, frame.slot_mark(carry.point))
+                        or updated.inventory_equipment() != inventory):
+                    return updated
+                return self._climb_carry_equipment_menu(updated, board, carry, inventory)
 
         # 快速模式只处理已确认配方、站位和身份的关键装备。
         candidates = sorted((slot for slot in board.field if slot.unit and not slot.blocked
@@ -3373,6 +3374,12 @@ class CurrencyWars:
             return self._equip_climb_inventory(frame, board, option)[0]
 
         critical = board.recent_damage >= 8 or board.hp is not None and board.hp <= 35
+        if (not critical and not self.climb_early_damage_probe_done and confirmed_carry
+                and len(board.cores) == 1 and carry.zone == "front" and board.stage.startswith("1-")
+                and board.hp is not None and board.hp < strategy.EQUIPMENT_SPREAD_HP
+                and any(name is None for _, name in inventory)):
+            # 首个位面已有失血迹象时，给空装单核一次机会核对背包未读出的输出成装。
+            return self._climb_carry_equipment_menu(frame, board, carry, inventory, probe_unread_stock=True)
         if not critical or len(inventory) == 1 and inventory[0][1] in BASIC:
             return frame
         if empty_carry and not self._equipment_skip_reason(frame, carry):
@@ -3393,22 +3400,31 @@ class CurrencyWars:
                     return self._equip_once(frame, target, preferred=action)[0]
         return frame
 
-    def _climb_carry_equipment_menu(self, frame, board, carry, inventory):
-        # 扩列拖放没有生效时，只打开一次已核对主力的游戏推荐。
+    def _climb_carry_equipment_menu(self, frame, board, carry, inventory, *, probe_unread_stock=False):
+        # 直接配装无法确认时，只打开已核对主力的游戏推荐。
         if self._equipment_skip_reason(frame, carry):
             return frame
         menu = self._open_equipment(frame, carry)
         if menu.page != Page.EQUIPMENT:
             return menu
+        if probe_unread_stock:
+            self.climb_early_damage_probe_done = True
         worn = menu.equipped_names()
         buttons = () if menu.equipment_refused() else menu.equipment_actions()
         options = tuple(EquipmentOption(carry, menu.equipment_option(button), worn) for button in buttons)
         choice = self._climb_first_equipment_option(board, frame, options, inventory)
+        if probe_unread_stock and not worn and (choice is None or choice.action.name not in DAMAGE - BASIC):
+            # 背包图标漏读时，游戏推荐里的成装和明确穿戴按钮可以交叉确认。合成仍按已知扣料检查。
+            ready = tuple(option for option in options
+                          if not option.action.ingredients and option.action.name in DAMAGE - BASIC)
+            ranked = equipment_order(board, ready)
+            choice = ranked[0] if ranked else None
         if choice is None or choice.action.name not in DAMAGE - BASIC:
             if not buttons:
                 self._remember_equipment(frame, carry)
             return self._return_from_equipment(menu)
-        log.info(f"{board.stage} 扩列配方回退：通过游戏推荐为{carry.unit.name}核对「{choice.action.name}」")
+        reason = "首个位面补强" if probe_unread_stock else "扩列配方回退"
+        log.info(f"{board.stage} {reason}：通过游戏推荐为{carry.unit.name}核对「{choice.action.name}」")
         return self._equip_on_page(menu, frame, carry, preferred=choice.action)[0]
 
     def _equipment_waiting(self, frame, board, slot):
@@ -8431,6 +8447,7 @@ class CurrencyWars:
         self.blocked_orbs.clear()
         self.equipment_checks.clear()
         self.climb_rejected_equipment_drops.clear()
+        self.climb_early_damage_probe_done = False
         self.pointer_parked_stage = None
         self.shop_catalog = None
         self.shop_refresh_receipt = None

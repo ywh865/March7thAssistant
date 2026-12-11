@@ -12835,6 +12835,48 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
         equip_menu.assert_not_called()
 
 
+@pytest.mark.parametrize("state,opens,wears", (
+    ("finished", True, True), ("unknown_recipe", True, False), ("non_damage", True, False),
+    ("healthy", False, False), ("lone_component", False, False), ("stale_identity", False, False),
+))
+def test_rank_climb_rechecks_an_empty_early_solo_carry_once_after_damage(monkeypatch, world, state, opens, wears):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    world.cfg.currencywars_fast_mode = True
+    world.war.mode_confirmed = True
+    carry = slot("front", 0, policy.Unit("希露瓦", True, False, 1, output=True, equipment=0))
+    lineup = policy.Lineup((carry.unit.name,), (carry.unit.name,), (), ((carry.unit.name, 2),), frozenset())
+    team = board(carry, stage="1-4", used=1, capacity=5, hp=80 if state == "healthy" else 74,
+                 lineup=lineup, rank_climb=True, final_node="3-7")
+    stock = (((1844, 248), "折叠小刀" if state == "lone_component" else None),)
+    frame = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                 inventory_equipment=lambda: stock, slot_occupied=lambda point: point == carry.point,
+                 card_equipment=lambda _: 0)
+    action = Equipment("火力风暴潮", ("折叠小刀", None) if state == "unknown_recipe" else (), (1010, 656))
+    if state == "non_damage":
+        action = replace(action, name="星航履")
+    button = Label("合成" if action.ingredients else "穿戴", (1030, 722))
+    menu = page(Page.EQUIPMENT, stage=team.stage, equipment_actions=lambda: (button,),
+                equipment_option=lambda _: action, equipped_names=lambda: (), equipment_refused=lambda: False)
+    open_menu = Mock(return_value=menu)
+    equip_menu = Mock(return_value=(frame, True))
+    monkeypatch.setattr(world.war, "_cached_identity", lambda *_: CORE if state == "stale_identity" else carry.unit)
+    monkeypatch.setattr(world.war, "_open_equipment", open_menu)
+    monkeypatch.setattr(world.war, "_equip_on_page", equip_menu)
+    monkeypatch.setattr(world.war, "_return_from_equipment", lambda _: frame)
+
+    assert world.war._equip(frame, team) is frame
+    assert world.war._equip(frame, team) is frame
+    if opens:
+        open_menu.assert_called_once_with(frame, carry)
+    else:
+        open_menu.assert_not_called()
+    if wears:
+        equip_menu.assert_called_once_with(menu, frame, carry, preferred=action)
+    else:
+        equip_menu.assert_not_called()
+
+
 @pytest.mark.parametrize("case,expected", (
     ("finished", True), ("recipe", True), ("other_core_bench", True), ("boss_mixed", True),
     ("expanded_unread", True),
