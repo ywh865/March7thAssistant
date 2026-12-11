@@ -3931,6 +3931,8 @@ class CurrencyWars:
                         exact_recipe_attempted = True
                         frame, equipped = self._equip_climb_inventory(frame, board, option)
                         confirmed += int(equipped)
+                        reusable = (self._equipment_reusable_options(board, inventory_frame, frame, option, reusable)
+                                    if equipped else {})
                         if (frame.page != Page.BOARD or frame.stage != board.stage
                                 or self.equipment_deferred_stage == board.stage):
                             return frame
@@ -3946,6 +3948,8 @@ class CurrencyWars:
                             inventory_core_attempted = True
                             frame, equipped = self._equip_climb_inventory(frame, board, option)
                             confirmed += int(equipped)
+                            reusable = (self._equipment_reusable_options(board, inventory_frame, frame, option, reusable)
+                                        if equipped else {})
                             if (frame.page != Page.BOARD or frame.stage != board.stage
                                     or self.equipment_deferred_stage == board.stage):
                                 return frame
@@ -4023,6 +4027,9 @@ class CurrencyWars:
                                     or self.equipment_deferred_stage == board.stage):
                                 return frame
                             if applied:
+                                reusable = self._equipment_reusable_options(
+                                    board, original, frame, inventory_core, cached | scanned,
+                                )
                                 break
                         continue
                     later = ordered[index + 1:]
@@ -4776,12 +4783,22 @@ class CurrencyWars:
 
         if preferred is None:
             action = frame.equipment_action()
-        elif preferred.cell is None and preferred.name and all(preferred.ingredients):
-            ingredients = Counter(preferred.ingredients)
-            button_text = "合成" if ingredients else "穿戴"
+        elif preferred.cell is None and preferred.name:
+            button_text = "合成" if preferred.ingredients else "穿戴"
+
+            def confirmed_parts(option):
+                if all(option.ingredients):
+                    return Counter(option.ingredients)
+                # 成品的唯一配方与至少一个可见材料相符时，才重新匹配移位后的按钮。
+                if self.rank_climb and not frame.a820 and any(option.ingredients):
+                    return self._equipment_requirements(option)
+                return None
+
+            ingredients = confirmed_parts(preferred)
             matching = [button for button in frame.equipment_actions() if button.text == button_text
+                        and ingredients is not None
                         and (option := frame.equipment_option(button)).name == preferred.name
-                        and Counter(option.ingredients) == ingredients]
+                        and confirmed_parts(option) == ingredients]
             action = matching[0] if len(matching) == 1 else None
         else:
             matching = [button for button in frame.equipment_actions() if frame.equipment_option(button) == preferred]

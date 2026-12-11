@@ -4943,7 +4943,9 @@ def test_team_equipment_compares_recipe_pixels_and_only_recovers_before_input(mo
     assert state.clicks == ([(Page.EQUIPMENT, action[1:])] if same_recipe else [])
 
 
-@pytest.mark.parametrize("current", ("moves", "different_material", "ambiguous"))
+@pytest.mark.parametrize("current", (
+    "moves", "different_material", "ambiguous", "partial", "partial_conflict", "unread", "ordinary_partial",
+))
 def test_cached_equipment_moves_only_to_the_unique_matching_recipe(monkeypatch, world, current):
     from tasks.weekly.currency_wars_equipment import Equipment
 
@@ -4956,19 +4958,27 @@ def test_cached_equipment_moves_only_to_the_unique_matching_recipe(monkeypatch, 
     equipped = page(Page.EQUIPMENT, employee, stage=stage)
     after = page(Page.BOARD, stage=stage)
     preferred = Equipment("电磁弹射器", ("和平手枪", "轮滑鞋"))
-    same_recipe = tuple(reversed(preferred.ingredients))
+    partial_recipes = {
+        "partial": (None, "轮滑鞋"), "partial_conflict": (None, "生命之花"),
+        "unread": (None, None), "ordinary_partial": (None, "轮滑鞋"),
+    }
+    fresh_recipe = partial_recipes.get(current, tuple(reversed(preferred.ingredients)))
+    if current in partial_recipes:
+        preferred = replace(preferred, ingredients=("和平手枪", None))
+    world.war.rank_climb = current in ("partial", "partial_conflict", "unread")
     recipes = {
         old[1:]: replace(preferred, name=preferred.name if current == "ambiguous" else "星航履", cell=(1010, 656)),
         moved[1:]: replace(preferred, ingredients=("和平手枪", "和平手枪") if current == "different_material"
-                           else same_recipe, cell=(1147, 656)),
+                           else fresh_recipe, cell=(1147, 656)),
     }
     monkeypatch.setattr(menu, "equipment_option", lambda button: recipes[button.point])
     monkeypatch.setattr(equipped, "equipment_changed", lambda opened: opened is menu)
     monkeypatch.setattr(world.war, "_return_from_equipment", lambda _: after)
     state = drive(monkeypatch, world, menu, lambda s, _: setattr(s, "frame", equipped))
 
-    assert world.war._equip_on_page(menu, before, target, preferred=preferred) == (after, current == "moves")
-    assert state.clicks == ([(Page.EQUIPMENT, moved[1:])] if current == "moves" else [])
+    should_equip = current in ("moves", "partial")
+    assert world.war._equip_on_page(menu, before, target, preferred=preferred) == (after, should_equip)
+    assert state.clicks == ([(Page.EQUIPMENT, moved[1:])] if should_equip else [])
 
 
 def test_high_equipment_summary_counts_rescans_and_confirmed_updates(monkeypatch, world, high_lineup):
