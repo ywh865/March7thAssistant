@@ -3774,8 +3774,8 @@ class CurrencyWars:
 
     @classmethod
     def _climb_can_use_unread_stock(cls, board, slot, worn):
-        # 第三位面给双核阵容的唯一二星输出补首件时，可用背包中已经认清的材料。
-        return (board.stage.startswith("3-") and len(board.cores) == 2 and not worn
+        # 双核阵容的首件输出装可用已识别的材料。未知装备在预览和穿戴前后仍须逐件复核。
+        return (len(board.cores) == 2 and not worn
                 and slot is not None and slot == cls._climb_damage_recipient(board))
 
     @staticmethod

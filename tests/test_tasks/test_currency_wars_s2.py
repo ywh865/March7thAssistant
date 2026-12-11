@@ -12739,7 +12739,7 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
 
 @pytest.mark.parametrize("case,expected", (
     ("finished", True), ("recipe", True), ("other_core_bench", True), ("boss_mixed", True),
-    ("expanded_unread", False),
+    ("expanded_unread", True),
     ("two_cores", False), ("late_two_cores", True), ("late_two_upgraded", False),
     ("late_unknown_stars", False), ("unknown_card", False), ("unaccounted_card", False),
     ("one_star", False), ("wrong_row", False), ("already_worn", False),
@@ -12905,17 +12905,22 @@ def test_rank_climb_equips_the_confirmed_equivalent_expanded_recipe(monkeypatch,
 
 
 @pytest.mark.parametrize("case", ("worn", "changed_unread_icon", "unknown_product", "missing_expanded_cell"))
-def test_rank_climb_late_dual_core_crafts_with_two_stable_unread_items(monkeypatch, world, case):
+@pytest.mark.parametrize("stage", ("1-8", "3-7"))
+def test_rank_climb_dual_core_crafts_with_two_stable_unread_items(monkeypatch, world, case, stage):
     from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
 
     hysilens = slot("front", 0, policy.Unit("海瑟音", True, False, 2, output=True, equipment=0))
     kafka = slot("front", 1, policy.Unit("卡芙卡", True, False, 1, output=True, equipment=0))
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(hysilens.unit.name, kafka.unit.name),
                      front=(hysilens.unit.name, kafka.unit.name))
-    team = board(hysilens, kafka, stage="3-7", rank_climb=True, final_node="3-7", lineup=lineup)
-    items = ("量产型装甲", "和平手枪", "和平手枪", "生命之花", "幸运星", None, None)
-    product = "反卫星狙击枪"
-    parts = ("和平手枪", "幸运星")
+    if stage == "1-8":
+        team = board(hysilens, stage=stage, used=1, rank_climb=True, final_node="3-7", lineup=lineup)
+        items = ("光能电池", "幸运星", "幸运星", "生命之花", "轮滑鞋", None, None)
+        product, parts = "追逐星辰", ("幸运星", "轮滑鞋")
+    else:
+        team = board(hysilens, kafka, stage=stage, rank_climb=True, final_node="3-7", lineup=lineup)
+        items = ("量产型装甲", "和平手枪", "和平手枪", "生命之花", "幸运星", None, None)
+        product, parts = "反卫星狙击枪", ("和平手枪", "幸运星")
 
     def stable(stock, worn, *, changed_icon=False, missing_cell=False):
         inventory = tuple(((ui.INVENTORY_COLUMNS[i // 6], 248 + 77 * (i % 6)), item)
@@ -12942,7 +12947,7 @@ def test_rank_climb_late_dual_core_crafts_with_two_stable_unread_items(monkeypat
         assert plan is None
         return
     assert plan == EquipmentOption(hysilens, Equipment(product, parts), ())
-    remaining = ("量产型装甲", "和平手枪", "生命之花", None, None)
+    remaining = items[:1] + items[2:4] + items[5:]
     crafted = stable((*remaining, product), 0, changed_icon=case == "changed_unread_icon")
     equipped = stable(remaining, 1)
     cancel, confirm = (1635, 560), (1750, 560)
