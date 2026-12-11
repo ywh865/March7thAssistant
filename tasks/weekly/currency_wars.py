@@ -3309,10 +3309,24 @@ class CurrencyWars:
             return self._equip_climb_inventory(frame, board, option)[0]
 
         critical = board.recent_damage >= 8 or board.hp is not None and board.hp <= 35
-        if (empty_carry and critical and not (len(inventory) == 1 and inventory[0][1] in BASIC)
-                and not self._equipment_skip_reason(frame, carry)):
+        if not critical or len(inventory) == 1 and inventory[0][1] in BASIC:
+            return frame
+        if empty_carry and not self._equipment_skip_reason(frame, carry):
             log.info(f"{board.stage} 快速配装：队伍掉血或血量告急，核对空装核心{carry.unit.name}的装备推荐")
             return self._equip_once(frame, carry)[0]
+        if len(board.cores) > 1:
+            # 双核掉血时，给唯一空装的输出核心检查一件已确认在背包里的成装。
+            loadouts = {slot: frame.card_equipment(slot) if frame.slot_occupied(slot.point) else None
+                        for slot in candidates if board.is_core(slot.unit.name) and slot.unit.is_output}
+            targets = [slot for slot, count in loadouts.items() if count == 0]
+            if len(targets) == 1 and None not in loadouts.values():
+                target = targets[0]
+                names = dict.fromkeys(name for _, name in inventory if name in DAMAGE - BASIC)
+                choices = equipment_order(board, tuple(EquipmentOption(target, Equipment(name), ()) for name in names))
+                if choices and not self._equipment_skip_reason(frame, target):
+                    action = choices[0].action
+                    log.info(f"{board.stage} 快速配装：队伍掉血或血量告急，为{target.unit.name}核对成装「{action.name}」")
+                    return self._equip_once(frame, target, preferred=action)[0]
         return frame
 
     def _equipment_waiting(self, frame, board, slot):
@@ -3619,7 +3633,17 @@ class CurrencyWars:
         slot = options[0].slot
         worn = options[0].worn
         startup_support = slot == startup_recipient
-        if not startup_support and slot != CurrencyWars._climb_damage_recipient(board):
+        # 双核阵容在中期首领也能就地补第一件成装。只用背包里的成装，给另一名核心保留合成材料。
+        dual_core_wear = (
+            not startup_support and cfg.currencywars_fast_mode and board.rank_climb and not board.a820
+            and board.stage == "2-7" and board.stage != board.final_node and len(board.cores) > 1
+            and board.is_core(slot.unit.name) and slot.unit.is_output and not slot.blocked
+            and slot.zone != "bench" and strategy._zone_allowed(board, slot.unit, slot.zone)
+            and frame.page == Page.BOARD and frame.stage == board.stage
+            and frame.capacity == (board.used, board.capacity) and frame.slot_occupied(slot.point)
+            and not worn
+        )
+        if not startup_support and not dual_core_wear and slot != CurrencyWars._climb_damage_recipient(board):
             return None
         if len(worn) >= 3 or None in worn or frame.card_equipment(slot) != len(worn):
             return None
@@ -3631,6 +3655,11 @@ class CurrencyWars:
             requirements = CurrencyWars._equipment_requirements(option.action)
             if requirements and not requirements - stock:
                 ready.append(option)
+        if dual_core_wear:
+            finished_damage = tuple(option for option in ready if not option.action.ingredients
+                                    and option.action.name in DAMAGE - BASIC)
+            choices = equipment_order(board, finished_damage)
+            return choices[0] if choices else None
         if startup_support and not worn:
             choices = []
             for option in ready:
@@ -3926,7 +3955,7 @@ class CurrencyWars:
                                 kind = "首件输出成装" if tried.action.name in DAMAGE - BASIC else "首件成装"
                                 if board.stage == board.final_node and len(worn) == 2:
                                     kind = "终战第三件成装"
-                                role = "核心" if slot.unit.name == board.core else "过渡输出"
+                                role = "核心" if board.is_core(slot.unit.name) else "过渡输出"
                                 if slot == startup:
                                     role = "辅助"
                                 log.info(f"{board.stage} 冲阶已为{role}{slot.unit.name}优先确认{kind}「{tried.action.name}」")

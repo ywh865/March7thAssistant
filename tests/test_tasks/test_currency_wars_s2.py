@@ -12577,6 +12577,36 @@ def test_rank_climb_fast_mode_checks_priority_equipment_on_non_boss_nodes(monkey
         equip_menu.assert_not_called()
 
 
+@pytest.mark.parametrize("case,expected", (
+    ("damage", True), ("low_hp", True), ("no_damage", False), ("two_empty_cores", False),
+    ("unread_loadout", False), ("only_materials", False),
+))
+def test_rank_climb_fast_mode_checks_a_unique_empty_dual_core_after_damage(monkeypatch, world, case, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment
+
+    kafka = slot("front", 0, policy.Unit("卡芙卡", True, False, 2, output=True, equipment=0))
+    other_count = {"two_empty_cores": 0, "unread_loadout": None}.get(case, 1)
+    hysilens = slot("front", 1, policy.Unit("海瑟音", True, False, 2, output=True, equipment=other_count))
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(kafka.unit.name, hysilens.unit.name))
+    world.cfg.currencywars_fast_mode = True
+    team = board(kafka, hysilens, hp=30 if case == "low_hp" else 86,
+                 recent_damage=0 if case in ("low_hp", "no_damage") else 14,
+                 used=2, capacity=9, stage="3-6", final_node="3-7", lineup=lineup, rank_climb=True)
+    item = "轮滑鞋" if case == "only_materials" else "追逐星辰"
+    original = page(Page.BOARD, stage=team.stage, capacity=(team.used, team.capacity),
+                    inventory_equipment=lambda: (((1844, 248), item),), spare_inventory_items=lambda: (),
+                    slot_occupied=lambda _: True, card_equipment=lambda slot: slot.unit.equipment)
+    after = page(Page.BOARD, stage=team.stage)
+    equip = Mock(return_value=(after, True))
+    monkeypatch.setattr(world.war, "_equip_once", equip)
+
+    assert world.war._equip(original, team) is (after if expected else original)
+    if expected:
+        equip.assert_called_once_with(original, kafka, preferred=Equipment(item))
+    else:
+        equip.assert_not_called()
+
+
 def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
     core = slot("front", 0, policy.Unit("景元", True, False, 2, output=True, equipment=0))
     lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(core.unit.name,))
@@ -12585,6 +12615,33 @@ def test_rank_climb_inventory_recipe_does_not_guess_a_missing_component(world):
                  slot_occupied=lambda _: True, card_equipment=lambda _: 0)
     stock = (((1844, 248), "折叠小刀"), ((1844, 325), None))
     assert world.war._climb_inventory_option(team, frame, core, (), stock) is None
+
+
+@pytest.mark.parametrize("case,expected", (
+    ("first_core", True), ("second_core", True), ("materials", False), ("item_missing", False),
+    ("worn", False), ("empty_slot", False), ("different_stage", False), ("final", False), ("slow mode", False),
+))
+def test_rank_climb_equips_finished_damage_gear_on_open_page_for_either_mid_boss_core(world, case, expected):
+    from tasks.weekly.currency_wars_equipment import Equipment, EquipmentOption
+
+    kafka = slot("front", 0, policy.Unit("卡芙卡", True, False, 1, output=True, equipment=0))
+    hysilens = slot("front", 1, policy.Unit("海瑟音", True, False, 1, output=True, equipment=0))
+    candidate = kafka if case == "first_core" else hysilens
+    lineup = replace(policy.LINEUPS[policy.HIGH_ANAXA], cores=(kafka.unit.name, hysilens.unit.name))
+    stage = "3-7" if case == "final" else "2-7"
+    team = board(kafka, hysilens, rank_climb=True, lineup=lineup, stage=stage, final_node="3-7")
+    worn = ("星航履",) if case == "worn" else ()
+    frame = page(Page.BOARD, stage="2-6" if case == "different_stage" else stage,
+                 capacity=(team.used, team.capacity), slot_occupied=lambda _: case != "empty_slot",
+                 card_equipment=lambda _: len(worn))
+    world.cfg.currencywars_fast_mode = case != "slow mode"
+    ingredients = ("幸运星", "轮滑鞋") if case == "materials" else ()
+    action = Equipment("追逐星辰", ingredients)
+    stock = ingredients or ((None,) if case == "item_missing" else (action.name,))
+    inventory = tuple(((1844, 248 + index * 77), name) for index, name in enumerate(stock))
+    option = EquipmentOption(candidate, action, worn)
+
+    assert world.war._climb_first_equipment_option(team, frame, (option,), inventory) == (option if expected else None)
 
 
 @pytest.mark.parametrize("case,expected", (
